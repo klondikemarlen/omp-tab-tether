@@ -20,14 +20,14 @@ Tab Tether does not open, navigate, or reload tabs. It does not raise Firefox or
 
 ## Listing assets
 
-- **[Icon](amo-icon-128.png)** — 128 × 128 transparent PNG. Alt text: “OMP Tab Tether logo: an aqua terminal chevron connected to an orange tab on a dark tile.”
-- **[Editorial artwork](listing-art.png)** — 1280 × 800 PNG. Caption: “Workflow diagram: switching Ptyxis terminals selects the corresponding GitHub pull request tab in Firefox.” Alt text: “Two examples: selecting terminal A selects the existing GitHub PR #42 tab; selecting terminal B selects the existing PR #57 tab. Firefox is not brought to the foreground, and keyboard focus does not move.” This is an illustration, not a screenshot of Firefox, GitHub, or Ptyxis.
+- **[Icon](amo-icon-128.png)** — A navy browser above a navy terminal, joined by a cobalt equals sign.
+- **[Screenshot 1](paired-pr-4.png)** — The Ubuntu package terminal is active in Ptyxis. Firefox shows its paired pull request, #4, in Files changed.
+- **[Screenshot 2](paired-pr-6.png)** — After switching to the Firefox signing terminal in Ptyxis, Firefox shows the already-open diff for pull request #6. Keyboard focus stays in Ptyxis.
 
-## Re-export the assets
+## Re-export the icon
 
-From the repository root, with Inkscape and the Noto Serif Display, Noto Sans, and Noto Mono fonts installed:
+From the repository root:
 
 ```sh
 inkscape "$PWD/extension/icons/tether.svg" --export-width=128 --export-filename="$PWD/brand/amo-icon-128.png"
-inkscape "$PWD/brand/listing-art.svg" --export-filename="$PWD/brand/listing-art.png"
 ```
