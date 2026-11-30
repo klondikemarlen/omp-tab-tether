@@ -8,11 +8,11 @@ Switch to a paired Ptyxis terminal and Firefox selects its open GitHub pull requ
 
 Keep the right pull request selected in Firefox as you switch between Ptyxis terminals on Linux. Pair each terminal with an open GitHub pull request tab, then switch terminals as usual.
 
-1. Open a GitHub pull request in Firefox and click the OMP Tab Tether toolbar button.
+1. Open a GitHub pull request in Firefox, open the OMP Tab Tether toolbar panel, and choose Pair with terminal.
 2. Switch to the corresponding Ptyxis terminal within 30 seconds to make the pair.
 3. Repeat for another terminal and pull request. Selecting either paired terminal selects its existing pull request tab in Firefox.
 
-Tab Tether does not open, navigate, or reload tabs. It does not raise Firefox or move keyboard focus. Selecting a Firefox tab does not switch terminals. Pairs are session-only; click the toolbar button on a paired tab again to remove its pair.
+Tab Tether does not open, navigate, or reload tabs. It does not raise Firefox or move keyboard focus. Selecting a Firefox tab does not switch terminals. Pairs are session-only; open the panel on a paired tab and choose Unpair to remove its pair. For troubleshooting, you can enable a local debug log, repeat the action, and copy recent events. Turning logging off clears the log.
 
 **Required:** Firefox 140 or later on Linux, desktop-installed Ptyxis, a desktop that exposes it through AT-SPI (GNOME Wayland is the initial target), and the separately installed Tab Tether native host. Snap and Flatpak Firefox also need a native messaging proxy. See the [project’s Linux setup instructions](https://github.com/klondikemarlen/omp-tab-tether) before pairing.
 

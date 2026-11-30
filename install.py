@@ -19,6 +19,9 @@ EXTENSION_FILES = (
     "manifest.json",
     "background.js",
     "icons/tether.svg",
+    "popup.html",
+    "popup.css",
+    "popup.js",
 )
 
 @contextmanager

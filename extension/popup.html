@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>OMP Tab Tether</title>
+    <link rel="stylesheet" href="popup.css">
+    <script src="popup.js" defer></script>
+  </head>
+  <body>
+    <header class="panel-header">
+      <span class="brand-icon"><img src="icons/tether.svg" alt="" width="32" height="32"></span>
+      <h1>OMP Tab Tether</h1>
+    </header>
+
+    <main>
+      <p class="intro">Switching to a paired Ptyxis terminal selects its existing GitHub pull request tab in Firefox without moving keyboard focus.</p>
+
+      <section aria-labelledby="pairing-heading">
+        <h2 id="pairing-heading">This tab</h2>
+        <p id="pairing-status" class="pairing-status" role="status">Checking this tab…</p>
+        <p class="hint">To pair a pull request, choose <strong>Pair with terminal</strong> and switch to that terminal within 30 seconds.</p>
+        <button id="pairing-action" class="primary" type="button" hidden></button>
+        <p id="pairing-feedback" class="feedback" role="status"></p>
+      </section>
+
+      <section aria-labelledby="debug-heading">
+        <div class="section-heading">
+          <h2 id="debug-heading">Debug logging</h2>
+          <span id="debug-status" class="badge" role="status">Checking…</span>
+        </div>
+        <p class="hint">Records event types and times, not URLs, names, IDs, raw errors, page or terminal content, or keystrokes. The log stays in memory, clears when you disable logging, and is never sent.</p>
+        <div class="debug-actions">
+          <button id="debug-action" type="button" aria-disabled="true">Enable debug logging</button>
+          <button id="copy-log" type="button" aria-disabled="true">Copy debug log</button>
+        </div>
+        <p id="debug-feedback" class="feedback" role="status"></p>
+      </section>
+    </main>
+
+    <footer>
+      <span id="version"></span>
+      <a href="https://github.com/klondikemarlen/omp-tab-tether" target="_blank" rel="noopener noreferrer">Project guide</a>
+    </footer>
+  </body>
+</html>
