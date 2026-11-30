@@ -28,12 +28,16 @@ The package owns the native host, Firefox system manifest, and `/usr/share/omp-t
    ```
 
 2. Pin Tab Tether from Firefox's Extensions menu for easy access. This extension is unsigned: Firefox removes a temporary add-on on restart.
-3. Open a GitHub PR in Firefox. Click the Tab Tether toolbar button on that tab, then focus the intended Ptyxis terminal within 30 seconds. If Firefox asks whether to allow the native host, review the request first; retry pairing if it expires.
-4. Repeat for a second PR and terminal. Switch between those terminals. Each paired PR becomes the selected tab in its own Firefox window. Clicking the toolbar button on a paired PR removes its pair.
+3. Open a GitHub PR in Firefox. Open the Tab Tether toolbar panel and choose **Pair with terminal**. In older versions without a panel, clicking the toolbar button starts pairing immediately. Focus the intended Ptyxis terminal within 30 seconds. If Firefox asks whether to allow the native host, review the request first; retry pairing if it expires.
+4. Repeat for a second PR and terminal. Switch between those terminals. Each paired PR becomes the selected tab in its own Firefox window. To remove the pair, open the panel on that PR and choose **Unpair**.
 
 Pairs live in memory. Closing or leaving the paired PR, restarting the host, or reloading the add-on can require pairing again. An unpaired or ambiguous terminal does nothing. If two browser windows overlap, bring the relevant Firefox window into view yourself: Tether deliberately does not raise windows.
 
-The toolbar badge shows `?` while waiting, `ON` when paired, or `!` after an error. Hover over the button for the reason. Click again on a waiting tab to cancel; after an error, click to retry. Only one tab can wait for a terminal at a time.
+The toolbar badge shows `?` while waiting, `ON` when paired, or `!` after an error. Open the panel for the reason, to cancel a pending pair, or to try again. Only one tab can wait for a terminal at a time.
+
+### Troubleshoot a pair (Firefox extension 0.2.0 or newer)
+
+Open the toolbar panel, enable debug logging, then repeat the action that failed. Choose **Copy debug log** to put the recent events on your clipboard. Logging is off by default, stays in memory, and clears when disabled or when the extension restarts. It records pairing and helper events, not PR names, URLs, terminal text, or keystrokes. Nothing is sent automatically.
 
 ## What crosses the boundary
 
