@@ -121,19 +121,25 @@ async function changePopupState(operation, feedback, failureMessage) {
 }
 
 function handlePairingAction() {
-  if (isChangingState || !popupState?.action) return
+  if (isChangingState || !popupState?.action) {
+    return
+  }
 
   const expectedAction = popupState.action
   return changePopupState(async () => {
     const applied = await backgroundPage.runPairingAction(tabId, expectedAction)
-    if (applied === false) return "Pairing status changed. Check this tab and try again."
+    if (applied === false) {
+      return "Pairing status changed. Check this tab and try again."
+    }
 
     return ""
   }, pairingFeedback, "Couldn’t change pairing. Try again.")
 }
 
 function handleDebugAction() {
-  if (isChangingState || !popupState) return
+  if (isChangingState || !popupState) {
+    return
+  }
 
   const wasDebugEnabled = popupState.debugEnabled
   return changePopupState(async () => {
@@ -148,7 +154,9 @@ function handleDebugAction() {
 }
 
 async function handleCopyLog() {
-  if (isChangingState || !popupState) return
+  if (isChangingState || !popupState) {
+    return
+  }
 
   try {
     const log = backgroundPage.getDebugLog()

@@ -159,16 +159,26 @@ function getPopupState(tabId) {
 
 async function runPairingAction(tabId, expectedAction) {
   const target = eligibleTabs.get(tabId)
-  if (!target || !expectedAction) return false
+  if (!target || !expectedAction) {
+    return false
+  }
 
   const [activeTab] = await browser.tabs.query({
     active: true,
     lastFocusedWindow: true,
   })
-  if (activeTab?.id !== tabId || eligibleTabs.get(tabId) !== target) return false
-  if (activeTab.windowId !== target.windowId) return false
-  if (pullRequestFromUrl(activeTab.url) !== target.pullRequest) return false
-  if (getPairingState(target).action !== expectedAction) return false
+  if (activeTab?.id !== tabId || eligibleTabs.get(tabId) !== target) {
+    return false
+  }
+  if (activeTab.windowId !== target.windowId) {
+    return false
+  }
+  if (pullRequestFromUrl(activeTab.url) !== target.pullRequest) {
+    return false
+  }
+  if (getPairingState(target).action !== expectedAction) {
+    return false
+  }
 
   if (expectedAction === "pair") {
     armTarget(target)
@@ -384,12 +394,24 @@ function renderAllToolbars() {
 }
 
 function getPairingState(target) {
-  if (!target) return pairingStates.ineligible
-  if (target.pairId) return pairingStates.paired
-  if (pending?.target === target) return pairingStates.waiting
-  if (pending) return pairingStates.busy
-  if (isHostUnavailable) return pairingStates.unavailable
-  if (target.didExpire) return pairingStates.expired
+  if (!target) {
+    return pairingStates.ineligible
+  }
+  if (target.pairId) {
+    return pairingStates.paired
+  }
+  if (pending?.target === target) {
+    return pairingStates.waiting
+  }
+  if (pending) {
+    return pairingStates.busy
+  }
+  if (isHostUnavailable) {
+    return pairingStates.unavailable
+  }
+  if (target.didExpire) {
+    return pairingStates.expired
+  }
 
   return pairingStates.ready
 }
