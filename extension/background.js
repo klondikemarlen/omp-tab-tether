@@ -3,16 +3,62 @@
 const github = "https://github.com"
 const nativeHost = "org.omp.tab_tether"
 const pairingTimeoutMs = 30 * 1000
+const maxDebugEntries = 50
+
+const pairingStates = {
+  ineligible: {
+    status: "Open a GitHub pull request to pair with a Ptyxis terminal.",
+    action: null,
+  },
+  ready: {
+    status: "Ready to pair with a Ptyxis terminal.",
+    action: "pair",
+    badge: "",
+  },
+  waiting: {
+    status: "Select a Ptyxis terminal within 30 seconds.",
+    action: "cancel",
+    badge: "?",
+  },
+  busy: {
+    status: "Another tab is waiting to pair. Cancel it or finish pairing there.",
+    action: null,
+    badge: "…",
+  },
+  paired: {
+    status: "Paired with a Ptyxis terminal.",
+    action: "unpair",
+    badge: "ON",
+  },
+  unavailable: {
+    status: "Ptyxis helper unavailable. Check the native host installation, then try again.",
+    action: "pair",
+    badge: "!",
+  },
+  expired: {
+    status: "Pairing expired. You can try again.",
+    action: "pair",
+    badge: "!",
+  },
+}
 
 const eligibleTabs = new Map()
 const pairedTabs = new Map()
+const debugEntries = []
 let pending = null
 let port = null
 let isHostUnavailable = false
 let selectionVersion = 0
+let debugEnabled = false
 
-browser.browserAction.disable()
-browser.browserAction.onClicked.addListener(handleClick)
+Object.assign(globalThis, {
+  getPopupState,
+  runPairingAction,
+  enableDebugLogging,
+  disableDebugLogging,
+  getDebugLog,
+})
+
 browser.tabs.onCreated.addListener(observeTab)
 browser.tabs.onUpdated.addListener((_id, _changes, tab) => observeTab(tab), {
   properties: ["url", "status"],
@@ -20,7 +66,7 @@ browser.tabs.onUpdated.addListener((_id, _changes, tab) => observeTab(tab), {
 browser.tabs.onRemoved.addListener(stopTrackingTab)
 browser.tabs.onDetached.addListener((tabId) => {
   stopTrackingTab(tabId)
-  disableToolbar(tabId)
+  resetToolbar(tabId)
 })
 browser.tabs.onAttached.addListener(refreshTab)
 initializeToolbar()
@@ -73,7 +119,7 @@ function observeTab(tab) {
   let target = eligibleTabs.get(tab.id)
   if (target && (target.windowId !== tab.windowId || target.pullRequest !== pullRequest)) {
     stopTrackingTab(tab.id)
-    disableToolbar(tab.id)
+    if (!pullRequest) resetToolbar(tab.id)
     target = null
   }
 
@@ -90,9 +136,7 @@ function observeTab(tab) {
     eligibleTabs.set(tab.id, target)
   }
 
-  ignoreClosedTab(browser.browserAction.enable(tab.id))
   renderToolbar(target)
-  return target
 }
 
 function stopTrackingTab(tabId) {
@@ -103,15 +147,57 @@ function stopTrackingTab(tabId) {
   forgetTarget(target)
 }
 
-function handleClick(tab) {
-  const target = observeTab(tab)
-  if (!target) return
-
-  if (target.pairId || pending?.target === target) {
-    forgetTarget(target)
-  } else if (!pending) {
-    armTarget(target)
+function getPopupState(tabId) {
+  const target = eligibleTabs.get(tabId)
+  const { status, action } = getPairingState(target)
+  return {
+    status,
+    action,
+    debugEnabled,
   }
+}
+
+async function runPairingAction(tabId, expectedAction) {
+  const target = eligibleTabs.get(tabId)
+  if (!target || !expectedAction) return false
+
+  const [activeTab] = await browser.tabs.query({
+    active: true,
+    lastFocusedWindow: true,
+  })
+  if (activeTab?.id !== tabId || eligibleTabs.get(tabId) !== target) return false
+  if (activeTab.windowId !== target.windowId) return false
+  if (pullRequestFromUrl(activeTab.url) !== target.pullRequest) return false
+  if (getPairingState(target).action !== expectedAction) return false
+
+  if (expectedAction === "pair") {
+    armTarget(target)
+  } else {
+    forgetTarget(target)
+  }
+  return true
+}
+
+function enableDebugLogging() {
+  debugEnabled = true
+}
+
+function disableDebugLogging() {
+  debugEnabled = false
+  debugEntries.length = 0
+}
+
+function getDebugLog() {
+  return debugEntries.join("\n")
+}
+
+function recordDebugEvent(event) {
+  if (!debugEnabled) return
+
+  if (debugEntries.length === maxDebugEntries) {
+    debugEntries.shift()
+  }
+  debugEntries.push(`${new Date().toISOString()} ${event}`)
 }
 
 function armTarget(target) {
@@ -127,6 +213,7 @@ function armTarget(target) {
     deadline,
     timer,
   }
+  recordDebugEvent("Pairing started. Waiting for a terminal.")
   sendToHost("arm", id)
   renderAllToolbars()
 }
@@ -135,6 +222,7 @@ function forgetTarget(target) {
   if (pending?.target === target) {
     const { id } = pending
     clearPending()
+    recordDebugEvent("Pairing cancelled.")
     sendToHost("forget", id)
     renderAllToolbars()
   } else if (target.pairId) {
@@ -155,6 +243,7 @@ function expireTarget(id) {
   if (pending?.id !== id) return
 
   pending.target.didExpire = true
+  recordDebugEvent("Pairing expired.")
   clearPending()
   sendToHost("forget", id)
   renderAllToolbars()
@@ -163,6 +252,7 @@ function expireTarget(id) {
 function removePair(target) {
   pairedTabs.delete(target.pairId)
   target.pairId = null
+  recordDebugEvent("Tab unpaired.")
   if (eligibleTabs.has(target.tabId)) {
     renderToolbar(target)
   }
@@ -173,6 +263,7 @@ function connectHost() {
   try {
     connection = browser.runtime.connectNative(nativeHost)
   } catch {
+    recordDebugEvent("Could not connect to the Ptyxis helper.")
     isHostUnavailable = true
     renderAllToolbars()
     return false
@@ -180,11 +271,15 @@ function connectHost() {
 
   port = connection
   isHostUnavailable = false
+  recordDebugEvent("Requested a connection to the Ptyxis helper.")
   connection.onMessage.addListener((message) => {
     if (port === connection) handleHostMessage(message)
   })
   connection.onDisconnect.addListener(() => {
-    if (port === connection) resetConnection()
+    if (port !== connection) return
+
+    recordDebugEvent("Ptyxis helper disconnected.")
+    resetConnection()
   })
   return true
 }
@@ -199,6 +294,7 @@ function sendToHost(type, id) {
       id,
     })
   } catch {
+    recordDebugEvent("Could not send a message to the Ptyxis helper.")
     resetConnection()
     connection.disconnect()
   }
@@ -232,12 +328,18 @@ function handleHostMessage(message) {
     clearPending()
     target.pairId = id
     pairedTabs.set(id, target)
+    recordDebugEvent("Tab paired with a terminal.")
     renderAllToolbars()
   } else if (type === "selected" && pairedTabs.has(id)) {
     showPairedTab(id)
   } else if ((type === "expired" || type === "forgotten") && pending?.id === id) {
     pending.target.didExpire = type === "expired"
     clearPending()
+    if (type === "expired") {
+      recordDebugEvent("Pairing expired.")
+    } else {
+      recordDebugEvent("Ptyxis helper cancelled pairing.")
+    }
     renderAllToolbars()
   } else if (type === "forgotten" && pairedTabs.has(id)) {
     removePair(pairedTabs.get(id))
@@ -265,9 +367,14 @@ async function showPairedTab(id) {
 
   if (tab.active) return
 
-  ignoreClosedTab(browser.tabs.update(target.tabId, {
-    active: true,
-  }))
+  try {
+    await browser.tabs.update(target.tabId, {
+      active: true,
+    })
+    recordDebugEvent("Selected the paired Firefox tab.")
+  } catch {
+    recordDebugEvent("Could not select the paired Firefox tab.")
+  }
 }
 
 function renderAllToolbars() {
@@ -276,30 +383,23 @@ function renderAllToolbars() {
   }
 }
 
-function renderToolbar(target) {
-  let badge = ""
-  let instruction = "Click to pair with a Ptyxis terminal"
-  if (target.pairId) {
-    badge = "ON"
-    instruction = "Paired. Click to unpair"
-  } else if (pending?.target === target) {
-    badge = "?"
-    instruction = "Select a Ptyxis terminal within 30 seconds. Click to cancel"
-  } else if (pending) {
-    badge = "…"
-    instruction = "Another tab is waiting to pair. Cancel it or finish pairing there"
-  } else if (isHostUnavailable) {
-    badge = "!"
-    instruction = "Ptyxis helper unavailable. Check the native host installation, then click to retry"
-  } else if (target.didExpire) {
-    badge = "!"
-    instruction = "Pairing expired. Click to try again"
-  }
+function getPairingState(target) {
+  if (!target) return pairingStates.ineligible
+  if (target.pairId) return pairingStates.paired
+  if (pending?.target === target) return pairingStates.waiting
+  if (pending) return pairingStates.busy
+  if (isHostUnavailable) return pairingStates.unavailable
+  if (target.didExpire) return pairingStates.expired
 
+  return pairingStates.ready
+}
+
+function renderToolbar(target) {
+  const { badge, status } = getPairingState(target)
   const { tabId } = target
   ignoreClosedTab(browser.browserAction.setTitle({
     tabId,
-    title: `OMP Tab Tether: ${target.pullRequest} — ${instruction}`,
+    title: `OMP Tab Tether: ${target.pullRequest} — ${status}`,
   }))
   ignoreClosedTab(browser.browserAction.setBadgeText({
     tabId,
@@ -307,8 +407,7 @@ function renderToolbar(target) {
   }))
 }
 
-function disableToolbar(tabId) {
-  ignoreClosedTab(browser.browserAction.disable(tabId))
+function resetToolbar(tabId) {
   ignoreClosedTab(browser.browserAction.setTitle({
     tabId,
     title: null,

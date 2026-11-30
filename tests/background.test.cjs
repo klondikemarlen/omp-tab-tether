@@ -12,20 +12,22 @@ const activateWithoutNavigating = {
   active: true,
 }
 
-test("when Firefox opens with existing PR tabs, it does not passively arm or connect", async () => {
+test("when the popup opens on an existing PR, reading its status does not connect to the helper", async () => {
   // Arrange
-  const tabs = [
+  const firefox = await openFirefox([
     prTab(1, firstPr),
-  ]
+  ])
 
   // Act
-  const firefox = await openFirefox(tabs)
+  const state = await firefox.getPopupState(1)
 
   // Assert
+  assert.equal(state.action, "pair")
+  assert.match(state.status, /Ready to pair/)
   assert.equal(firefox.connections.length, 0)
 })
 
-test("when the initial Firefox window has non-PR GitHub pages, only PR tabs enable pairing", async () => {
+test("when the popup opens off a PR, pairing is unavailable but debugging is still accessible", async () => {
   // Arrange
   const tabs = [
     prTab(1, firstPr),
@@ -34,21 +36,34 @@ test("when the initial Firefox window has non-PR GitHub pages, only PR tabs enab
     prTab(4, "https://github.com.example/owner/project/pull/12"),
   ]
 
-  // Act
   const firefox = await openFirefox(tabs)
 
+  // Act
+  const states = await Promise.all([
+    firefox.getPopupState(2),
+    firefox.getPopupState(3),
+    firefox.getPopupState(4),
+  ])
+  firefox.enableDebugLogging()
+  const debugState = await firefox.getPopupState(4)
+
   // Assert
-  assert.deepEqual([...firefox.enabledTabs], [1])
+  for (const state of states) {
+    assert.equal(state.action, null)
+    assert.match(state.status, /Open a GitHub pull request/)
+  }
+  assert.equal(debugState.debugEnabled, true)
+  assert.equal(firefox.connections.length, 0)
 })
 
-test("when a user arms a PR, the native port receives only an opaque ID and the toolbar offers cancel", async () => {
+test("when a user arms a PR in the popup, the native port receives only an opaque ID and the popup offers cancel", async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
   ])
 
   // Act
-  firefox.click(1)
+  await firefox.act(1, "pair")
 
   // Assert
   const [connection] = firefox.connections
@@ -57,7 +72,12 @@ test("when a user arms a PR, the native port receives only an opaque ID and the 
     type: "arm",
     id: "pair-1",
   }])
-  assert.match(firefox.titles.get(1), /Select a Ptyxis terminal within 30 seconds\. Click to cancel/)
+  const state = await firefox.getPopupState(1)
+  assert.equal(state.action, "cancel")
+  assert.match(state.status, /Select a Ptyxis terminal within 30 seconds/)
+  assert.match(firefox.titles.get(1), /Select a Ptyxis terminal within 30 seconds/)
+  assert.doesNotMatch(firefox.titles.get(1), /click/i)
+  assert.equal(firefox.badges.get(1), "?")
 })
 
 test("when two pairs use the same PR number, selecting A → B → A activates only their exact Firefox tabs", async () => {
@@ -68,8 +88,8 @@ test("when two pairs use the same PR number, selecting A → B → A activates o
     prTab(3, secondPr, 10),
     prTab(4, secondPr, 20),
   ])
-  const firstPair = firefox.pair(2)
-  const secondPair = firefox.pair(3)
+  const firstPair = await firefox.pair(2)
+  const secondPair = await firefox.pair(3)
   const connection = firefox.connections[0]
 
   // Act
@@ -91,8 +111,10 @@ test("when a paired tab goes to a subpath of the same PR, activation preserves t
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
+    prTab(2, secondPr),
   ])
-  const pairId = firefox.pair(1)
+  const pairId = await firefox.pair(1)
+  firefox.selectTab(2)
   const filesUrl = "https://github.com/Owner/PROJECT/pull/12/files/abcdef?view=split#diff-abc"
 
   // Act
@@ -110,8 +132,7 @@ test("when the paired tab is already active, a terminal selection does not updat
   const firefox = await openFirefox([
     prTab(1, firstPr),
   ])
-  const pairId = firefox.pair(1)
-  firefox.tabs.get(1).active = true
+  const pairId = await firefox.pair(1)
 
   // Act
   firefox.connections[0].receive.emit("selected", pairId)
@@ -127,7 +148,7 @@ test("when a paired tab leaves its PR before the update event arrives, the live 
     prTab(1, firstPr),
     prTab(2, firstPr),
   ])
-  const pairId = firefox.pair(1)
+  const pairId = await firefox.pair(1)
   const [connection] = firefox.connections
   firefox.tabs.get(1).url = secondPr
 
@@ -149,7 +170,7 @@ test("when the bound tab closes, an identical PR tab is not substituted", async 
     prTab(1, firstPr),
     prTab(2, firstPr),
   ])
-  const pairId = firefox.pair(1)
+  const pairId = await firefox.pair(1)
   const [connection] = firefox.connections
 
   // Act
@@ -170,7 +191,7 @@ test("when a tab moves to another window, it must be paired again even if its UR
   const firefox = await openFirefox([
     prTab(1, firstPr, 10),
   ])
-  const pairId = firefox.pair(1)
+  const pairId = await firefox.pair(1)
 
   // Act
   firefox.move(1, 20)
@@ -182,17 +203,17 @@ test("when a tab moves to another window, it must be paired again even if its UR
   assert.equal(firefox.badges.get(1), "")
 })
 
-test("when the user clicks the pending tab again, cancellation cannot be undone by a queued paired reply", async () => {
+test("when the user cancels pending pairing, a queued paired reply cannot undo it", async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
   ])
-  firefox.click(1)
+  await firefox.act(1, "pair")
   const [connection] = firefox.connections
   const [{ id }] = connection.sent
 
   // Act
-  firefox.click(1)
+  await firefox.act(1, "cancel")
   connection.receive.emit("paired", id)
   connection.receive.emit("selected", id)
   await setImmediate()
@@ -205,23 +226,28 @@ test("when the user clicks the pending tab again, cancellation cannot be undone 
   assert.deepEqual(firefox.activations, [])
 })
 
-test("when another unpaired tab is clicked while pairing is pending, the original request stays armed", async () => {
+test("when another unpaired tab opens the popup while pairing is pending, the original request stays armed", async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
     prTab(2, secondPr),
   ])
-  firefox.click(1)
+  await firefox.act(1, "pair")
   const [connection] = firefox.connections
   const [{ id }] = connection.sent
 
   // Act
-  firefox.click(2)
+  firefox.selectTab(2)
+  const state = await firefox.getPopupState(2)
+  const accepted = await firefox.runPairingAction(2, "pair")
   connection.receive.emit("paired", id)
   connection.receive.emit("selected", id)
   await setImmediate()
 
   // Assert
+  assert.equal(state.action, null)
+  assert.match(state.status, /Another tab is waiting to pair/)
+  assert.equal(accepted, false)
   assert.equal(connection.sent.length, 1)
   assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
 })
@@ -232,13 +258,13 @@ test("when the native helper does not answer within 30 seconds, the browser forg
     prTab(1, firstPr),
     prTab(2, secondPr),
   ])
-  firefox.click(1)
+  await firefox.act(1, "pair")
   const [connection] = firefox.connections
   const [{ id }] = connection.sent
 
   // Act
   firefox.advanceTime(30_000)
-  firefox.click(2)
+  await firefox.act(2, "pair")
   connection.receive.emit("paired", id)
   connection.receive.emit("selected", id)
   await setImmediate()
@@ -258,12 +284,12 @@ test("when the native helper does not answer within 30 seconds, the browser forg
   assert.equal(firefox.badges.get(2), "?")
 })
 
-test("when the host expires a pending arm, the toolbar explains how to retry", async () => {
+test("when the host expires a pending arm, the popup explains how to retry", async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
   ])
-  firefox.click(1)
+  await firefox.act(1, "pair")
   const [connection] = firefox.connections
   const [{ id }] = connection.sent
 
@@ -271,7 +297,10 @@ test("when the host expires a pending arm, the toolbar explains how to retry", a
   connection.receive.emit("expired", id)
 
   // Assert
-  assert.match(firefox.titles.get(1), /Pairing expired\. Click to try again/)
+  const state = await firefox.getPopupState(1)
+  assert.match(state.status, /Pairing expired/)
+  assert.equal(state.action, "pair")
+  assert.equal(firefox.badges.get(1), "!")
 })
 
 test("when the host rebinds a terminal to a new exact tab, the old ID no longer activates anything", async () => {
@@ -280,10 +309,11 @@ test("when the host rebinds a terminal to a new exact tab, the old ID no longer 
     prTab(1, firstPr),
     prTab(2, firstPr),
   ])
-  const originalId = firefox.pair(1)
+  const originalId = await firefox.pair(1)
   const [connection] = firefox.connections
-  firefox.click(2)
+  await firefox.act(2, "pair")
   const { id: replacementId } = connection.sent.at(-1)
+  firefox.selectTab(1)
 
   // Act
   connection.receive.emit("forgotten", originalId)
@@ -303,14 +333,14 @@ test("when a disconnect invalidates live and pending pairs, the next gesture sta
     prTab(1, firstPr),
     prTab(2, secondPr),
   ])
-  const pairId = firefox.pair(1)
+  const pairId = await firefox.pair(1)
   const [oldConnection] = firefox.connections
-  firefox.click(2)
+  await firefox.act(2, "pair")
 
   // Act
   oldConnection.onDisconnect.emit()
   oldConnection.receive.emit("selected", pairId)
-  firefox.click(1)
+  await firefox.act(1, "pair")
   await setImmediate()
 
   // Assert
@@ -321,18 +351,21 @@ test("when a disconnect invalidates live and pending pairs, the next gesture sta
   }])
 })
 
-test("when native startup fails, the toolbar reports it instead of leaving the tab armed", async () => {
+test("when native startup fails, the popup offers a retry instead of leaving the tab armed", async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
   ])
 
   // Act
-  firefox.click(1)
+  await firefox.act(1, "pair")
   firefox.connections[0].onDisconnect.emit()
 
   // Assert
-  assert.match(firefox.titles.get(1), /Ptyxis helper unavailable/)
+  const state = await firefox.getPopupState(1)
+  assert.match(state.status, /Ptyxis helper unavailable/)
+  assert.equal(state.action, "pair")
+  assert.equal(firefox.badges.get(1), "!")
 })
 
 test("when an older selection lookup finishes last, it cannot overturn the newer terminal selection", async () => {
@@ -341,8 +374,9 @@ test("when an older selection lookup finishes last, it cannot overturn the newer
     prTab(1, firstPr),
     prTab(2, secondPr),
   ])
-  const firstPair = firefox.pair(1)
-  const secondPair = firefox.pair(2)
+  const firstPair = await firefox.pair(1)
+  const secondPair = await firefox.pair(2)
+  firefox.selectTab(1)
   const [connection] = firefox.connections
   const resumeLookup = firefox.pauseLookup(1)
 
@@ -361,14 +395,16 @@ test("when the user unpairs while terminal selection is in flight, that selectio
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
+    prTab(2, secondPr),
   ])
-  const pairId = firefox.pair(1)
+  const pairId = await firefox.pair(1)
   const [connection] = firefox.connections
   const resumeLookup = firefox.pauseLookup(1)
 
   // Act
   connection.receive.emit("selected", pairId)
-  firefox.click(1)
+  await firefox.act(1, "unpair")
+  firefox.selectTab(2)
   resumeLookup()
   await setImmediate()
 
@@ -380,6 +416,160 @@ test("when the user unpairs while terminal selection is in flight, that selectio
   })
 })
 
+test("when a different Firefox window becomes active, a stale popup cannot pair its previous tab", async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, firstPr, 10),
+    prTab(2, secondPr, 20),
+  ])
+  const { action } = await firefox.getPopupState(1)
+  firefox.selectTab(2)
+
+  // Act
+  const accepted = await firefox.runPairingAction(1, action)
+
+  // Assert
+  assert.equal(accepted, false)
+  assert.equal(firefox.connections.length, 0)
+})
+
+test("when the active tab changes PR before its update arrives, pairing does not arm a different PR", async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+  ])
+  const { action } = await firefox.getPopupState(1)
+  firefox.tabs.get(1).url = secondPr
+
+  // Act
+  const accepted = await firefox.runPairingAction(1, action)
+
+  // Assert
+  assert.equal(accepted, false)
+  assert.equal(firefox.connections.length, 0)
+})
+
+test("when the helper finishes pairing before a stale cancel, the new pair is not removed", async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+  ])
+  await firefox.act(1, "pair")
+  const { action } = await firefox.getPopupState(1)
+  const [connection] = firefox.connections
+  const [{ id }] = connection.sent
+  connection.receive.emit("paired", id)
+
+  // Act
+  const accepted = await firefox.runPairingAction(1, action)
+
+  // Assert
+  assert.equal(accepted, false)
+  const state = await firefox.getPopupState(1)
+  assert.equal(state.action, "unpair")
+  assert.equal(firefox.badges.get(1), "ON")
+  assert.equal(connection.sent.length, 1)
+})
+
+test("when debugging is enabled, it records subsequent lifecycle events but not earlier ones", async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+  ])
+  const initialState = await firefox.getPopupState(1)
+  await firefox.act(1, "pair")
+
+  // Act
+  firefox.enableDebugLogging()
+  await firefox.act(1, "cancel")
+
+  // Assert
+  assert.equal(initialState.debugEnabled, false)
+  assert.match(firefox.getDebugLog(), /^\d{4}-\d\d-\d\dT\S+Z Pairing cancelled\.$/)
+})
+
+test("when the native helper fails, debug logging omits URLs, opaque IDs, and error contents", async () => {
+  // Arrange
+  const privateUrl = "https://github.com/private-owner/private-repo/pull/123?secret=contents"
+  const firefox = await openFirefox([
+    prTab(1, privateUrl),
+  ], {
+    sendError: new Error(`private helper error: ${privateUrl} pair-1`),
+  })
+  firefox.enableDebugLogging()
+
+  // Act
+  await firefox.act(1, "pair")
+
+  // Assert
+  const events = firefox.getDebugLog().split("\n").map((line) => line.slice(25))
+  assert.deepEqual(events, [
+    "Requested a connection to the Ptyxis helper.",
+    "Pairing started. Waiting for a terminal.",
+    "Could not send a message to the Ptyxis helper.",
+  ])
+})
+
+test("when debug activity exceeds its limit, only the newest 50 events are kept", async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+  ])
+  firefox.enableDebugLogging()
+
+  // Act
+  for (let attempt = 0; attempt < 30; attempt++) {
+    await firefox.act(1, "pair")
+    await firefox.act(1, "cancel")
+  }
+
+  // Assert
+  const events = firefox.getDebugLog().split("\n")
+  assert.equal(events.length, 50)
+  assert.match(events[0], /Pairing started\./)
+  assert.match(events.at(-1), /Pairing cancelled\./)
+})
+
+test("when debugging is disabled, its history clears and stays empty until another opt-in", async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+  ])
+  firefox.enableDebugLogging()
+  await firefox.act(1, "pair")
+
+  // Act
+  firefox.disableDebugLogging()
+  const disabledState = await firefox.getPopupState(1)
+  const clearedLog = firefox.getDebugLog()
+  await firefox.act(1, "cancel")
+  firefox.enableDebugLogging()
+
+  // Assert
+  assert.equal(disabledState.debugEnabled, false)
+  assert.equal(clearedLog, "")
+  assert.equal(firefox.getDebugLog(), "")
+})
+
+test("when the background restarts, it starts with debug logging off and no retained history", async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+  ])
+  firefox.enableDebugLogging()
+  await firefox.act(1, "pair")
+
+  // Act
+  const restartedFirefox = await openFirefox([
+    prTab(1, firstPr),
+  ])
+
+  // Assert
+  const state = await restartedFirefox.getPopupState(1)
+  assert.equal(state.debugEnabled, false)
+  assert.equal(restartedFirefox.getDebugLog(), "")
+})
+
 function prTab(id, url, windowId = 10) {
   return {
     id,
@@ -389,9 +579,8 @@ function prTab(id, url, windowId = 10) {
   }
 }
 
-async function openFirefox(tabList) {
+async function openFirefox(tabList, { sendError } = {}) {
   const tabs = new Map(tabList.map((tab) => [tab.id, tab]))
-  const enabledTabs = new Set()
   const titles = new Map()
   const badges = new Map()
   const activations = []
@@ -400,25 +589,14 @@ async function openFirefox(tabList) {
   const pendingTimers = new Map()
   let elapsedMs = 0
   let uuidCount = 0
+  let focusedWindowId
 
-  const onClicked = extensionEvent()
   const onUpdated = extensionEvent()
   const onDetached = extensionEvent()
   const onRemoved = extensionEvent()
   const onAttached = extensionEvent()
   const browser = {
     browserAction: {
-      onClicked,
-      async enable(tabId) {
-        enabledTabs.add(tabId)
-      },
-      async disable(tabId) {
-        if (tabId === undefined) {
-          enabledTabs.clear()
-        } else {
-          enabledTabs.delete(tabId)
-        }
-      },
       async setTitle({ tabId, title }) {
         titles.set(tabId, title)
       },
@@ -448,6 +626,8 @@ async function openFirefox(tabList) {
           onMessage,
           onDisconnect,
           postMessage(message) {
+            if (sendError) throw sendError
+
             sent.push(structuredClone(message))
           },
           disconnect() {
@@ -462,9 +642,18 @@ async function openFirefox(tabList) {
       onAttached,
       onCreated: extensionEvent(),
       onRemoved,
-      async query({ url }) {
-        const prefix = url.slice(0, -1)
-        return tabList.filter((tab) => tab.url.startsWith(prefix))
+      async query({ url, active, lastFocusedWindow }) {
+        if (url) {
+          const prefix = url.slice(0, -1)
+          return tabList.filter((tab) => tab.url.startsWith(prefix))
+        }
+
+        return [...tabs.values()].filter((tab) => {
+          if (active && !tab.active) return false
+          if (lastFocusedWindow && tab.windowId !== focusedWindowId) return false
+
+          return true
+        })
       },
       async get(tabId) {
         await pausedLookups.get(tabId)
@@ -490,7 +679,7 @@ async function openFirefox(tabList) {
     },
   }
 
-  runInNewContext(backgroundScript, {
+  const background = {
     browser,
     URL,
     crypto: {
@@ -506,25 +695,41 @@ async function openFirefox(tabList) {
     clearTimeout(callback) {
       pendingTimers.delete(callback)
     },
-  })
+  }
+  runInNewContext(backgroundScript, background)
+  selectTab(tabList[0].id)
   await setImmediate()
 
-  function click(tabId) {
-    if (enabledTabs.has(tabId)) {
-      onClicked.emit(tabs.get(tabId))
+  function selectTab(tabId) {
+    focusedWindowId = tabs.get(tabId).windowId
+
+    for (const tab of tabs.values()) {
+      if (tab.windowId === focusedWindowId) {
+        tab.active = tab.id === tabId
+      }
     }
+  }
+
+  function act(tabId, expectedAction) {
+    selectTab(tabId)
+    return background.runPairingAction(tabId, expectedAction)
   }
 
   return {
     tabs,
-    enabledTabs,
     titles,
     badges,
     activations,
     connections,
-    click,
-    pair(tabId) {
-      click(tabId)
+    getPopupState: background.getPopupState,
+    runPairingAction: background.runPairingAction,
+    enableDebugLogging: background.enableDebugLogging,
+    disableDebugLogging: background.disableDebugLogging,
+    getDebugLog: background.getDebugLog,
+    selectTab,
+    act,
+    async pair(tabId) {
+      await act(tabId, "pair")
       const connection = connections.at(-1)
       const { id } = connection.sent.at(-1)
       connection.receive.emit("paired", id)
@@ -539,7 +744,6 @@ async function openFirefox(tabList) {
     },
     close(tabId) {
       tabs.delete(tabId)
-      enabledTabs.delete(tabId)
       onRemoved.emit(tabId)
     },
     move(tabId, windowId) {
