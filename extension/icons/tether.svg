@@ -1,6 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 80 80">
   <title>OMP Tab Tether</title>
-  <rect x="0.5" y="0.5" width="15" height="15" rx="3.5" fill="#142126" stroke="#426067"/>
-  <path d="M4 5.5 6.75 8.25 4 11 M6.75 8.25H10" fill="none" stroke="#70E6D4" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M9.5 5h2l1 1.5h1v4.75h-4z" fill="#FFB67E"/>
+  <rect x="10" y="7" width="60" height="23" rx="5" fill="#243653"/>
+  <path d="M16 13h12l3 4h32v4H16z" fill="white"/>
+  <path d="M30 33h20v5H30zm0 8h20v5H30z" fill="#4263eb"/>
+  <rect x="10" y="49" width="60" height="24" rx="5" fill="#243653"/>
+  <path d="m19 55 7 6-7 6m14-1h12" fill="none" stroke="white" stroke-width="4"/>
 </svg>

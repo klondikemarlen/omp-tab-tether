@@ -4,6 +4,8 @@ OMP Tab Tether uses the existing Mozilla Add-ons (AMO) listing, `omp-tab-tether`
 
 This workflow submits the browser extension only. The Linux native-messaging host is installed separately; AMO does not install it.
 
+For artwork changes, the Firefox toolbar icon (`extension/icons/tether.svg`) ships inside the extension and requires a new signed version. The [listing icon and screenshots](../brand/amo-listing.md#listing-assets) are separate AMO listing fields: uploading them does not update an installed toolbar, and submitting a version does not replace the screenshots.
+
 ## Set up `web-ext`
 
 Use Git, Python 3.10+, a supported Node.js release (for example, current Node.js 22 LTS), and exactly `web-ext` **10.5.0**. Install the tool outside this checkout and explicitly put the executable's directory on `PATH`:
