@@ -33,6 +33,7 @@
   },
   "background": {
     "scripts": [
+      "fetch-pull-request-head.js",
       "background.js"
     ],
     "persistent": true

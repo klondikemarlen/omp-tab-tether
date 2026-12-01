@@ -1,10 +1,9 @@
 "use strict"
 
 const github = "https://github.com"
-const githubApi = "https://api.github.com"
-const githubRepositoryPattern = /^[A-Za-z\d-]+\/[A-Za-z\d_.-]+$/
+const githubApiOriginPermission = "https://api.github.com/*"
 const naturalPairingPermission = {
-  origins: [`${githubApi}/*`],
+  origins: [githubApiOriginPermission],
   data_collection: ["browsingActivity"],
 }
 const nativeHost = "org.omp.tab_tether"
@@ -112,7 +111,9 @@ browser.windows.onFocusChanged.addListener((windowId) => {
   }
 })
 browser.permissions.onAdded.addListener((permissions) => {
-  if (includesNaturalPairingPermission(permissions)) pendingNaturalPairingGrant?.(true)
+  if (includesNaturalPairingPermission(permissions)) {
+    pendingNaturalPairingGrant?.(true)
+  }
 })
 browser.permissions.onRemoved.addListener((permissions) => {
   if (includesNaturalPairingPermission(permissions)) {
@@ -310,11 +311,13 @@ async function initializeNaturalPairing() {
     return
   }
 
-  if (naturalPairingEnabled) startObservation()
+  if (naturalPairingEnabled) {
+    startObservation()
+  }
 }
 
 function includesNaturalPairingPermission({ origins, data_collection: dataCollection }) {
-  return origins?.includes(`${githubApi}/*`) || dataCollection?.includes("browsingActivity")
+  return origins?.includes(githubApiOriginPermission) || dataCollection?.includes("browsingActivity")
 }
 
 async function setNaturalPairingEnabled(enabled, permissionRequest) {
@@ -329,7 +332,9 @@ async function setNaturalPairingEnabled(enabled, permissionRequest) {
     })
     // Firefox can revoke the grant independently of the popup.
     naturalPairingEnabled = await browser.permissions.contains(naturalPairingPermission)
-    if (naturalPairingEnabled) startObservation()
+    if (naturalPairingEnabled) {
+      startObservation()
+    }
   } else {
     pendingNaturalPairingGrant?.(false)
     naturalPairingEnabled = false
@@ -362,12 +367,18 @@ async function waitForNaturalPairingGrant(permissionRequest) {
     return await Promise.race([permissionRequest, permissionAdded])
   } finally {
     clearTimeout(timeout)
-    if (pendingNaturalPairingGrant === receiveGrant) pendingNaturalPairingGrant = null
+    if (pendingNaturalPairingGrant === receiveGrant) {
+      pendingNaturalPairingGrant = null
+    }
   }
 }
 
 function startObservation() {
-  if (observationId || (!port && !connectHost())) return
+  if (observationId) return
+
+  if (!port && !connectHost()) {
+    return
+  }
 
   observationId = crypto.randomUUID()
   sendToHost("observe", observationId)
@@ -390,18 +401,20 @@ async function discoverSelectedTab(target) {
   startObservation()
   if (!observationId) return
 
+  const controller = new AbortController()
+  const timer = setTimeout(stopDiscovery, discoveryLookupTimeoutMs)
   const candidate = {
     target,
-    controller: new AbortController(),
+    controller,
     id: null,
     head: null,
     isConfirming: false,
-    timer: setTimeout(stopDiscovery, discoveryLookupTimeoutMs),
+    timer,
   }
   discovery = candidate
 
   try {
-    const head = await fetchPullRequestHead(target.pullRequest, candidate.controller.signal)
+    const head = await globalThis.fetchPullRequestHead(target.pullRequest, candidate.controller.signal)
     if (discovery !== candidate) return
 
     const tab = await browser.tabs.get(target.tabId)
@@ -422,64 +435,21 @@ async function discoverSelectedTab(target) {
       head,
     })
   } catch {
-    if (discovery === candidate) stopDiscovery()
-  }
-}
-
-async function fetchPullRequestHead(pullRequest, signal) {
-  const [repository, number] = pullRequest.split("#")
-  const response = await fetch(`${githubApi}/repos/${repository}/pulls/${number}`, {
-    credentials: "omit",
-    referrerPolicy: "no-referrer",
-    redirect: "error",
-    cache: "no-store",
-    signal,
-    headers: {
-      Accept: "application/vnd.github+json",
-    },
-  })
-  if (!response.ok) return null
-
-  const data = await response.json()
-  const baseRepository = data?.base?.repo
-  if (
-    !Number.isSafeInteger(data?.number) ||
-    String(data.number) !== number ||
-    baseRepository?.private !== false ||
-    typeof baseRepository.full_name !== "string" ||
-    baseRepository.full_name.toLowerCase() !== repository
-  ) {
-    return null
-  }
-
-  const { head } = data
-  if (
-    head?.repo?.private !== false ||
-    typeof head.repo.full_name !== "string" ||
-    !githubRepositoryPattern.test(head.repo.full_name) ||
-    typeof head.ref !== "string" ||
-    !head.ref ||
-    typeof head.sha !== "string" ||
-    !/^[a-f0-9]{40}$/.test(head.sha)
-  ) {
-    return null
-  }
-
-  return {
-    repository: head.repo.full_name.toLowerCase(),
-    branch: head.ref,
-    sha: head.sha,
+    if (discovery === candidate) {
+      stopDiscovery()
+    }
   }
 }
 
 async function confirmDiscovery(candidate) {
   if (candidate.isConfirming) return
+
   candidate.isConfirming = true
 
   const { target, head } = candidate
   try {
     // A force push between selection and terminal focus invalidates the match.
-    const currentHead = await fetchPullRequestHead(target.pullRequest, candidate.controller.signal)
+    const currentHead = await globalThis.fetchPullRequestHead(target.pullRequest, candidate.controller.signal)
     if (discovery !== candidate) return
 
     const tab = await browser.tabs.get(target.tabId)
@@ -500,7 +470,9 @@ async function confirmDiscovery(candidate) {
     clearDiscovery()
     registerPair(candidate.id, target, true)
   } catch {
-    if (discovery === candidate) stopDiscovery()
+    if (discovery === candidate) {
+      stopDiscovery()
+    }
   }
 }
 
@@ -516,7 +488,9 @@ function clearDiscovery() {
 function stopDiscovery() {
   const id = discovery?.id
   clearDiscovery()
-  if (id) sendToHost("unwatch", id)
+  if (id) {
+    sendToHost("unwatch", id)
+  }
 }
 
 function enableDebugLogging() {
@@ -671,8 +645,12 @@ function handleHostMessage(message) {
 
   const { type, id } = message
   if (id === discovery?.id) {
-    if (type === "discovered") confirmDiscovery(discovery)
-    if (type === "forgotten") clearDiscovery()
+    if (type === "discovered") {
+      confirmDiscovery(discovery)
+    } else if (type === "forgotten") {
+      clearDiscovery()
+    }
+
     return
   }
 
@@ -788,16 +766,25 @@ async function handleTabActivation({ tabId, windowId }) {
   if (activationVersion !== version || !tab.active) {
     return
   }
-  if (discovery && discovery.target !== target) stopDiscovery()
+  if (discovery && discovery.target !== target) {
+    stopDiscovery()
+  }
+
   if (!target || eligibleTabs.get(tabId) !== target || !tabMatchesTarget(tab, target)) {
     return
   }
 
   if (!pair) {
-    if (!tab.incognito) await discoverSelectedTab(target)
+    if (!tab.incognito) {
+      await discoverSelectedTab(target)
+    }
+
     return
   }
-  if (!pair.reverseReady || !isCurrentPair(target, pair)) return
+
+  if (!pair.reverseReady || !isCurrentPair(target, pair)) {
+    return
+  }
 
   recordDebugEvent("Requested selection of the paired Ptyxis tab.")
   sendToHost("select", pair.id)
