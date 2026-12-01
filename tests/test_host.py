@@ -403,7 +403,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.accessibility = mocks.enter_context(patch("host.tab_tether.AccessibilitySession")).return_value
         self.accessibility.confirms_owner.return_value = True
         self.accessibility.can_select_tab.return_value = True
-        self.accessibility.role.return_value = Atspi.Role.TERMINAL
+        self.accessibility.focused_selection.side_effect = self.focused_selection
         self.accessibility.limit_automatic_queries.side_effect = nullcontext
         self.ptyxis = mocks.enter_context(patch("host.tab_tether.PtyxisSession")).return_value
         self.ptyxis.verified_owner.return_value = OWNER
@@ -448,6 +448,31 @@ class NaturalPairingTests(unittest.TestCase):
             apply = self.complete_evidence()
             apply()
 
+    def focused_selection(self, focus_events):
+        selection = self.accessibility.selection.return_value
+        if selection is None:
+            return None
+
+        terminal_states = showing()
+        if selection.focused:
+            terminal_states[0] |= 1 << Atspi.StateType.FOCUSED
+
+        tree = AccessibleTree(
+            roles={
+                TERMINAL: Atspi.Role.TERMINAL,
+                OTHER_TERMINAL: Atspi.Role.TERMINAL,
+            },
+            children={
+                selection.frame: [selection.terminal],
+            },
+            states={
+                selection.terminal: terminal_states,
+            },
+        )
+        tree.active_frame = lambda: selection.frame
+        return tree.focused_selection(focus_events)
+
+
     def show_terminal(self, selection=FOCUSED, tab_uuid=PTYXIS_A, *, sender=OWNER.name):
         self.accessibility.selection.return_value = selection
         self.host.state_changed(selection.terminal, "focused", True)
@@ -476,6 +501,13 @@ class NaturalPairingTests(unittest.TestCase):
         self.show_terminal()
         self.settle_terminal()
         return registration
+
+    def test_discovery_does_not_depend_on_scanning_unrelated_accessibility_widgets(self):
+        self.accessibility.selection.side_effect = UncertainTree
+
+        self.discover_pair()
+
+        self.assertEqual(self.events, [("discovered", FIRST)])
 
     def test_watched_tab_pairs_after_terminal_focus_without_moving_either_side(self):
         self.host.handle_command("watch", FIRST, HEAD)
@@ -693,6 +725,13 @@ class AccessibleTree(AccessibilitySession):
     def children(self, node):
         return self.tree_children[node]
 
+    def parent(self, node):
+        for parent, children in self.tree_children.items():
+            if node in children:
+                return parent
+
+        raise UncertainTree
+
     def states(self, node):
         return self.tree_states[node]
 
@@ -702,6 +741,60 @@ def showing():
 
 
 class TreeTests(unittest.TestCase):
+    def test_focused_terminal_is_verified_in_its_showing_frame_without_scanning_siblings(self):
+        panel = (BUS, "/panel")
+        frame_states = showing()
+        frame_states[0] |= 1 << Atspi.StateType.ACTIVE
+        terminal_states = showing()
+        terminal_states[0] |= 1 << Atspi.StateType.FOCUSED
+        tree = AccessibleTree(
+            roles={
+                FRAME: Atspi.Role.FRAME,
+                TERMINAL: Atspi.Role.TERMINAL,
+            },
+            children={
+                (BUS, ACCESSIBLE_ROOT): [FRAME],
+                FRAME: [panel, (BUS, "/unresponsive-sibling")],
+                panel: [TERMINAL],
+            },
+            states={
+                FRAME: frame_states,
+                panel: showing(),
+                TERMINAL: terminal_states,
+            },
+        )
+        tree.applications = {
+            BUS: (42, []),
+        }
+
+        with patch("host.tab_tether.is_ptyxis", return_value=True):
+            self.assertEqual(tree.focused_selection({
+                TERMINAL: 100,
+            }), FOCUSED)
+
+    def test_a_claimed_focus_is_not_evidence_when_the_terminal_ancestor_is_hidden(self):
+        panel = (BUS, "/panel")
+        terminal_states = showing()
+        terminal_states[0] |= 1 << Atspi.StateType.FOCUSED
+        tree = AccessibleTree(
+            roles={
+                TERMINAL: Atspi.Role.TERMINAL,
+            },
+            children={
+                FRAME: [panel],
+                panel: [TERMINAL],
+            },
+            states={
+                panel: [0, 0],
+                TERMINAL: terminal_states,
+            },
+        )
+        tree.active_frame = lambda: FRAME
+
+        self.assertIsNone(tree.focused_selection({
+            TERMINAL: 100,
+        }))
+
     def test_inactive_tab_can_be_selected_even_when_absent_from_the_accessibility_tree(self):
         tree = AccessibleTree(
             roles={

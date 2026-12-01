@@ -506,17 +506,13 @@ class FocusCapture:
         with self.withdrawal_lock:
             self.withdrawals.clear()
 
-    def take_passive_focus(self, selection, role):
+    def take_passive_focus(self, selection):
         focus_time = self.focused.get(selection.terminal)
         settle_seconds = FOCUS_SETTLE_MS / 1000
         if not selection.focused or focus_time is None or self.clock() - focus_time > ECHO_SECONDS:
             return None
         if self.focus_overflow:
             return None
-
-        for reference in self.focused:
-            if reference != selection.terminal and role(reference) == Atspi.Role.TERMINAL:
-                return None
 
         # Old withdrawals without corresponding focus cannot poison a new gesture.
         with self.withdrawal_lock:
@@ -741,7 +737,7 @@ class AccessibilitySession:
             self.query_deadline = None
 
 
-    def query_accessible(self, reference, method, reply_type):
+    def query_accessible(self, reference, method, reply_type, arguments=None, *, interface=ACCESSIBLE):
         bus_name, path = reference
         timeout_ms = 500
         if self.query_deadline is not None:
@@ -749,8 +745,17 @@ class AccessibilitySession:
             if timeout_ms <= 0:
                 raise UncertainTree
 
-        (value,) = call(self.bus, bus_name, path, ACCESSIBLE, method, reply_type, timeout_ms=timeout_ms).unpack()
+        (value,) = call(self.bus, bus_name, path, interface, method, reply_type, arguments, timeout_ms=timeout_ms).unpack()
         return value
+
+    def parent(self, reference):
+        property_name = GLib.Variant("(ss)", (ACCESSIBLE, "Parent"))
+        parent = self.query_accessible(reference, "Get", "(v)", property_name, interface=DBUS + ".Properties")
+        if not isinstance(parent, tuple) or len(parent) != 2:
+            raise UncertainTree
+
+        return parent
+
 
     def children(self, reference):
         return self.query_accessible(reference, "GetChildren", "(a(so))")
@@ -826,6 +831,48 @@ class AccessibilitySession:
                 frontier.append(child)
 
         return visible
+
+    def in_showing_frame(self, terminal, frame):
+        visited = {terminal}
+        ancestor = self.parent(terminal)
+        while ancestor != frame:
+            if ancestor[0] != frame[0] or ancestor in visited or len(visited) >= MAX_TREE_NODES:
+                raise UncertainTree
+            if not is_showing(self.states(ancestor)):
+                return False
+
+            visited.add(ancestor)
+            ancestor = self.parent(ancestor)
+
+        return True
+
+    def focused_selection(self, focus_events):
+        # AT-SPI already named the changing objects. Verify a single focused terminal
+        # and its path to the active frame without enumerating unrelated widgets.
+        terminal = None
+        for reference, focused_at in focus_events.items():
+            if self.role(reference) != Atspi.Role.TERMINAL:
+                continue
+            if terminal is not None or focused_at is None:
+                return None
+
+            terminal = reference
+
+        if terminal is None:
+            return None
+
+        frame = self.active_frame()
+        if frame is None or terminal[0] != frame[0]:
+            return None
+        if not self.in_showing_frame(terminal, frame) or self.active_frame() != frame:
+            return None
+
+        terminal_states = self.states(terminal)
+        if not is_showing(terminal_states) or not has_state(terminal_states, Atspi.StateType.FOCUSED):
+            return None
+
+        return Selection(frame, terminal, True)
+
 
     def selection(self):
         frame = self.active_frame()
@@ -1462,22 +1509,25 @@ class NativeHost:
         self.pairings.expire()
         capture = self.passive_capture
         has_passive_focus = capture is not None and bool(capture.focused)
-        if self.pairings.pending is None and not self.pairings.bound and not has_passive_focus:
+        has_pairings = self.pairings.pending is not None or self.pairings.bound
+        if not has_pairings and not has_passive_focus:
             return GLib.SOURCE_REMOVE
 
-        queries = nullcontext()
-        if self.pairings.pending is None and all(pair.automatic for pair in self.pairings.bound.values()):
-            queries = self.accessibility.limit_automatic_queries()
-
         try:
+            if has_passive_focus and self.pairings.pending is None and time.monotonic() >= self.automatic_echo_until:
+                self.capture_natural_focus(capture)
+            if not has_pairings:
+                return GLib.SOURCE_REMOVE
+
+            queries = nullcontext()
+            if self.pairings.pending is None and all(pair.automatic for pair in self.pairings.bound.values()):
+                queries = self.accessibility.limit_automatic_queries()
+
             with queries:
                 selection = self.accessibility.selection()
                 selected = self.pairings.observe(selection, self.active_frames, self.focused_terminals, self.reverse_for)
-                if time.monotonic() >= self.automatic_echo_until:
-                    if selected is not None:
-                        self.natural.request_motion(selected, "browser")
-                    if has_passive_focus:
-                        self.capture_natural_focus(capture, selection)
+                if selected is not None and time.monotonic() >= self.automatic_echo_until:
+                    self.natural.request_motion(selected, "browser")
         except (GLib.Error, UncertainTree):
             # A disappearing or changing object is not evidence of a selection.
             pass
@@ -1489,18 +1539,22 @@ class NativeHost:
 
         return GLib.SOURCE_REMOVE
 
-    def capture_natural_focus(self, capture, selection):
-        if self.pairings.pending is not None or selection is None:
+    def capture_natural_focus(self, capture):
+        if capture.focus_overflow or capture.bus.is_closed():
             return
 
-        if selection.terminal in self.pairings.bound or capture.focused.get(selection.terminal) is None:
-            return
-        if capture.bus.is_closed() or not self.confirms_target(capture.owner, selection.terminal):
-            return
-        if self.accessibility.selection() != selection:
+        try:
+            with self.accessibility.limit_automatic_queries():
+                selection = self.accessibility.focused_selection(capture.focused)
+            if selection is None or selection.terminal in self.pairings.bound:
+                return
+            if not self.confirms_target(capture.owner, selection.terminal):
+                return
+
+            focus = capture.take_passive_focus(selection)
+        except (GLib.Error, UncertainTree):
             return
 
-        focus = capture.take_passive_focus(selection, self.accessibility.role)
         if focus is not None and not capture.bus.is_closed():
             self.natural.offer_focus(focus)
 
