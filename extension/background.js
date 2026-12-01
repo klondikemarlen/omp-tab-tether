@@ -383,7 +383,9 @@ function canDiscoverTarget(target) {
 }
 
 async function discoverSelectedTab(target) {
-  if (discovery?.target === target || !canDiscoverTarget(target)) return
+  if (discovery?.target === target || !canDiscoverTarget(target)) {
+    return
+  }
 
   startObservation()
   if (!observationId) return

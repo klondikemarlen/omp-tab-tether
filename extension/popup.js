@@ -182,7 +182,9 @@ function handleTetherAction() {
 }
 
 function handleNaturalPairingAction() {
-  if (isChangingState || !popupState) return
+  if (isChangingState || !popupState) {
+    return
+  }
 
   const { getMessage } = browser.i18n
   const enabled = !popupState.naturalPairingEnabled
@@ -195,7 +197,9 @@ function handleNaturalPairingAction() {
   const savingPreference = backgroundPage.setNaturalPairingEnabled(enabled, permissionRequest)
   return changePopupState(async () => {
     const applied = await savingPreference
-    if (!applied) return getMessage("naturalPairingPermissionDenied")
+    if (!applied) {
+      return getMessage("naturalPairingPermissionDenied")
+    }
 
     return ""
   }, naturalPairingFeedback, getMessage("naturalPairingSaveError"))
