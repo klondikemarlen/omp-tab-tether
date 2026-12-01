@@ -252,6 +252,28 @@ class DiscoveryTests(unittest.TestCase):
         head = (HEAD_REPO, HEAD_REF, sha)
         self.assertEqual(discovery.matching_registrations(snapshot, (head,)), {})
 
+    def test_a_same_branch_reset_during_inspection_invalidates_the_old_head(self):
+        checkout = self.make_checkout()
+        self.start_session(checkout, FIRST)
+        snapshot = discovery.snapshot_registrations()
+        old_sha = self.git(checkout, "rev-parse", "HEAD")
+        new_sha = self.git(checkout, "rev-parse", "HEAD^")
+        old_head = (HEAD_REPO, HEAD_REF, old_sha)
+        new_head = (HEAD_REPO, HEAD_REF, new_sha)
+        branch_repository = discovery._branch_repository
+
+        def reset_after_reading_repository(config, branch):
+            repo = branch_repository(config, branch)
+            self.git(checkout, "reset", "--hard", new_sha)
+            return repo
+
+        with patch.object(discovery, "_branch_repository", side_effect=reset_after_reading_repository):
+            self.assertEqual(discovery.matching_registrations(snapshot, (old_head,)), {})
+
+        self.assertEqual(discovery.matching_registrations(snapshot, (new_head,)), {
+            new_head: snapshot[FIRST],
+        })
+
     def test_untrusted_or_rewritten_remote_urls_do_not_count_as_github_evidence(self):
         checkout = self.make_checkout()
         self.git(checkout, "config", "url.https://github.com/.insteadOf", "alias:")

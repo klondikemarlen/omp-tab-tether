@@ -305,8 +305,16 @@ def _inspect_checkout(cwd_fd, requested_revisions, deadline):
     if repo is None:
         return None
 
-    # Resolve the observed branch explicitly, then confirm HEAD still points to it.
-    if _git_output(cwd_fd, deadline, "symbolic-ref", "--quiet", "--no-recurse", "HEAD") != branch:
+    # Check the commit on the checked-out ref again after inspecting repository ownership.
+    current_ref = _git_output(
+        cwd_fd,
+        deadline,
+        "for-each-ref",
+        "--format=%(HEAD) %(refname) %(objectname)",
+        branch_ref,
+    )
+    expected_ref = b"* " + branch_ref + b" " + sha
+    if current_ref is None or expected_ref not in current_ref.splitlines():
         return None
 
     return repo, branch_ref, sha
