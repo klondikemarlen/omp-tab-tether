@@ -35,6 +35,8 @@ work=$(mktemp -d)
 
 Stop on any error. Before installing or upgrading, `apt-cache policy` must show the intended release (at cutover, `0.3.0`) as the candidate and list the permanent OBS URL as the only archive for that version. An existing PPA user should leave the PPA enabled during this check and upgrade in place with `sudo apt-get install omp-tab-tether`. Confirm the installed version with `dpkg-query -W omp-tab-tether`. Once the OBS origin and installed version are verified, disable only the `ppa:klondikemarlen/omp-tab-tether` source: add `Enabled: no` to its deb822 stanza, or comment out its entry in a legacy `.list` file. Refresh APT and confirm OBS is still the candidate. Do not disable unrelated sources; the old PPA remains available and gets no new uploads.
 
+If you already installed a local preview `.deb` with the same version as the OBS candidate, use `sudo apt-get install --reinstall omp-tab-tether` after checking the origin above. A normal upgrade leaves the locally built copy installed.
+
 To stop receiving OBS updates, remove `/etc/apt/sources.list.d/omp-tab-tether.sources` and `/etc/apt/keyrings/omp-tab-tether-obs.gpg`, then refresh APT. This does not uninstall the package. Firefox add-on activation and portal permissions are not managed by APT.
 
 ## Publish a Reviewed Release
