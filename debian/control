@@ -4,6 +4,7 @@ Priority: optional
 Maintainer: Marlen Brunner <klondikemarlen@gmail.com>
 Build-Depends: debhelper-compat (= 13),
                gir1.2-atspi-2.0 <!nocheck>,
+               git <!nocheck>,
                nodejs <!nocheck>,
                python3,
                python3-gi <!nocheck>
