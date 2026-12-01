@@ -1,0 +1,5 @@
+<package name="omp-tab-tether" project="home:klondikemarlen:omp-tab-tether">
+  <title>OMP Tab Tether</title>
+  <description>Pair Firefox pull request tabs with Ptyxis terminals.</description>
+  <url>https://github.com/klondikemarlen/omp-tab-tether</url>
+</package>

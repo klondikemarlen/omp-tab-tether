@@ -8,6 +8,7 @@ const pairingActionLabels = {
 }
 const pairingStatus = document.getElementById("pairing-status")
 const pairingAction = document.getElementById("pairing-action")
+const tetherAction = document.getElementById("tether-action")
 const pairingFeedback = document.getElementById("pairing-feedback")
 const debugStatus = document.getElementById("debug-status")
 const debugAction = document.getElementById("debug-action")
@@ -22,6 +23,7 @@ let refreshTimer
 let currentRefresh
 
 pairingAction.addEventListener("click", handlePairingAction)
+tetherAction.addEventListener("click", handleTetherAction)
 debugAction.addEventListener("click", handleDebugAction)
 copyLog.addEventListener("click", handleCopyLog)
 initializePopup()
@@ -79,6 +81,11 @@ function renderPopupState(nextState) {
 
   setText(pairingStatus, popupState.status)
   if (popupState.action) setText(pairingAction, pairingActionLabels[popupState.action])
+  if (popupState.tetherEnabled) {
+    setText(tetherAction, "Turn off tethering")
+  } else {
+    setText(tetherAction, "Turn on tethering")
+  }
 
   if (popupState.debugEnabled) {
     setText(debugStatus, "On")
@@ -92,7 +99,9 @@ function renderPopupState(nextState) {
 function updateButtonAvailability() {
   const canUseControls = Boolean(popupState) && !isChangingState
   pairingAction.hidden = !popupState?.action
+  tetherAction.hidden = !popupState?.canToggleTether
   pairingAction.setAttribute("aria-disabled", String(!canUseControls))
+  tetherAction.setAttribute("aria-disabled", String(!canUseControls))
   debugAction.setAttribute("aria-disabled", String(!canUseControls))
   copyLog.setAttribute("aria-disabled", String(!canUseControls))
 }
@@ -134,6 +143,22 @@ function handlePairingAction() {
 
     return ""
   }, pairingFeedback, "Couldn’t change pairing. Try again.")
+}
+
+function handleTetherAction() {
+  if (isChangingState || !popupState?.canToggleTether) {
+    return
+  }
+
+  const enabled = !popupState.tetherEnabled
+  return changePopupState(async () => {
+    const applied = await backgroundPage.setTetherEnabled(tabId, enabled)
+    if (!applied) {
+      return "Tab status changed. Check this tab and try again."
+    }
+
+    return ""
+  }, pairingFeedback, "Couldn’t change tethering. Try again.")
 }
 
 function handleDebugAction() {

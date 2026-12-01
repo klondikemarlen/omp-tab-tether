@@ -1,17 +1,12 @@
 # Linux preview: pair a terminal with a pull request
 
-Show the matching GitHub pull request in Firefox when you switch to a paired Ptyxis terminal. Tether selects the **existing browser tab**: it does not navigate, reload the diff, focus the Firefox window, or move keyboard input. Selecting a PR does not switch terminals.
+Select a linked pull request in Firefox to show its terminal in Ptyxis. Select the terminal to show the existing Firefox tab again, without navigating or reloading the diff. Pair each PR once; the preview does not infer a new link from a worktree or title.
 
 ## Install the preview
 
 Use Firefox, distro-installed `/usr/bin/ptyxis`, and a desktop exposing Ptyxis through AT-SPI (GNOME Wayland is the initial target). The native host uses `/usr/bin/python3`, PyGObject and the Atspi 2.0 typelib; on Ubuntu the latter packages are `python3-gi` and `gir1.2-atspi-2.0`. No OMP plugin, browser login or terminal configuration is required.
 
-**Ubuntu 26.04 (Resolute).** Once `omp-tab-tether` is published in the [dedicated PPA](https://launchpad.net/~klondikemarlen/+archive/ubuntu/omp-tab-tether), install it with:
-
-```sh
-sudo add-apt-repository ppa:klondikemarlen/omp-tab-tether
-sudo apt install omp-tab-tether
-```
+**Ubuntu 26.04 (Resolute).** Follow [Configure APT](obs-apt.md#configure-apt) for the dedicated OBS repository, then install `omp-tab-tether`. If you installed the old Launchpad preview, keep that source enabled until APT shows the new OBS version as the candidate. You do not need a different Ptyxis.
 
 The package owns the native host, Firefox system manifest, and `/usr/share/omp-tab-tether/tab-tether.xpi`. It does not change Firefox profiles or load the extension. Snap and Flatpak Firefox require a [native messaging proxy](https://github.com/flatpak/xdg-native-messaging-proxy); review its security notes before installing `xdg-native-messaging-proxy`. A portal permission prompt is separate from package installation.
 
@@ -27,13 +22,12 @@ The package owns the native host, Firefox system manifest, and `/usr/share/omp-t
    printf '%s\n' "$preview/tab-tether.xpi"
    ```
 
-2. Pin Tab Tether from Firefox's Extensions menu for easy access. This extension is unsigned: Firefox removes a temporary add-on on restart.
-3. Open a GitHub PR in Firefox. Open the Tab Tether toolbar panel and choose **Pair with terminal**. In older versions without a panel, clicking the toolbar button starts pairing immediately. Focus the intended Ptyxis terminal within 30 seconds. If Firefox asks whether to allow the native host, review the request first; retry pairing if it expires.
-4. Repeat for a second PR and terminal. Switch between those terminals. Each paired PR becomes the selected tab in its own Firefox window. To remove the pair, open the panel on that PR and choose **Unpair**.
+2. Open a GitHub PR in Firefox. In the Extensions menu (or on the toolbar if pinned), open **OMP Tab Tether** and choose **Pair with terminal**.
+3. Immediately select the intended Ptyxis terminal. The popup closes when Firefox loses focus; that's expected. You have 30 seconds. If Firefox asks to allow the native host, review the prompt and retry pairing if it expires.
+4. Reopen the popup on the same PR. **Paired in both directions** means either side can select the other. **Terminal-to-Firefox switching only** means the helper could identify the terminal but could not obtain its live selection ID. Check that the updated native host is installed, then unpair and try again.
+5. Repeat for a second PR. With Firefox focused, select PR A, then B, then A. To pause one link without forgetting it, choose **Turn off tethering** on that tab; select **Turn on tethering** to resume. **Unpair** removes the link.
 
-Pairs live in memory. Closing or leaving the paired PR, restarting the host, or reloading the add-on can require pairing again. An unpaired or ambiguous terminal does nothing. If two browser windows overlap, bring the relevant Firefox window into view yourself: Tether deliberately does not raise windows.
-
-The toolbar badge shows `?` while waiting, `ON` when paired, or `!` after an error. Open the panel for the reason, to cancel a pending pair, or to try again. Only one tab can wait for a terminal at a time.
+Links belong to the running session, not your Git history. Closing a paired tab, restarting the host, or reloading the add-on can require pairing again. Firefox does not substitute another tab just because it has the same URL. If you're testing the unsigned preview, load the temporary add-on again after restarting Firefox.
 
 ### Troubleshoot a pair (Firefox extension 0.2.0 or newer)
 
@@ -41,11 +35,11 @@ Open the toolbar panel, enable debug logging, then repeat the action that failed
 
 ## What crosses the boundary
 
-The Firefox extension recognizes GitHub PR URLs and keeps their tab IDs in the browser. The host observes window/terminal identity and focus through accessibility metadata. Native messages carry pairing IDs, not URLs, page content, terminal output, or keystrokes. No server, credentials, browsing history, or persistent pair database is required.
+The Firefox extension recognizes GitHub PR URLs and keeps their tab IDs in the browser. The helper uses accessibility metadata to identify the selected terminal. During pairing it listens specifically for Ptyxis clearing its own GTK notification: that message identifies the focused tab by UUID. It does not read notification text. The helper sends that UUID back to the same Ptyxis process to select the terminal. Native messages to Firefox carry pairing IDs, not URLs, terminal output or keystrokes.
 
 ## Update or remove
 
 Remove the temporary add-on in `about:debugging` before uninstalling either version. If you copied the XPI for sandbox access, remove that copy and its now-empty directory. Firefox manages any portal permission separately; apt does not grant or revoke it.
 
-- **Apt installation:** `sudo apt purge omp-tab-tether` removes the package and its host registration. To also stop receiving updates from the archive, run `sudo add-apt-repository --remove ppa:klondikemarlen/omp-tab-tether`. Removing the archive alone does not uninstall the package. After an apt upgrade, refresh any sandbox copy and reload the temporary add-on.
+- **Apt installation:** `sudo apt purge omp-tab-tether` removes the package and its host registration. To remove the archive too, follow [Configure APT](obs-apt.md#configure-apt). After an upgrade, refresh any sandbox copy and reload the temporary add-on.
 - **Source installation:** remove `~/.mozilla/native-messaging-hosts/org.omp.tab_tether.json` and the two files `tab_tether.py` and `tab-tether.xpi` under `${XDG_DATA_HOME:-$HOME/.local/share}/omp-tab-tether/`. Leave other hosts and their registrations alone. To update instead, rerun the installer and reload the temporary add-on.

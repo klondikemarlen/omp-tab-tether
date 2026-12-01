@@ -1,0 +1,5 @@
+Types: deb
+URIs: https://download.opensuse.org/repositories/home:/klondikemarlen:/omp-tab-tether/xUbuntu_26.04/
+Suites: /
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/omp-tab-tether-obs.gpg 8853AD21007718ED718B7667885C669A5BA30264

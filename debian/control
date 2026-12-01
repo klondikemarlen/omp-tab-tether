@@ -23,8 +23,8 @@ Depends: at-spi2-core,
          ${misc:Depends}
 Suggests: xdg-native-messaging-proxy
 Description: pair Firefox pull request tabs with Ptyxis terminals
- Selecting a paired Ptyxis terminal selects its existing pull request tab
- without navigating Firefox or moving keyboard focus.
+ Paired Firefox pull request tabs and Ptyxis terminals can follow tab
+ selection in either application without navigating Firefox.
  .
  This package provides the Firefox native messaging host and an unsigned
  add-on for temporary loading from about:debugging. For sandboxed Firefox,
