@@ -124,7 +124,11 @@ footer {
   margin-block-start: 0.4rem;
 }
 
-.debug-actions {
+.actions:not(:has(> button:not([hidden]))) {
+  display: none;
+}
+
+.actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.45rem;
@@ -145,10 +149,6 @@ button {
 
 button:not([aria-disabled="true"]):hover {
   background: var(--highlight);
-}
-
-.primary {
-  margin-block-start: 0.65rem;
 }
 
 .primary:not([aria-disabled="true"]) {

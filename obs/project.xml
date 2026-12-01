@@ -1,0 +1,13 @@
+<project name="home:klondikemarlen:omp-tab-tether">
+  <title>OMP Tab Tether</title>
+  <description>Ubuntu APT releases for OMP Tab Tether.</description>
+  <person userid="klondikemarlen" role="maintainer"/>
+  <publish>
+    <disable/>
+    <enable repository="xUbuntu_26.04"/>
+  </publish>
+  <repository name="xUbuntu_26.04">
+    <path project="Ubuntu:26.04" repository="universe"/>
+    <arch>x86_64</arch>
+  </repository>
+</project>

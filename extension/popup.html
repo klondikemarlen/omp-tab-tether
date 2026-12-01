@@ -14,13 +14,16 @@
     </header>
 
     <main>
-      <p class="intro">Switching to a paired Ptyxis terminal selects its existing GitHub pull request tab in Firefox without moving keyboard focus.</p>
+      <p class="intro">Switching to a paired Ptyxis terminal shows its GitHub pull request tab. When the helper can switch both ways, choosing the paired Firefox tab also shows its terminal.</p>
 
       <section aria-labelledby="pairing-heading">
         <h2 id="pairing-heading">This tab</h2>
         <p id="pairing-status" class="pairing-status" role="status">Checking this tab…</p>
         <p class="hint">To pair a pull request, choose <strong>Pair with terminal</strong> and switch to that terminal within 30 seconds.</p>
-        <button id="pairing-action" class="primary" type="button" hidden></button>
+        <div class="actions">
+          <button id="pairing-action" class="primary" type="button" hidden></button>
+          <button id="tether-action" type="button" hidden></button>
+        </div>
         <p id="pairing-feedback" class="feedback" role="status"></p>
       </section>
 
@@ -30,7 +33,7 @@
           <span id="debug-status" class="badge" role="status">Checking…</span>
         </div>
         <p class="hint">Records event types and times, not URLs, names, IDs, raw errors, page or terminal content, or keystrokes. The log stays in memory, clears when you disable logging, and is never sent.</p>
-        <div class="debug-actions">
+        <div class="actions">
           <button id="debug-action" type="button" aria-disabled="true">Enable debug logging</button>
           <button id="copy-log" type="button" aria-disabled="true">Copy debug log</button>
         </div>
