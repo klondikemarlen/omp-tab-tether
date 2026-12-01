@@ -8,6 +8,7 @@ from zipfile import ZipFile, ZipInfo
 EXTENSION_FILES = (
     "manifest.json",
     "background.js",
+    "_locales/en/messages.json",
     "icons/tether.svg",
     "popup.html",
     "popup.css",

@@ -1,10 +1,10 @@
 # Linux preview: pair a terminal with a pull request
 
-Select a linked pull request in Firefox to show its terminal in Ptyxis. Select the terminal to show the existing Firefox tab again, without navigating or reloading the diff. Pair each PR once; the preview does not infer a new link from a worktree or title.
+Select a linked pull request in Firefox to show its terminal in Ptyxis. Select the terminal to show the existing Firefox tab again, without navigating or reloading the diff. Pair explicitly, or turn on automatic pairing for public GitHub PRs.
 
 ## Install the preview
 
-Use Firefox, distro-installed `/usr/bin/ptyxis`, and a desktop exposing Ptyxis through AT-SPI (GNOME Wayland is the initial target). The native host uses `/usr/bin/python3`, PyGObject and the Atspi 2.0 typelib; on Ubuntu the latter packages are `python3-gi` and `gir1.2-atspi-2.0`. No OMP plugin, browser login or terminal configuration is required.
+Use Firefox, distro-installed `/usr/bin/ptyxis`, and a desktop exposing Ptyxis through AT-SPI (GNOME Wayland is the initial target). The native host uses `/usr/bin/python3`, PyGObject and the Atspi 2.0 typelib; on Ubuntu the latter packages are `python3-gi` and `gir1.2-atspi-2.0`. Explicit pairing does not require an OMP plugin or browser login.
 
 **Ubuntu 26.04 (Resolute).** Follow [Configure APT](obs-apt.md#configure-apt) for the dedicated OBS repository, then install `omp-tab-tether`. If you installed the old Launchpad preview, keep that source enabled until APT shows the new OBS version as the candidate. You do not need a different Ptyxis.
 
@@ -29,6 +29,12 @@ The package owns the native host, Firefox system manifest, and `/usr/share/omp-t
 
 Links belong to the running session, not your Git history. Closing a paired tab, restarting the host, or reloading the add-on can require pairing again. Firefox does not substitute another tab just because it has the same URL. If you're testing the unsigned preview, load the temporary add-on again after restarting Firefox.
 
+### Let matching tabs pair automatically
+
+1. Install the 0.4.0 host and load the matching Firefox add-on. Update the [Send Context OMP plugin](https://github.com/klondikemarlen/omp-send-context) to 2.10.0 or later. Start a fresh OMP session in the PR's worktree. Leave Linux focus routing enabled; diagnostic logging is not required.
+2. Choose **Enable natural pairing** in the Tab Tether popup and allow the optional browsing-activity permission. Visit a public GitHub PR in Firefox and select its OMP terminal in Ptyxis, in either order. Discovery itself moves neither tab.
+3. Switch away and back. Once paired, the existing counterpart follows. If two terminals share the same checkout, the local branch or commit differs from the published PR head, or the PR is private, use **Pair with terminal** instead.
+
 ### Troubleshoot a pair (Firefox extension 0.2.0 or newer)
 
 Open the toolbar panel, enable debug logging, then repeat the action that failed. Choose **Copy debug log** to put the recent events on your clipboard. Logging is off by default, stays in memory, and clears when disabled or when the extension restarts. It records pairing and helper events, not PR names, URLs, terminal text, or keystrokes. Nothing is sent automatically.
@@ -37,9 +43,11 @@ Open the toolbar panel, enable debug logging, then repeat the action that failed
 
 The Firefox extension recognizes GitHub PR URLs and keeps their tab IDs in the browser. The helper uses accessibility metadata to identify the selected terminal. During pairing it listens specifically for Ptyxis clearing its own GTK notification: that message identifies the focused tab by UUID. It does not read notification text. The helper sends that UUID back to the same Ptyxis process to select the terminal. Native messages to Firefox carry pairing IDs, not URLs, terminal output or keystrokes.
 
+With automatic pairing enabled, Firefox asks GitHub's API for the selected PR's head repository, branch and commit without sending login credentials. The native helper compares that metadata with local Git worktrees. It uses private Send Context registrations and fresh terminal-focus events, not terminal input, titles or the last console to receive a keystroke.
+
 ## Update or remove
 
 Remove the temporary add-on in `about:debugging` before uninstalling either version. If you copied the XPI for sandbox access, remove that copy and its now-empty directory. Firefox manages any portal permission separately; apt does not grant or revoke it.
 
 - **Apt installation:** `sudo apt purge omp-tab-tether` removes the package and its host registration. To remove the archive too, follow [Configure APT](obs-apt.md#configure-apt). After an upgrade, refresh any sandbox copy and reload the temporary add-on.
-- **Source installation:** remove `~/.mozilla/native-messaging-hosts/org.omp.tab_tether.json` and the two files `tab_tether.py` and `tab-tether.xpi` under `${XDG_DATA_HOME:-$HOME/.local/share}/omp-tab-tether/`. Leave other hosts and their registrations alone. To update instead, rerun the installer and reload the temporary add-on.
+- **Source installation:** remove `~/.mozilla/native-messaging-hosts/org.omp.tab_tether.json` and the installed `tab_tether.py`, `discovery.py` and `tab-tether.xpi` under `${XDG_DATA_HOME:-$HOME/.local/share}/omp-tab-tether/`. Leave other hosts and their registrations alone. To update instead, rerun the installer and reload the temporary add-on.

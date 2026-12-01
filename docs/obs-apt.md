@@ -12,7 +12,7 @@ sudo apt-get update --error-on=any
 apt-cache policy omp-tab-tether
 ```
 
-Look for `Candidate: 0.3.0` (or newer) with `download.opensuse.org` under that version. If the update reports a signature error or the candidate comes from another archive, stop before installing.
+For natural pairing, look for `Candidate: 0.4.0` (or newer) with `download.opensuse.org` under that version. If the update reports a signature error or the candidate comes from another archive, stop before installing.
 
 **2. Install Tab Tether.** For a first install or an upgrade from the old PPA, run:
 
@@ -41,7 +41,7 @@ The permanent [OBS project](https://build.opensuse.org/project/show/home:klondik
    ```bash
    commit='FULL_REVIEWED_RELEASE_COMMIT'
    latest_ppa_version=0.1.0+ppa1
-   version=0.3.0  # Use the full version from the reviewed debian/changelog.
+   version=$(git show "$commit:debian/changelog" | dpkg-parsechangelog -l- -SVersion)
    work=$(mktemp -d)
    python3 scripts/prepare_obs_source.py "$commit" "$latest_ppa_version" "$work/source"
    (cd "$work/source" && sha256sum --strict --check SHA256SUMS)
@@ -74,7 +74,7 @@ The [APT source](../omp-tab-tether.sources) embeds only this project's public ke
 ```bash
 archive=https://download.opensuse.org/repositories/home:/klondikemarlen:/omp-tab-tether/xUbuntu_26.04/
 work=$(mktemp -d)
-version=0.3.0  # Set the exact release being verified.
+version=0.4.0  # Set the exact release being verified.
 (
   set -euo pipefail
   cd "$work"
@@ -118,6 +118,6 @@ version=0.3.0  # Set the exact release being verified.
 Use a disposable Ubuntu 26.04 amd64 environment, not the workstation. For the installed Firefox/Ptyxis smoke check use a disposable graphical session with both applications and a fresh Firefox profile.
 
 1. Before adding OBS, set up the legacy PPA with its own `Signed-By` keyring. Obtain the full `signing_key_fingerprint` from the [Launchpad PPA API](https://api.launchpad.net/1.0/~klondikemarlen/+archive/ubuntu/omp-tab-tether), verify it against the key downloaded from `https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x<FINGERPRINT>`, and dearmor it into `/etc/apt/keyrings/omp-tab-tether-ppa.gpg`. Use `Types: deb`, `URIs: https://ppa.launchpadcontent.net/klondikemarlen/omp-tab-tether/ubuntu/`, `Suites: resolute`, `Components: main`, and `Signed-By: /etc/apt/keyrings/omp-tab-tether-ppa.gpg` in a separate `.sources` file. Refresh and confirm `apt-cache policy omp-tab-tether` lists PPA origin and version `0.1.0+ppa1`, then install that exact version using `sudo apt-get install omp-tab-tether=0.1.0+ppa1`.
-2. Follow [Configure APT](#configure-apt) with the PPA still enabled. Record the observed pre-upgrade installed version, candidate version, and candidate OBS URL. Upgrade in place and verify `dpkg-query -W -f='${Version} ${Architecture}\n' omp-tab-tether` reports `0.3.0 all`; then disable just the PPA. Refresh and query the candidate again. Remove with `sudo apt-get remove omp-tab-tether`, then clear the disposable environment's download cache with `sudo apt-get clean`. Reinstall with `sudo apt-get install --no-install-recommends omp-tab-tether=0.3.0`; confirm that APT downloads it from OBS and query the installed version again. Run [Verify the Published Binary](#verify-the-published-binary) for that version.
+2. Follow [Configure APT](#configure-apt) with the PPA still enabled. Record the installed version, candidate version and candidate OBS URL. Upgrade in place and verify `dpkg-query -W -f='${Version} ${Architecture}\n' omp-tab-tether` reports the intended version and `all`; then disable just the PPA. Refresh and query the candidate again. Remove with `sudo apt-get remove omp-tab-tether`, then clear the disposable download cache with `sudo apt-get clean`. Reinstall with `sudo apt-get install --no-install-recommends "omp-tab-tether=$version"`; confirm that APT downloads it from OBS and query the installed version again. Run [Verify the Published Binary](#verify-the-published-binary) for that version.
 3. Start a fresh host process from the path in the installed `/usr/lib/mozilla/native-messaging-hosts/org.omp.tab_tether.json`; in the disposable graphical session, `/usr/lib/omp-tab-tether/tab_tether.py </dev/null` must exit successfully. In fresh Firefox, load `/usr/share/omp-tab-tether/tab-tether.xpi` manually via `about:debugging`, following the [Linux preview instructions](linux-preview.md). Exercise a paired switch and verify the counterpart with the packaged host and add-on, not files in the checkout.
 4. Unload the temporary add-on, then `sudo apt-get purge omp-tab-tether`. Check the host, native manifest, and packaged XPI paths above are gone. APT does not remove any separate Firefox copy or portal permission. Tear down the disposable environment after recording the results.

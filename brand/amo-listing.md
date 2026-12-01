@@ -12,11 +12,13 @@ Link an existing PR tab and terminal once, then switch between them from either 
 2. Switch to the corresponding Ptyxis terminal within 30 seconds to make the pair.
 3. Reopen the panel to check whether both directions are available. Repeat for another terminal and pull request.
 
+Prefer to pair as you work? With Send Context 2.10.0 or later in OMP, choose **Enable natural pairing**, approve the optional Firefox permission, and visit a public PR and its matching terminal in either order. The local checkout must match the published head repository, branch and commit. If two sessions match, nothing moves; explicit pairing is still available.
+
 Tab Tether does not open, navigate, or reload tabs. Turn off tethering to pause a tab in both directions, or choose Unpair to remove the link. For troubleshooting, enable the local debug log, repeat the action, and copy recent events. Turning logging off clears the log.
 
 **Required:** Firefox 140 or later on Linux, desktop-installed Ptyxis, a desktop that exposes it through AT-SPI (GNOME Wayland is the initial target), and the separately installed Tab Tether native host. Snap and Flatpak Firefox also need a native messaging proxy. See the [project’s Linux setup instructions](https://github.com/klondikemarlen/omp-tab-tether) before pairing.
 
-**Privacy:** Pairing is local. Firefox recognizes the PR URL. The native helper uses accessibility metadata and, during pairing, the tab ID in a narrowly filtered Ptyxis notification-removal message. It does not read notification text. The host and extension exchange pairing IDs, not URLs, page contents, terminal output, or keystrokes. Tab Tether does not send data to a server.
+**Privacy:** Explicit pairing stays local. If you enable natural pairing, Firefox sends the selected GitHub PR's repository and number to GitHub's API without credentials, then sends head repository, branch and commit metadata to the local helper. The helper compares local worktrees and session focus with a narrowly filtered Ptyxis tab notification. It does not read notification text, page contents, terminal output, or keystrokes.
 
 ## Listing assets
 
