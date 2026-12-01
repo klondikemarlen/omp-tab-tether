@@ -591,7 +591,7 @@ test("when the native helper does not answer within 30 seconds, the browser forg
   assert.equal(firefox.badges.get(2), "?")
 })
 
-test("when the host expires a pending arm, the popup explains how to retry", async () => {
+test("the popup can pair the same tab again after the host expires the first request", async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
@@ -602,12 +602,17 @@ test("when the host expires a pending arm, the popup explains how to retry", asy
 
   // Act
   connection.receive.emit("expired", id)
+  const expired = firefox.getPopupState(1)
+  await firefox.act(1, expired.action)
+  const retry = connection.sent.at(-1)
+  connection.receive.emit("paired", retry.id)
 
   // Assert
-  const state = await firefox.getPopupState(1)
-  assert.match(state.status, /Pairing expired/)
-  assert.equal(state.action, "pair")
-  assert.equal(firefox.badges.get(1), "!")
+  assert.match(expired.status, /Pairing expired/)
+  assert.equal(expired.action, "pair")
+  assert.equal(retry.type, "arm")
+  assert.notEqual(retry.id, id)
+  assert.equal(firefox.getPopupState(1).action, "unpair")
 })
 
 test("when the host rebinds a terminal to a new exact tab, the old ID no longer activates anything", async () => {
