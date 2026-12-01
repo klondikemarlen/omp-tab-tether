@@ -194,12 +194,12 @@ function getLivePair(target) {
 function getPopupState(tabId) {
   const target = eligibleTabs.get(tabId)
   const { status, action } = getPairingState(tabId, target)
-  const canToggleTether = Number.isInteger(tabId)
+  const isDisabled = disabledTabs.has(tabId)
   return {
     status,
     action,
-    tetherEnabled: canToggleTether && !disabledTabs.has(tabId),
-    canToggleTether,
+    tetherEnabled: !isDisabled,
+    canToggleTether: action === "unpair" || isDisabled,
     debugEnabled,
   }
 }
@@ -244,6 +244,10 @@ async function setTetherEnabled(tabId, enabled) {
   })
   const isEnabled = !disabledTabs.has(tabId)
   if (!activeTab || activeTab.id !== tabId || isEnabled === enabled) {
+    return false
+  }
+
+  if (!enabled && !getLivePair(eligibleTabs.get(tabId))) {
     return false
   }
 

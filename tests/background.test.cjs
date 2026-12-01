@@ -468,26 +468,29 @@ test("a tab's opt-out survives navigation and restores the same pair only when r
   ])
 })
 
-test("turning off tethering cancels an arm and a late reply cannot bind that tab", async () => {
+test("an unpaired tab offers pairing, not pausing, and ignores a stale pause during pairing", async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
   ])
+  const ready = firefox.getPopupState(1)
   await firefox.act(1, "pair")
   const [connection] = firefox.connections
   const { id } = connection.sent[0]
 
   // Act
-  await firefox.toggleTether(1, false)
+  const waiting = firefox.getPopupState(1)
+  const paused = await firefox.toggleTether(1, false)
   connection.receive.emit("paired", id)
-  await firefox.toggleTether(1, true)
 
   // Assert
-  assert.equal(firefox.getPopupState(1).action, "pair")
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "forget",
-    id,
-  })
+  assert.equal(ready.action, "pair")
+  assert.equal(ready.canToggleTether, false)
+  assert.equal(waiting.action, "cancel")
+  assert.equal(waiting.canToggleTether, false)
+  assert.equal(paused, false)
+  assert.equal(firefox.getPopupState(1).action, "unpair")
+  assert.equal(firefox.getPopupState(1).canToggleTether, true)
 })
 
 test("an opt-out is unchanged when the host disconnects", async () => {
