@@ -10,6 +10,9 @@ const pairingStatus = document.getElementById("pairing-status")
 const pairingAction = document.getElementById("pairing-action")
 const tetherAction = document.getElementById("tether-action")
 const pairingFeedback = document.getElementById("pairing-feedback")
+const naturalPairingStatus = document.getElementById("natural-pairing-status")
+const naturalPairingAction = document.getElementById("natural-pairing-action")
+const naturalPairingFeedback = document.getElementById("natural-pairing-feedback")
 const debugStatus = document.getElementById("debug-status")
 const debugAction = document.getElementById("debug-action")
 const copyLog = document.getElementById("copy-log")
@@ -24,6 +27,7 @@ let currentRefresh
 
 pairingAction.addEventListener("click", handlePairingAction)
 tetherAction.addEventListener("click", handleTetherAction)
+naturalPairingAction.addEventListener("click", handleNaturalPairingAction)
 debugAction.addEventListener("click", handleDebugAction)
 copyLog.addEventListener("click", handleCopyLog)
 initializePopup()
@@ -31,6 +35,11 @@ initializePopup()
 async function initializePopup() {
   const { version } = browser.runtime.getManifest()
   document.getElementById("version").textContent = `Version ${version}`
+  const { getMessage } = browser.i18n
+  setText(document.getElementById("natural-pairing-heading"), getMessage("naturalPairingHeading"))
+  setText(document.getElementById("natural-pairing-hint"), getMessage("naturalPairingHint"))
+  setText(naturalPairingStatus, getMessage("naturalPairingChecking"))
+  setText(naturalPairingAction, getMessage("naturalPairingEnable"))
 
   try {
     const [tab] = await browser.tabs.query({
@@ -75,6 +84,7 @@ function renderPopupState(nextState) {
 
   if (!popupState) {
     setText(pairingStatus, "Couldn’t read Tab Tether status.")
+    setText(naturalPairingStatus, browser.i18n.getMessage("naturalPairingUnavailable"))
     setText(debugStatus, "Unavailable")
     return
   }
@@ -85,6 +95,15 @@ function renderPopupState(nextState) {
     setText(tetherAction, "Turn off tethering")
   } else {
     setText(tetherAction, "Turn on tethering")
+  }
+
+  const { getMessage } = browser.i18n
+  if (popupState.naturalPairingEnabled) {
+    setText(naturalPairingStatus, getMessage("naturalPairingOn"))
+    setText(naturalPairingAction, getMessage("naturalPairingDisable"))
+  } else {
+    setText(naturalPairingStatus, getMessage("naturalPairingOff"))
+    setText(naturalPairingAction, getMessage("naturalPairingEnable"))
   }
 
   if (popupState.debugEnabled) {
@@ -102,6 +121,7 @@ function updateButtonAvailability() {
   tetherAction.hidden = !popupState?.canToggleTether
   pairingAction.setAttribute("aria-disabled", String(!canUseControls))
   tetherAction.setAttribute("aria-disabled", String(!canUseControls))
+  naturalPairingAction.setAttribute("aria-disabled", String(!canUseControls))
   debugAction.setAttribute("aria-disabled", String(!canUseControls))
   copyLog.setAttribute("aria-disabled", String(!canUseControls))
 }
@@ -159,6 +179,26 @@ function handleTetherAction() {
 
     return ""
   }, pairingFeedback, "Couldn’t change tethering. Try again.")
+}
+
+function handleNaturalPairingAction() {
+  if (isChangingState || !popupState) return
+
+  const { getMessage } = browser.i18n
+  const enabled = !popupState.naturalPairingEnabled
+  let permissionRequest
+  if (enabled) {
+    // Firefox requires the permission request to begin in the click handler.
+    permissionRequest = browser.permissions.request(backgroundPage.naturalPairingPermission)
+  }
+
+  const savingPreference = backgroundPage.setNaturalPairingEnabled(enabled, permissionRequest)
+  return changePopupState(async () => {
+    const applied = await savingPreference
+    if (!applied) return getMessage("naturalPairingPermissionDenied")
+
+    return ""
+  }, naturalPairingFeedback, getMessage("naturalPairingSaveError"))
 }
 
 function handleDebugAction() {

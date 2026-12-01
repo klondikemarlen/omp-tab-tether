@@ -1,7 +1,8 @@
 {
   "manifest_version": 2,
   "name": "OMP Tab Tether",
-  "version": "0.3.0",
+  "version": "0.4.0",
+  "default_locale": "en",
   "description": "Switch between linked Firefox pull request tabs and Ptyxis terminals on Linux.",
   "icons": {
     "32": "icons/tether.svg",
@@ -10,7 +11,11 @@
   },
   "permissions": [
     "https://github.com/*",
-    "nativeMessaging"
+    "nativeMessaging",
+    "storage"
+  ],
+  "optional_permissions": [
+    "https://api.github.com/*"
   ],
   "browser_specific_settings": {
     "gecko": {
@@ -19,6 +24,9 @@
       "data_collection_permissions": {
         "required": [
           "none"
+        ],
+        "optional": [
+          "browsingActivity"
         ]
       }
     }

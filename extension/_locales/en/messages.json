@@ -1,0 +1,32 @@
+{
+  "naturalPairingHeading": {
+    "message": "Natural pairing"
+  },
+  "naturalPairingHint": {
+    "message": "With the current Tab Tether helper and Send Context 2.10.0 or later, switch to a public GitHub pull request tab and focus its matching OMP session in Ptyxis. Tab Tether checks the selected pull request’s repository and number with GitHub’s API, without cookies or credentials. The local helper uses the exact head revision to find the terminal. You can still pair private pull requests and unavailable matches manually."
+  },
+  "naturalPairingChecking": {
+    "message": "Checking…"
+  },
+  "naturalPairingUnavailable": {
+    "message": "Unavailable"
+  },
+  "naturalPairingOn": {
+    "message": "On"
+  },
+  "naturalPairingOff": {
+    "message": "Off"
+  },
+  "naturalPairingEnable": {
+    "message": "Enable natural pairing"
+  },
+  "naturalPairingDisable": {
+    "message": "Disable natural pairing"
+  },
+  "naturalPairingPermissionDenied": {
+    "message": "Natural pairing is off. Firefox permission is required for GitHub lookups."
+  },
+  "naturalPairingSaveError": {
+    "message": "Couldn’t save the natural pairing setting. Try again."
+  }
+}
