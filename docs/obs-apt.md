@@ -1,45 +1,38 @@
-# Ubuntu APT releases on OBS
+# Install Tab Tether on Ubuntu
 
-The source and binary package are both `omp-tab-tether`. The permanent [OBS project](https://build.opensuse.org/project/show/home:klondikemarlen:omp-tab-tether) builds `xUbuntu_26.04` on `x86_64` against `Ubuntu:26.04/universe`. The supported APT target is Ubuntu 26.04 (Resolute) amd64. The Debian binary is `Architecture: all`; the OBS build worker and initial client support do not change the binary architecture.
+Already using the working 0.3.0 preview? **You can keep using it.** Set up APT if you want Ubuntu to install the published package and offer future updates. You don’t need to replace Ptyxis or reload Firefox to set up the repository.
 
 ## Configure APT
 
-Use [`omp-tab-tether.sources`](../omp-tab-tether.sources) from a reviewed release. It names only the permanent archive and pins both a dedicated keyring and the full signing fingerprint. The fingerprint `8853AD21007718ED718B7667885C669A5BA30264` comes from the project’s authenticated OBS control plane, not the archive mirror. Maintainers can confirm it with `osc -A https://api.opensuse.org api /source/home:klondikemarlen:omp-tab-tether/_keyinfo`; the returned `keyinfo` project must be `home:klondikemarlen:omp-tab-tether`, not its parent.
-
-From the release checkout, in Bash with `curl`, `gpg`, and `gpgv` installed:
+**1. Add the source.** On Ubuntu 26.04 (Intel/AMD 64-bit), download [omp-tab-tether.sources](https://raw.githubusercontent.com/klondikemarlen/omp-tab-tether/main/omp-tab-tether.sources). It contains both the repository address and its public signing key. From the folder containing that file, run:
 
 ```bash
-repo=$PWD
-archive=https://download.opensuse.org/repositories/home:/klondikemarlen:/omp-tab-tether/xUbuntu_26.04/
-fingerprint=8853AD21007718ED718B7667885C669A5BA30264
-work=$(mktemp -d)
-(
-  set -euo pipefail
-  cd "$work"
-  export GNUPGHOME="$work"
-  curl -fsSL "${archive}Release.key" -o Release.key
-  actual=$(gpg --batch --with-colons --show-keys Release.key |
-    awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }')
-  test "$actual" = "$fingerprint"
-  gpg --batch --dearmor --output omp-tab-tether-obs.gpg Release.key
-  curl -fsSL "${archive}InRelease" -o InRelease
-  gpgv --keyring "$work/omp-tab-tether-obs.gpg" --output Release InRelease
-  grep -Fx 'Origin: obs://build.opensuse.org/home:klondikemarlen:omp-tab-tether/xUbuntu_26.04' Release
-  sudo install -d -m 0755 /etc/apt/keyrings
-  sudo install -m 0644 omp-tab-tether-obs.gpg /etc/apt/keyrings/omp-tab-tether-obs.gpg
-  sudo install -m 0644 "$repo/omp-tab-tether.sources" /etc/apt/sources.list.d/omp-tab-tether.sources
-  sudo apt-get -o APT::Update::Error-Mode=any update
-  apt-cache policy omp-tab-tether
-)
+sudo install -m 0644 omp-tab-tether.sources /etc/apt/sources.list.d/
+sudo apt-get update --error-on=any
+apt-cache policy omp-tab-tether
 ```
 
-Stop on any error. Before installing or upgrading, `apt-cache policy` must show the intended release (at cutover, `0.3.0`) as the candidate and list the permanent OBS URL as the only archive for that version. An existing PPA user should leave the PPA enabled during this check and upgrade in place with `sudo apt-get install omp-tab-tether`. Confirm the installed version with `dpkg-query -W omp-tab-tether`. Once the OBS origin and installed version are verified, disable only the `ppa:klondikemarlen/omp-tab-tether` source: add `Enabled: no` to its deb822 stanza, or comment out its entry in a legacy `.list` file. Refresh APT and confirm OBS is still the candidate. Do not disable unrelated sources; the old PPA remains available and gets no new uploads.
+Look for `Candidate: 0.3.0` (or newer) with `download.opensuse.org` under that version. If the update reports a signature error or the candidate comes from another archive, stop before installing.
 
-If you already installed a local preview `.deb` with the same version as the OBS candidate, use `sudo apt-get install --reinstall omp-tab-tether` after checking the origin above. A normal upgrade leaves the locally built copy installed.
+**2. Install Tab Tether.** For a first install or an upgrade from the old PPA, run:
 
-To stop receiving OBS updates, remove `/etc/apt/sources.list.d/omp-tab-tether.sources` and `/etc/apt/keyrings/omp-tab-tether-obs.gpg`, then refresh APT. This does not uninstall the package. Firefox add-on activation and portal permissions are not managed by APT.
+```bash
+sudo apt install omp-tab-tether
+```
+
+**Already installed the same version from a local `.deb`?** Use `sudo apt reinstall omp-tab-tether` instead. If APT says it **“cannot be downloaded”**, return to step 1: `/var/lib/dpkg/status` alone means APT knows what’s installed, not where to fetch it. You don’t need to remove your working copy.
+
+Check the installed version with `dpkg-query -W omp-tab-tether`. To connect Firefox, see [Pair tabs in Firefox](linux-preview.md#pair-tabs-in-firefox).
+
+**Migrating from the PPA?** After the new package is installed, disable only `ppa:klondikemarlen/omp-tab-tether` in **Software & Updates → Other Software**. Refresh the package list and check `apt-cache policy omp-tab-tether` again. The OBS repository should still supply the candidate.
+
+### Stop receiving updates
+
+Remove `/etc/apt/sources.list.d/omp-tab-tether.sources`, then run `sudo apt update`. This leaves the package and Firefox settings in place. If you used the older two-file setup, you can also remove `/etc/apt/keyrings/omp-tab-tether-obs.gpg`. To uninstall the package too, see [Update or remove](linux-preview.md#update-or-remove).
 
 ## Publish a Reviewed Release
+
+The permanent [OBS project](https://build.opensuse.org/project/show/home:klondikemarlen:omp-tab-tether) builds the `omp-tab-tether` source package for `xUbuntu_26.04` on an `x86_64` worker against `Ubuntu:26.04/universe`. The binary package is `Architecture: all`.
 
 1. Use an authenticated `osc` login at `https://api.opensuse.org` with maintainer access to the dedicated project. For first-time provisioning only, load [`obs/project.xml`](../obs/project.xml) and [`obs/package.xml`](../obs/package.xml) with `osc -A https://api.opensuse.org meta prj home:klondikemarlen:omp-tab-tether -F obs/project.xml` and `osc -A https://api.opensuse.org meta pkg home:klondikemarlen:omp-tab-tether omp-tab-tether -F obs/package.xml`. Create a dedicated key only if `_keyinfo` does not yet return a project-specific key: `osc -A https://api.opensuse.org signkey --create home:klondikemarlen:omp-tab-tether`. Never use `--create` on an archive with an existing key; it replaces that key. Read back the project, source package, repository/worker, and key before first upload.
 2. Resolve the exact reviewed, merged Git commit. Query the [published Launchpad binaries](https://api.launchpad.net/1.0/~klondikemarlen/+archive/ubuntu/omp-tab-tether?ws.op=getPublishedBinaries&binary_name=omp-tab-tether&exact_match=true&status=Published), following pagination if present, and use the greatest full Debian version for Resolute (`0.1.0+ppa1` at cutover). The proposed version must compare strictly greater with `dpkg --compare-versions`; also ensure it is greater than any already-published OBS release. Do not upload to the PPA.
@@ -76,13 +69,24 @@ To stop receiving OBS updates, remove `/etc/apt/sources.list.d/omp-tab-tether.so
 
 ### Verify the Published Binary
 
-Use the same disposable `work` directory as in [Configure APT](#configure-apt), with its `Release` extracted from the verified `InRelease`. Confirm the `Packages` SHA256 against that signed metadata before reading the package stanza. Then verify the indexed file hash and independently query the `.deb` metadata:
+The [APT source](../omp-tab-tether.sources) embeds only this project's public key. To audit the published binary separately, confirm the expected fingerprint with `osc -A https://api.opensuse.org api /source/home:klondikemarlen:omp-tab-tether/_keyinfo`; the response must name this project, not its parent. The following checks the archive signature, package index and `.deb` in a disposable directory.
 
 ```bash
+archive=https://download.opensuse.org/repositories/home:/klondikemarlen:/omp-tab-tether/xUbuntu_26.04/
+work=$(mktemp -d)
 version=0.3.0  # Set the exact release being verified.
 (
   set -euo pipefail
   cd "$work"
+  export GNUPGHOME="$work"
+  curl -fsSL "${archive}Release.key" -o Release.key
+  actual=$(gpg --batch --with-colons --show-keys Release.key |
+    awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }')
+  test "$actual" = 8853AD21007718ED718B7667885C669A5BA30264
+  gpg --batch --dearmor --output omp-tab-tether-obs.gpg Release.key
+  curl -fsSL "${archive}InRelease" -o InRelease
+  gpgv --keyring "$work/omp-tab-tether-obs.gpg" --output Release InRelease
+  grep -Fx 'Origin: obs://build.opensuse.org/home:klondikemarlen:omp-tab-tether/xUbuntu_26.04' Release
   curl -fsSL "${archive}Packages" -o Packages
   index_hash=$(awk '/^SHA256:$/ { sha256 = 1; next } /^[^ ]/ { sha256 = 0 }
     sha256 && $3 == "Packages" { print $1 }' Release)
