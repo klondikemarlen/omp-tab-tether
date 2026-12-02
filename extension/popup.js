@@ -3,13 +3,17 @@
 const refreshIntervalMs = 500
 const pairingActionLabels = {
   pair: "Pair with terminal",
+  add: "Add another terminal",
   cancel: "Cancel",
-  unpair: "Unpair",
 }
 const pairingStatus = document.getElementById("pairing-status")
 const pairingAction = document.getElementById("pairing-action")
+const pairingHint = document.getElementById("pairing-hint")
 const tetherAction = document.getElementById("tether-action")
 const pairingFeedback = document.getElementById("pairing-feedback")
+const terminalLinks = document.getElementById("terminal-links")
+const linkedTerminals = document.getElementById("linked-terminals")
+const terminalRows = new Map()
 const naturalPairingStatus = document.getElementById("natural-pairing-status")
 const naturalPairingAction = document.getElementById("natural-pairing-action")
 const naturalPairingFeedback = document.getElementById("natural-pairing-feedback")
@@ -80,6 +84,7 @@ function scheduleRefresh() {
 
 function renderPopupState(nextState) {
   popupState = nextState
+  renderTerminalLinks(popupState?.links ?? [])
   updateButtonAvailability()
 
   if (!popupState) {
@@ -90,11 +95,18 @@ function renderPopupState(nextState) {
   }
 
   setText(pairingStatus, popupState.status)
-  if (popupState.action) setText(pairingAction, pairingActionLabels[popupState.action])
+  if (popupState.action) {
+    const label = pairingActionLabels[popupState.action]
+    setText(pairingAction, label)
+    if (popupState.action !== "cancel") {
+      setText(pairingHint, `Choose ${label} and switch to that terminal within 30 seconds.`)
+    }
+  }
+
   if (popupState.tetherEnabled) {
-    setText(tetherAction, "Turn off tethering")
+    setText(tetherAction, "Pause this Firefox view")
   } else {
-    setText(tetherAction, "Turn on tethering")
+    setText(tetherAction, "Resume this Firefox view")
   }
 
   const { getMessage } = browser.i18n
@@ -115,15 +127,50 @@ function renderPopupState(nextState) {
   }
 }
 
+function renderTerminalLinks(links) {
+  terminalLinks.hidden = links.length === 0
+
+  for (const { id, label } of links) {
+    let row = terminalRows.get(id)
+    if (!row) {
+      row = document.createElement("li")
+      const button = document.createElement("button")
+      button.type = "button"
+      button.addEventListener("click", () => handleRemoveTerminalLink(id))
+      row.append(button)
+      linkedTerminals.append(row)
+      terminalRows.set(id, row)
+    }
+
+    setText(row.firstElementChild, `Unpair ${label}`)
+  }
+
+  if (terminalRows.size === links.length) return
+
+  const liveTerminalIds = new Set(links.map(({ id }) => id))
+
+  for (const [id, row] of terminalRows) {
+    if (!liveTerminalIds.has(id)) {
+      row.remove()
+      terminalRows.delete(id)
+    }
+  }
+}
+
 function updateButtonAvailability() {
   const canUseControls = Boolean(popupState) && !isChangingState
   pairingAction.hidden = !popupState?.action
+  pairingHint.hidden = popupState?.action !== "pair" && popupState?.action !== "add"
   tetherAction.hidden = !popupState?.canToggleTether
   pairingAction.setAttribute("aria-disabled", String(!canUseControls))
   tetherAction.setAttribute("aria-disabled", String(!canUseControls))
   naturalPairingAction.setAttribute("aria-disabled", String(!canUseControls))
   debugAction.setAttribute("aria-disabled", String(!canUseControls))
   copyLog.setAttribute("aria-disabled", String(!canUseControls))
+
+  for (const row of terminalRows.values()) {
+    row.firstElementChild.setAttribute("aria-disabled", String(!canUseControls))
+  }
 }
 
 function setText(element, text) {
@@ -154,9 +201,9 @@ function handlePairingAction() {
     return
   }
 
-  const expectedAction = popupState.action
+  const { action, actionToken } = popupState
   return changePopupState(async () => {
-    const applied = await backgroundPage.runPairingAction(tabId, expectedAction)
+    const applied = await backgroundPage.runPairingAction(tabId, action, actionToken)
     if (applied === false) {
       return "Pairing status changed. Check this tab and try again."
     }
@@ -165,14 +212,31 @@ function handlePairingAction() {
   }, pairingFeedback, "Couldn’t change pairing. Try again.")
 }
 
+function handleRemoveTerminalLink(terminalId) {
+  if (isChangingState || !popupState?.links.some(({ id }) => id === terminalId)) {
+    return
+  }
+
+  const { actionToken } = popupState
+  return changePopupState(async () => {
+    const applied = await backgroundPage.removeTerminalLink(tabId, terminalId, actionToken)
+    if (!applied) {
+      return "Terminal links changed. Check the list and try again."
+    }
+
+    return ""
+  }, pairingFeedback, "Couldn’t unpair the terminal. Try again.")
+}
+
 function handleTetherAction() {
   if (isChangingState || !popupState?.canToggleTether) {
     return
   }
 
+  const { actionToken } = popupState
   const enabled = !popupState.tetherEnabled
   return changePopupState(async () => {
-    const applied = await backgroundPage.setTetherEnabled(tabId, enabled)
+    const applied = await backgroundPage.setTetherEnabled(tabId, enabled, actionToken)
     if (!applied) {
       return "Tab status changed. Check this tab and try again."
     }
