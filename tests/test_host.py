@@ -14,6 +14,8 @@ from host.tab_tether import (
     ACCESSIBLE_ROOT,
     FOCUS_CREDIT_SECONDS,
     FOCUS_TAB_ACTION,
+    GROUP_SELECT_CAPABILITY_ID,
+    GROUP_SELECT_SECONDS,
     GTK_ACTIONS,
     GTK_NOTIFICATIONS,
     HEADER,
@@ -41,6 +43,7 @@ from host.tab_tether import (
 
 FIRST = "00000000-0000-4000-8000-000000000001"
 SECOND = "00000000-0000-4000-8000-000000000002"
+THIRD = "00000000-0000-4000-8000-000000000004"
 OBSERVATION = "00000000-0000-4000-8000-000000000003"
 FIRST_VISIT = 1
 SECOND_VISIT = 2
@@ -90,6 +93,26 @@ class FramingTests(unittest.TestCase):
         self.assertEqual(list(CommandDecoder().feed(native_frame("select", FIRST))), [
             ("select", FIRST),
         ])
+
+    def test_group_selection_and_cancellation_use_only_opaque_ids(self):
+        frame = native_frame("select-group", FIRST, siblings=[SECOND, THIRD])
+        frame += native_frame("cancel-select", GROUP_SELECT_CAPABILITY_ID)
+
+        self.assertEqual(list(CommandDecoder().feed(frame)), [
+            ("select-group", FIRST, None, None, (SECOND, THIRD)),
+            ("cancel-select", GROUP_SELECT_CAPABILITY_ID),
+        ])
+
+    def test_malformed_group_selection_is_rejected(self):
+        oversized = [f"00000000-0000-4000-8000-{index:012x}" for index in range(100, 165)]
+        for siblings in (None, SECOND, [FIRST], [SECOND, SECOND], ["not-an-id"], [7], oversized):
+            with self.subTest(siblings=siblings), self.assertRaises(InvalidMessage):
+                list(CommandDecoder().feed(native_frame("select-group", FIRST, siblings=siblings)))
+
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(native_frame("select-group", FIRST, siblings=[], head="unexpected")))
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(native_frame("cancel-select", FIRST)))
 
     def test_non_uuid_command_is_rejected(self):
         with self.assertRaises(InvalidMessage):
@@ -418,6 +441,90 @@ class ReverseSelectionTests(unittest.TestCase):
 
         self.host.ptyxis.select.assert_not_called()
 
+    def show_tree(self, *frame_selections, active_frame=None):
+        roles = {}
+        tree_children = {
+            (BUS, ACCESSIBLE_ROOT): [],
+        }
+        states = {}
+        for frame, *terminals in frame_selections:
+            roles[frame] = Atspi.Role.FRAME
+            tree_children[(BUS, ACCESSIBLE_ROOT)].append(frame)
+            states[frame] = showing()
+            if frame == active_frame:
+                states[frame][0] |= 1 << Atspi.StateType.ACTIVE
+
+            tree_children[frame] = terminals
+            for terminal in terminals:
+                roles[terminal] = Atspi.Role.TERMINAL
+                states[terminal] = showing()
+
+        tree = AccessibleTree(roles, tree_children, states)
+        tree.applications = {
+            BUS: (OWNER.pid, []),
+        }
+        tree.confirms_owner = Mock(return_value=True)
+        self.host.accessibility = tree
+        self.enterContext(patch("host.tab_tether.is_ptyxis", return_value=True))
+
+    def bind_sibling(self, *, frame=FRAME, reverse=None):
+        self.host.pairings.arm(SECOND, 30, None)
+        self.host.pairings.observe(Selection(frame, OTHER_TERMINAL, True), {frame}, {OTHER_TERMINAL}, lambda _: reverse)
+        self.events.clear()
+
+    def test_group_keeps_the_current_sibling_even_if_the_preferred_was_last_observed(self):
+        self.bind_sibling()
+        self.host.pairings.observe(FOCUSED, {FRAME}, {TERMINAL})
+        self.show_tree((FRAME, OTHER_TERMINAL))
+
+        self.host.handle_command("select-group", FIRST, siblings=[SECOND])
+
+        self.host.ptyxis.select.assert_not_called()
+
+    def test_group_keeps_a_showing_sibling_in_another_background_window(self):
+        second_frame = (BUS, "/second-frame")
+        unlinked = (BUS, "/unlinked")
+        self.bind_sibling(frame=second_frame, reverse=ReverseTarget(OWNER, PTYXIS_B))
+        self.show_tree((FRAME, unlinked), (second_frame, OTHER_TERMINAL))
+
+        self.host.handle_command("select-group", FIRST, siblings=[SECOND])
+
+        self.host.ptyxis.select.assert_not_called()
+
+    def test_group_selects_only_the_preferred_when_no_live_sibling_shows_the_pr(self):
+        unlinked = (BUS, "/unlinked")
+        self.bind_sibling(reverse=ReverseTarget(OWNER, PTYXIS_B))
+        self.show_tree((FRAME, unlinked))
+
+        self.host.handle_command("select-group", FIRST, siblings=[SECOND, THIRD])
+
+        self.host.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
+
+    def test_group_will_not_redirect_input_in_another_active_ptyxis_window(self):
+        second_frame = (BUS, "/second-frame")
+        self.show_tree((FRAME, OTHER_TERMINAL), (second_frame,), active_frame=second_frame)
+
+        self.host.handle_command("select-group", FIRST)
+
+        self.host.ptyxis.select.assert_not_called()
+
+    def test_group_will_not_guess_when_the_live_tree_is_ambiguous(self):
+        unlinked = (BUS, "/unlinked")
+        self.show_tree((FRAME, OTHER_TERMINAL, unlinked))
+
+        self.host.handle_command("select-group", FIRST)
+
+        self.host.ptyxis.select.assert_not_called()
+
+    def test_group_never_activates_a_sibling_when_the_preferred_link_is_gone(self):
+        self.bind_sibling(reverse=ReverseTarget(OWNER, PTYXIS_B))
+        self.host.pairings.forget(FIRST)
+        self.show_tree((FRAME, TERMINAL))
+
+        self.host.handle_command("select-group", FIRST, siblings=[SECOND])
+
+        self.host.ptyxis.select.assert_not_called()
+
     def test_activation_uses_the_unique_owner_and_no_platform_data(self):
         session = PtyxisSession(Mock(), Mock(), Mock())
 
@@ -586,6 +693,15 @@ class NaturalPairingTests(unittest.TestCase):
         self.host.handle_command("observe", OBSERVATION)
 
         self.assertEqual(self.events, [("learning-ready", OBSERVATION)])
+
+    def test_startup_negotiates_group_selection_without_observing_passively(self):
+        self.host.loop = Mock()
+        with patch("host.tab_tether.GLib.io_add_watch"):
+            self.host.run()
+
+        self.assertEqual(self.events, [("group-select-ready", GROUP_SELECT_CAPABILITY_ID)])
+        self.assertIsNone(self.host.natural.observed_after)
+        self.ptyxis.capture_focus.assert_not_called()
 
     def test_legacy_watch_can_never_establish_automatic_pair(self):
         self.observe_passively()
@@ -985,6 +1101,99 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events, [])
         self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
 
+    def bind_explicit_sibling(self):
+        self.host.pairings.arm(SECOND, self.host.pairings.clock() + 30, None)
+        reverse = ReverseTarget(OWNER, PTYXIS_B)
+        self.host.pairings.observe(OTHER_FOCUSED, {FRAME}, {OTHER_TERMINAL}, lambda _: reverse)
+        self.events.clear()
+
+    def test_group_revalidates_automatic_preference_before_switching(self):
+        self.learn_pair()
+        self.bind_explicit_sibling()
+        self.accessibility.can_select_group.return_value = True
+        self.host.handle_command("select-group", FIRST, siblings=[SECOND])
+        self.ptyxis.select.assert_not_called()
+
+        self.finish_worker()
+
+        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
+
+    def test_invalid_automatic_sibling_cannot_block_a_preferred_explicit_link(self):
+        self.learn_pair()
+        self.bind_explicit_sibling()
+        self.live_heads.clear()
+        self.accessibility.can_select_group.side_effect = lambda _preferred, siblings: not siblings
+
+        self.host.handle_command("select-group", SECOND, siblings=[FIRST])
+        self.finish_worker()
+
+        self.assertEqual(self.events, [("forgotten", FIRST)])
+        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_B))
+
+    def test_invalid_automatic_preference_cannot_activate_any_link(self):
+        self.learn_pair()
+        self.bind_explicit_sibling()
+        self.live_heads.clear()
+
+        self.host.handle_command("select-group", FIRST, siblings=[SECOND])
+        self.finish_worker()
+
+        self.assertEqual(self.events, [("forgotten", FIRST)])
+        self.ptyxis.select.assert_not_called()
+
+    def test_browser_cancellation_vetoes_a_queued_group_even_after_matching(self):
+        self.learn_pair()
+        self.host.handle_command("select-group", FIRST)
+        apply_match = self.complete_evidence()
+
+        self.host.handle_command("cancel-select", GROUP_SELECT_CAPABILITY_ID)
+        apply_match()
+
+        self.ptyxis.select.assert_not_called()
+
+    def test_group_result_that_overruns_its_deadline_cannot_move_ptyxis(self):
+        self.learn_pair()
+        self.host.handle_command("select-group", FIRST)
+        self.now += GROUP_SELECT_SECONDS
+
+        self.finish_worker()
+
+        self.ptyxis.select.assert_not_called()
+
+    def test_manual_unlinked_selection_clears_older_browser_switches_once(self):
+        self.learn_pair()
+        self.show_terminal(OTHER_FOCUSED, PTYXIS_B)
+
+        self.settle_terminal()
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [("selection-cleared", GROUP_SELECT_CAPABILITY_ID)])
+
+    def test_manual_sibling_selection_is_reported_inside_group_echo_window(self):
+        self.learn_pair()
+        self.bind_explicit_sibling()
+        self.host.handle_command("select-group", SECOND, siblings=[FIRST])
+        self.finish_worker()
+        self.host.pairings.observe(None, set(), set())
+        self.show_terminal()
+
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [("selected", FIRST)])
+        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_B))
+
+    def test_group_echo_does_not_hide_a_manual_return_to_the_same_window(self):
+        self.learn_pair()
+        self.host.handle_command("select-group", FIRST)
+        self.finish_worker()
+        self.host.pairings.observe(None, set(), set())
+        self.show_terminal()
+        self.host.state_changed(FRAME, "active", True)
+
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [("selected", FIRST)])
+
     def test_forget_removes_only_requested_pair(self):
         self.learn_pair()
         self.host.pairings.arm(SECOND, self.host.pairings.clock() + 30, None)
@@ -1144,7 +1353,8 @@ class TreeTests(unittest.TestCase):
         }
 
         with patch("host.tab_tether.is_ptyxis", return_value=True):
-            self.assertIsNone(tree.active_frame())
+            with self.assertRaises(UncertainTree):
+                tree.active_frame()
 
     def test_two_showing_terminals_are_ambiguous(self):
         second_terminal = (BUS, "/second-terminal")
