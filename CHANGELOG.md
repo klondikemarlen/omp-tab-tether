@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.0
+
+- Natural pairing waits for repeated independent visits before linking one Firefox tab to one Ptyxis tab. Another tab showing the same PR cannot take over that link.
+
 ## 0.4.0
 
 - Opt in to automatic pairing for public GitHub pull requests. Select the PR and its matching OMP terminal in either order; a unique match can then follow subsequent switches. Explicit pairing remains available for private PRs, ambiguous matches and terminals without Send Context.

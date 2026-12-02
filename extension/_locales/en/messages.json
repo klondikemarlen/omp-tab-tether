@@ -3,7 +3,7 @@
     "message": "Natural pairing"
   },
   "naturalPairingHint": {
-    "message": "With the current Tab Tether helper and Send Context 2.10.0 or later, switch to a public GitHub pull request tab and focus its matching OMP session in Ptyxis. Tab Tether checks the selected pull request’s repository and number with GitHub’s API, without cookies or credentials. The local helper uses the exact head revision to find the terminal. You can still pair private pull requests and unavailable matches manually."
+    "message": "With the current Tab Tether helper and Send Context 2.10.0 or later, visit a public GitHub pull request tab and manually focus its matching OMP session in Ptyxis. Repeat on a separate visit to link the two tabs. Tab Tether checks the selected pull request’s repository and number with GitHub’s API, without cookies or credentials. The local helper uses the exact head revision to find the terminal. You can still pair private pull requests and unavailable matches manually."
   },
   "naturalPairingChecking": {
     "message": "Checking…"

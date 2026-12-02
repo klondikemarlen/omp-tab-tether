@@ -8,8 +8,6 @@ const naturalPairingPermission = {
 }
 const nativeHost = "org.omp.tab_tether"
 const pairingTimeoutSeconds = 30
-const discoveryLookupTimeoutMs = 5_000
-const discoveryWatchTimeoutMs = 30_000
 const consentPromptTimeoutMs = 120_000
 const maxDebugEntries = 50
 
@@ -48,6 +46,11 @@ const pairingStates = {
     action: null,
     badge: "OFF",
   },
+  pairedElsewhere: {
+    status: "This tab is paired with a different pull request. Unpair it before pairing this pull request.",
+    action: "unpair",
+    badge: "",
+  },
   unavailable: {
     status: "Ptyxis helper unavailable. Check the native host installation, then try again.",
     action: "pair",
@@ -70,7 +73,9 @@ const debugEntries = []
 let pending = null
 let port = null
 let observationId = null
+let isLearningReady = false
 let discovery = null
+let visitSequence = 0
 let naturalPairingEnabled = false
 let pendingNaturalPairingGrant = null
 let isHostUnavailable = false
@@ -96,20 +101,9 @@ browser.tabs.onUpdated.addListener((_id, _changes, tab) => observeTab(tab), {
 })
 browser.tabs.onActivated.addListener(handleTabActivation)
 browser.tabs.onRemoved.addListener(removeTab)
-browser.tabs.onDetached.addListener((tabId) => {
-  terminalActivations.delete(tabId)
-  stopTrackingTab(tabId)
-  resetToolbar(tabId)
-})
+browser.tabs.onDetached.addListener(detachTab)
 browser.tabs.onAttached.addListener(refreshTab)
-browser.windows.onFocusChanged.addListener((windowId) => {
-  if (windowId !== activationWindowId) {
-    activationVersion += 1
-  }
-  if (windowId >= 0 && discovery && discovery.target.windowId !== windowId) {
-    stopDiscovery()
-  }
-})
+browser.windows.onFocusChanged.addListener(handleWindowFocus)
 browser.permissions.onAdded.addListener((permissions) => {
   if (includesNaturalPairingPermission(permissions)) {
     pendingNaturalPairingGrant?.(true)
@@ -171,7 +165,7 @@ function pullRequestFromUrl(url) {
 function observeTab(tab) {
   const pullRequest = pullRequestFromUrl(tab.url)
   let target = eligibleTabs.get(tab.id)
-  if (target && (target.windowId !== tab.windowId || target.pullRequest !== pullRequest)) {
+  if (target && target.pullRequest !== pullRequest) {
     stopTrackingTab(tab.id)
     if (!pullRequest) resetToolbar(tab.id)
     target = null
@@ -184,12 +178,31 @@ function observeTab(tab) {
       tabId: tab.id,
       windowId: tab.windowId,
       pullRequest,
+      isDetached: false,
       didExpire: false,
     }
     eligibleTabs.set(tab.id, target)
+  } else {
+    target.windowId = tab.windowId
+    target.isDetached = false
   }
 
   renderToolbar(target)
+}
+
+function detachTab(tabId) {
+  terminalActivations.delete(tabId)
+  const target = eligibleTabs.get(tabId)
+  if (!target) return
+
+  target.isDetached = true
+  if (discovery?.target === target) {
+    stopDiscovery()
+  }
+  if (pending?.target === target) {
+    cancelPending()
+  }
+  resetToolbar(tabId)
 }
 
 function stopTrackingTab(tabId) {
@@ -198,8 +211,9 @@ function stopTrackingTab(tabId) {
 
   eligibleTabs.delete(tabId)
   if (discovery?.target === target) {
-    stopDiscovery()
+    clearDiscovery()
   }
+  forgetLearning(target)
   if (pending?.target === target) {
     cancelPending()
   }
@@ -214,7 +228,7 @@ function removeTab(tabId) {
 }
 
 function getLivePair(target) {
-  if (!target || disabledTabs.has(target.tabId)) {
+  if (!target || target.isDetached || disabledTabs.has(target.tabId)) {
     return null
   }
 
@@ -230,11 +244,12 @@ function getPopupState(tabId) {
   const target = eligibleTabs.get(tabId)
   const { status, action } = getPairingState(tabId, target)
   const isDisabled = disabledTabs.has(tabId)
+  const canToggleTether = Boolean(getLivePair(target)) || isDisabled
   return {
     status,
     action,
     tetherEnabled: !isDisabled,
-    canToggleTether: action === "unpair" || isDisabled,
+    canToggleTether,
     naturalPairingEnabled,
     debugEnabled,
   }
@@ -268,11 +283,12 @@ async function runPairingAction(tabId, expectedAction) {
   } else if (expectedAction === "cancel") {
     cancelPending()
   } else {
+    const pair = pairsByTab.get(tabId)
     if (!unpairedPullRequestsByTab.has(tabId)) {
       unpairedPullRequestsByTab.set(tabId, new Set())
     }
-    unpairedPullRequestsByTab.get(tabId).add(target.pullRequest)
-    forgetPair(getLivePair(target))
+    unpairedPullRequestsByTab.get(tabId).add(pair.pullRequest)
+    forgetPair(pair)
   }
   return true
 }
@@ -296,7 +312,6 @@ async function setTetherEnabled(tabId, enabled) {
   } else {
     disabledTabs.add(tabId)
   }
-  stopTrackingTab(tabId)
   observeTab(activeTab)
   return true
 }
@@ -342,7 +357,14 @@ async function setNaturalPairingEnabled(enabled, permissionRequest) {
     if (observationId) {
       const id = observationId
       observationId = null
+      isLearningReady = false
       sendToHost("unwatch", id)
+
+      for (const target of eligibleTabs.values()) {
+        if (!pairsById.has(target.learningId)) {
+          target.hasLearning = false
+        }
+      }
     }
     await browser.storage.local.set({
       naturalPairingEnabled: false,
@@ -387,110 +409,141 @@ function startObservation() {
 function canDiscoverTarget(target) {
   return naturalPairingEnabled &&
     eligibleTabs.get(target.tabId) === target &&
+    !target.isDetached &&
     !disabledTabs.has(target.tabId) &&
     !unpairedPullRequestsByTab.get(target.tabId)?.has(target.pullRequest) &&
     !pairsByTab.has(target.tabId) &&
     !pending
 }
 
-async function discoverSelectedTab(target) {
+function beginVisit(target) {
   if (discovery?.target === target || !canDiscoverTarget(target)) {
     return
   }
 
-  startObservation()
-  if (!observationId) return
-
+  const token = ++visitSequence
   const controller = new AbortController()
-  const timer = setTimeout(stopDiscovery, discoveryLookupTimeoutMs)
-  const candidate = {
+  discovery = {
     target,
+    token,
     controller,
-    id: null,
     head: null,
     isConfirming: false,
-    timer,
+    isValidated: false,
   }
-  discovery = candidate
+  startObservation()
+  if (!observationId) {
+    clearDiscovery()
+  } else if (isLearningReady) {
+    lookupVisitHead(discovery)
+  }
+}
 
+async function lookupVisitHead(visit) {
+  const { target, controller } = visit
   try {
-    const head = await globalThis.fetchPullRequestHead(target.pullRequest, candidate.controller.signal)
-    if (discovery !== candidate) return
+    const head = await globalThis.fetchPullRequestHead(target.pullRequest, controller.signal)
+    if (discovery !== visit) return
 
     const tab = await browser.tabs.get(target.tabId)
-    if (discovery !== candidate) return
+    if (discovery !== visit) return
 
-    if (!head || !tab.active || !tabMatchesTarget(tab, target) || !canDiscoverTarget(target)) {
+    if (!head || !tab.active || tab.incognito || !tabMatchesTarget(tab, target) || !canDiscoverTarget(target)) {
       stopDiscovery()
       return
     }
 
-    clearTimeout(candidate.timer)
-    candidate.timer = setTimeout(stopDiscovery, discoveryWatchTimeoutMs)
-    candidate.id = crypto.randomUUID()
-    candidate.head = head
+    target.learningId ??= crypto.randomUUID()
+    target.hasLearning = true
+    visit.head = head
     postToHost({
-      type: "watch",
-      id: candidate.id,
+      type: "visit",
+      id: target.learningId,
       head,
+      visit: visit.token,
     })
   } catch {
-    if (discovery === candidate) {
+    if (discovery === visit) {
       stopDiscovery()
     }
   }
 }
 
-async function confirmDiscovery(candidate) {
-  if (candidate.isConfirming) return
+async function confirmVisit(visit, proposedHead) {
+  if (!visit.head || visit.isConfirming || !sameHead(proposedHead, visit.head)) {
+    return
+  }
 
-  candidate.isConfirming = true
-
-  const { target, head } = candidate
+  visit.isConfirming = true
+  const { target, head, controller } = visit
   try {
     // A force push between selection and terminal focus invalidates the match.
-    const currentHead = await globalThis.fetchPullRequestHead(target.pullRequest, candidate.controller.signal)
-    if (discovery !== candidate) return
+    const currentHead = await globalThis.fetchPullRequestHead(target.pullRequest, controller.signal)
+    if (discovery !== visit) return
 
     const tab = await browser.tabs.get(target.tabId)
-    if (discovery !== candidate) return
+    if (discovery !== visit) return
 
-    if (
-      currentHead?.sha !== head.sha ||
-      currentHead.repository !== head.repository ||
-      currentHead.branch !== head.branch ||
-      !tab.active ||
-      !tabMatchesTarget(tab, target) ||
-      !canDiscoverTarget(target)
-    ) {
+    if (!sameHead(currentHead, head)) {
+      clearDiscovery()
+      forgetLearning(target)
+      return
+    }
+    if (!tab.active || tab.incognito || !tabMatchesTarget(tab, target) || !canDiscoverTarget(target)) {
       stopDiscovery()
       return
     }
 
-    clearDiscovery()
-    registerPair(candidate.id, target, true)
+    visit.isValidated = true
+    postToHost({
+      type: "confirm",
+      id: target.learningId,
+      head,
+      visit: visit.token,
+    })
   } catch {
-    if (discovery === candidate) {
+    if (discovery === visit) {
       stopDiscovery()
     }
   }
+}
+
+function sameHead(candidate, expected) {
+  return candidate?.sha === expected.sha &&
+    candidate.repository === expected.repository &&
+    candidate.branch === expected.branch
 }
 
 function clearDiscovery() {
   if (!discovery) return
 
-  const { timer, controller } = discovery
+  const { controller } = discovery
   discovery = null
-  clearTimeout(timer)
   controller.abort()
 }
 
 function stopDiscovery() {
-  const id = discovery?.id
+  if (!discovery) return
+
+  const { target, head, isValidated } = discovery
   clearDiscovery()
-  if (id) {
-    sendToHost("unwatch", id)
+  if (isValidated) {
+    // Confirmation may already have bound the terminal even before its reply arrives.
+    forgetLearning(target)
+  } else if (head) {
+    sendToHost("unwatch", target.learningId)
   }
+}
+
+function forgetLearning(target) {
+  if (!target.hasLearning) return
+
+  target.hasLearning = false
+  const pair = pairsById.get(target.learningId)
+  if (pair) {
+    removePair(pair)
+  }
+  sendToHost("forget", target.learningId)
 }
 
 function enableDebugLogging() {
@@ -518,6 +571,8 @@ function recordDebugEvent(event) {
 function armTarget(target) {
   stopDiscovery()
   if (!port && !connectHost()) return
+  forgetLearning(target)
+  if (!port) return
 
   const id = crypto.randomUUID()
   const pairingTimeoutMs = pairingTimeoutSeconds * 1000
@@ -574,6 +629,9 @@ function removePair(pair) {
 
   const target = eligibleTabs.get(pair.tabId)
   if (target) {
+    if (target.learningId === pair.id) {
+      target.hasLearning = false
+    }
     renderToolbar(target)
   }
 }
@@ -627,6 +685,7 @@ function postToHost(message) {
 function resetConnection() {
   port = null
   observationId = null
+  isLearningReady = false
   clearDiscovery()
   isHostUnavailable = true
   clearPending()
@@ -635,6 +694,7 @@ function resetConnection() {
 
   for (const target of eligibleTabs.values()) {
     target.didExpire = false
+    target.hasLearning = false
   }
 
   renderAllToolbars()
@@ -644,17 +704,26 @@ function handleHostMessage(message) {
   if (typeof message?.id !== "string") return
 
   const { type, id } = message
-  if (id === discovery?.id) {
-    if (type === "discovered") {
-      confirmDiscovery(discovery)
-    } else if (type === "forgotten") {
-      clearDiscovery()
+  if (type === "learning-ready" && id === observationId && !isLearningReady) {
+    isLearningReady = true
+    if (discovery) {
+      lookupVisitHead(discovery)
     }
-
     return
   }
 
-  if (type === "paired" && pending?.id === id) {
+  const visit = discovery
+  if (visit && id === visit.target.learningId && message.visit === visit.token) {
+    if (type === "confirm") {
+      confirmVisit(visit, message.head)
+    } else if (type === "paired" && visit.isValidated) {
+      clearDiscovery()
+      registerPair(id, visit.target, true)
+    }
+    return
+  }
+
+  if (type === "paired" && pending?.id === id && !("visit" in message)) {
     if (performance.now() >= pending.deadline) {
       expireTarget(id)
       return
@@ -698,13 +767,13 @@ function finishPairing(id) {
 }
 
 function registerPair(id, target, reverseReady) {
+  if (pairsByTab.has(target.tabId)) {
+    sendToHost("forget", id)
+    return
+  }
+
   const unpairedPullRequests = unpairedPullRequestsByTab.get(target.tabId)
   unpairedPullRequests?.delete(target.pullRequest)
-
-  const previousPair = pairsByTab.get(target.tabId)
-  if (previousPair) {
-    pairsById.delete(previousPair.id)
-  }
 
   const pair = {
     id,
@@ -714,9 +783,6 @@ function registerPair(id, target, reverseReady) {
   }
   pairsById.set(id, pair)
   pairsByTab.set(target.tabId, pair)
-  if (previousPair) {
-    sendToHost("forget", previousPair.id)
-  }
 
   recordDebugEvent("Tab paired with a terminal.")
   renderAllToolbars()
@@ -730,24 +796,63 @@ function tabMatchesTarget(tab, target) {
   return tab.windowId === target.windowId && pullRequestFromUrl(tab.url) === target.pullRequest
 }
 
+async function handleWindowFocus(windowId) {
+  if (windowId === activationWindowId) return
+
+  const previousWindowId = activationWindowId
+  activationWindowId = windowId
+  const version = ++activationVersion
+  // Losing Firefox focus lets the terminal supply evidence for the current visit.
+  if (windowId < 0) return
+
+  stopDiscovery()
+  // Initial window focus may be Firefox restoring its previous session.
+  if (!naturalPairingEnabled || previousWindowId === undefined) {
+    return
+  }
+
+  let tabs
+  try {
+    tabs = await browser.tabs.query({
+      active: true,
+      windowId,
+    })
+  } catch {
+    return
+  }
+
+  const [tab] = tabs
+  if (activationVersion !== version || !tab || tab.incognito || terminalActivations.has(tab.id)) {
+    return
+  }
+
+  const target = eligibleTabs.get(tab.id)
+  if (target && tabMatchesTarget(tab, target)) {
+    beginVisit(target)
+  }
+}
+
 async function handleTabActivation({ tabId, windowId }) {
+  if (discovery?.target.windowId === windowId && discovery.target.tabId !== tabId) {
+    stopDiscovery()
+  }
+
   const terminalActivation = terminalActivations.get(tabId)
   if (terminalActivation?.windowId === windowId) {
     terminalActivations.delete(tabId)
     if (windowId === activationWindowId) {
       activationVersion += 1
     }
-    if (discovery?.target.windowId === windowId && discovery.target.tabId !== tabId) {
-      stopDiscovery()
-    }
+    return
+  }
+  if (activationWindowId !== undefined && activationWindowId !== windowId) {
     return
   }
 
   const version = ++activationVersion
-  activationWindowId = windowId
   const target = eligibleTabs.get(tabId)
   const pair = getLivePair(target)
-  if (!pair?.reverseReady && !naturalPairingEnabled) {
+  if (!target || (!pair?.reverseReady && !naturalPairingEnabled)) {
     return
   }
 
@@ -763,25 +868,21 @@ async function handleTabActivation({ tabId, windowId }) {
     return
   }
 
-  if (activationVersion !== version || !tab.active) {
-    return
-  }
-  if (discovery && discovery.target !== target) {
-    stopDiscovery()
-  }
-
-  if (!target || eligibleTabs.get(tabId) !== target || !tabMatchesTarget(tab, target)) {
+  if (
+    activationVersion !== version ||
+    !tab.active ||
+    eligibleTabs.get(tabId) !== target ||
+    !tabMatchesTarget(tab, target)
+  ) {
     return
   }
 
   if (!pair) {
     if (!tab.incognito) {
-      await discoverSelectedTab(target)
+      beginVisit(target)
     }
-
     return
   }
-
   if (!pair.reverseReady || !isCurrentPair(target, pair)) {
     return
   }
@@ -856,6 +957,9 @@ function getPairingState(tabId, target) {
   }
   if (pair) {
     return pairingStates.paired
+  }
+  if (pairsByTab.has(tabId)) {
+    return pairingStates.pairedElsewhere
   }
   if (pending?.target === target) {
     return pairingStates.waiting

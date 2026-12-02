@@ -228,6 +228,16 @@ class DiscoveryTests(unittest.TestCase):
         head = (HEAD_REPO, HEAD_REF, sha)
         self.assertEqual(discovery.matching_registrations(old_snapshot, (head,)), {})
 
+    def test_overlapping_registrations_for_one_process_are_not_a_unique_session(self):
+        checkout = self.make_checkout()
+        child = self.start_session(checkout, FIRST)
+        self.make_record(SECOND, pid=child.pid)
+        sha = self.git(checkout, "rev-parse", "HEAD")
+        head = (HEAD_REPO, HEAD_REF, sha)
+        snapshot = discovery.snapshot_registrations()
+
+        self.assertEqual(discovery.matching_registrations(snapshot, (head,)), {})
+
     def test_a_retired_or_rotated_registration_cannot_match_an_old_snapshot(self):
         checkout = self.make_checkout()
         child = self.start_session(checkout, FIRST)

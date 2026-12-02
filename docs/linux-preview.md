@@ -31,9 +31,9 @@ Links belong to the running session, not your Git history. Closing a paired tab,
 
 ### Let matching tabs pair automatically
 
-1. Install the 0.4.0 host and load the matching Firefox add-on. Update the [Send Context OMP plugin](https://github.com/klondikemarlen/omp-send-context) to 2.10.0 or later. Start a fresh OMP session in the PR's worktree. Leave Linux focus routing enabled; diagnostic logging is not required.
-2. Choose **Enable natural pairing** in the Tab Tether popup and allow the optional browsing-activity permission. Visit a public GitHub PR in Firefox and select its OMP terminal in Ptyxis, in either order. Discovery itself moves neither tab.
-3. Switch away and back. Once paired, the existing counterpart follows. If two terminals share the same checkout, the local branch or commit differs from the published PR head, or the PR is private, use **Pair with terminal** instead.
+1. Install the 0.5.0 host and load the matching Firefox add-on. Use [Send Context](https://github.com/klondikemarlen/omp-send-context) 2.10.0 or later in a fresh OMP session in the PR's worktree. Leave Linux focus routing enabled; diagnostic logging is not required.
+2. Choose **Enable natural pairing** and approve the optional browsing-activity permission. Visit the public PR and its matching terminal as you work. The first visit moves nothing. Later, return to those same tabs yourself. Two consistent visits can establish a link; you do not need to race between applications.
+3. On your next switch the existing counterpart follows. The link belongs to those two live tabs, not every tab showing that PR. If two terminals share the checkout, the local branch or commit differs from the published PR head, or the PR is private, use **Pair with terminal** instead.
 
 ### Troubleshoot a pair (Firefox extension 0.2.0 or newer)
 

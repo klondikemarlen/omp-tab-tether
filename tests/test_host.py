@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from gi.repository import Gio, GLib
 
 from host.discovery import Registration
+
 from host.tab_tether import (
     ACCESSIBLE_ROOT,
     FOCUS_CREDIT_SECONDS,
@@ -41,6 +42,9 @@ from host.tab_tether import (
 FIRST = "00000000-0000-4000-8000-000000000001"
 SECOND = "00000000-0000-4000-8000-000000000002"
 OBSERVATION = "00000000-0000-4000-8000-000000000003"
+FIRST_VISIT = 1
+SECOND_VISIT = 2
+THIRD_VISIT = 3
 PTYXIS_A = "10000000-0000-4000-8000-000000000001"
 PTYXIS_B = "10000000-0000-4000-8000-000000000002"
 OWNER = PtyxisOwner(":1.21", 412)
@@ -51,6 +55,7 @@ OTHER_TERMINAL = (BUS, "/other-terminal")
 FOCUSED = Selection(FRAME, TERMINAL, True)
 OTHER_FOCUSED = Selection(FRAME, OTHER_TERMINAL, True)
 HEAD = ("head-owner/head-repo", "feature/example", "a" * 40)
+OMP_INSTANCE = "a" * 32
 
 
 def native_frame(kind, pairing_id, **fields):
@@ -90,21 +95,26 @@ class FramingTests(unittest.TestCase):
         with self.assertRaises(InvalidMessage):
             list(CommandDecoder().feed(native_frame("arm", "not-an-id")))
 
-    def test_watch_accepts_only_exact_head_identity(self):
+    def test_learning_commands_identify_the_exact_head_and_visit(self):
         repository, branch, sha = HEAD
-        frame = native_frame("watch", FIRST, head={
+        head = {
             "repository": repository.upper(),
             "branch": branch,
             "sha": sha,
-        })
+        }
+        frame = (
+            native_frame("visit", FIRST, head=head, visit=FIRST_VISIT)
+            + native_frame("confirm", FIRST, head=head, visit=FIRST_VISIT)
+        )
 
         self.assertEqual(list(CommandDecoder().feed(frame)), [
-            ("watch", FIRST, HEAD),
+            ("visit", FIRST, HEAD, FIRST_VISIT),
+            ("confirm", FIRST, HEAD, FIRST_VISIT),
         ])
 
-    def test_watch_requires_a_full_sha(self):
+    def test_visit_requires_a_full_sha(self):
         repository, branch, sha = HEAD
-        frame = native_frame("watch", FIRST, head={
+        frame = native_frame("visit", FIRST, visit=FIRST_VISIT, head={
             "repository": repository,
             "branch": branch,
             "sha": sha[:7],
@@ -112,6 +122,29 @@ class FramingTests(unittest.TestCase):
 
         with self.assertRaises(InvalidMessage):
             list(CommandDecoder().feed(frame))
+
+    def test_visit_requires_a_positive_safe_json_integer(self):
+        repository, branch, sha = HEAD
+        head = {
+            "repository": repository,
+            "branch": branch,
+            "sha": sha,
+        }
+
+        for visit in (False, True, -1, 0, 1.0, 2**53, "1"):
+            with self.subTest(visit=visit), self.assertRaises(InvalidMessage):
+                list(CommandDecoder().feed(native_frame("visit", FIRST, visit=visit, head=head)))
+
+    def test_visit_accepts_the_largest_safe_json_integer(self):
+        repository, branch, sha = HEAD
+        visit = 2**53 - 1
+        frame = native_frame("visit", FIRST, visit=visit, head={
+            "repository": repository,
+            "branch": branch,
+            "sha": sha,
+        })
+
+        self.assertEqual(list(CommandDecoder().feed(frame)), [("visit", FIRST, HEAD, visit)])
 
     def test_observe_and_unwatch_use_the_existing_opaque_id(self):
         frame = native_frame("observe", OBSERVATION) + native_frame("unwatch", FIRST)
@@ -131,6 +164,23 @@ class FramingTests(unittest.TestCase):
         self.assertEqual(json.loads(frame[HEADER.size:]), {
             "type": "selected",
             "id": FIRST,
+        })
+
+    def test_automatic_confirmation_events_include_the_visit_and_head(self):
+        repository, branch, sha = HEAD
+        stream = io.BytesIO()
+
+        write_event(stream, "confirm", FIRST, visit=SECOND_VISIT, head=HEAD)
+
+        self.assertEqual(json.loads(stream.getvalue()[HEADER.size:]), {
+            "type": "confirm",
+            "id": FIRST,
+            "visit": SECOND_VISIT,
+            "head": {
+                "repository": repository,
+                "branch": branch,
+                "sha": sha,
+            },
         })
 
 
@@ -390,7 +440,10 @@ class NaturalPairingTests(unittest.TestCase):
         self.events = []
         self.jobs = []
         self.registrations = {}
-        self.live_heads = {}
+        self.live_heads = {
+            HEAD: OMP_INSTANCE,
+        }
+        self.focus_sequence = 0
         mocks = self.enterContext(ExitStack())
         mocks.enter_context(patch("host.tab_tether.time.monotonic", side_effect=lambda: self.now))
         mocks.enter_context(patch("host.tab_tether.time.monotonic_ns", side_effect=self.now_ns))
@@ -418,8 +471,13 @@ class NaturalPairingTests(unittest.TestCase):
     def now_ns(self):
         return int(self.now * 1_000_000_000)
 
-    def record_event(self, _stream, kind, pairing_id):
-        self.events.append((kind, pairing_id))
+    def record_event(self, _stream, kind, pairing_id, *, visit=None, head=None):
+        if head is not None:
+            self.events.append((kind, pairing_id, visit, head))
+        elif visit is not None:
+            self.events.append((kind, pairing_id, visit))
+        else:
+            self.events.append((kind, pairing_id))
 
     def snapshot(self):
         return self.registrations.copy()
@@ -479,9 +537,9 @@ class NaturalPairingTests(unittest.TestCase):
         self.capture.filter_message(None, withdrawal(tab_uuid, sender=sender), True)
 
     def publish_focus(self):
-        registration = Registration("a" * 32, 700, "421", self.now_ns(), 1)
+        self.focus_sequence += 1
+        registration = Registration(OMP_INSTANCE, 700, "421", self.now_ns(), self.focus_sequence)
         self.registrations[registration.instance] = registration
-        self.live_heads[HEAD] = registration.instance
         return registration
 
     def settle_terminal(self):
@@ -491,52 +549,159 @@ class NaturalPairingTests(unittest.TestCase):
 
     def observe_passively(self):
         self.host.handle_command("observe", OBSERVATION)
+        self.events.clear()
         self.host.start_passive_capture()
         self.now += 1
 
-    def discover_pair(self):
-        self.observe_passively()
-        self.host.handle_command("watch", FIRST, HEAD)
+    def visit(self, visit_token=FIRST_VISIT, pairing_id=FIRST, head=HEAD):
+        self.host.handle_command("visit", pairing_id, head, visit_token)
+
+    def confirm(self, visit_token=SECOND_VISIT):
+        self.host.handle_command("confirm", FIRST, HEAD, visit_token)
+        self.finish_worker()
+
+    def see_focus(self, selection=FOCUSED, tab_uuid=PTYXIS_A):
+        self.now += 1
         registration = self.publish_focus()
-        self.show_terminal()
+        self.show_terminal(selection, tab_uuid)
         self.settle_terminal()
         return registration
 
-    def test_discovery_does_not_depend_on_scanning_unrelated_accessibility_widgets(self):
-        self.accessibility.selection.side_effect = UncertainTree
+    def start_second_visit(self):
+        self.observe_passively()
+        self.visit()
+        registration = self.see_focus()
+        self.host.handle_command("unwatch", FIRST)
+        self.visit(SECOND_VISIT)
+        return registration
 
-        self.discover_pair()
+    def learn_pair(self):
+        self.start_second_visit()
+        registration = self.see_focus()
+        self.confirm()
+        self.events.clear()
+        return registration
 
-        self.assertEqual(self.events, [("discovered", FIRST)])
+    def test_observe_advertises_learning_protocol(self):
+        self.host.handle_command("observe", OBSERVATION)
 
-    def test_watched_tab_pairs_after_terminal_focus_without_moving_either_side(self):
+        self.assertEqual(self.events, [("learning-ready", OBSERVATION)])
+
+    def test_legacy_watch_can_never_establish_automatic_pair(self):
+        self.observe_passively()
         self.host.handle_command("watch", FIRST, HEAD)
-        self.host.start_passive_capture()
-        self.now += 1
-        self.publish_focus()
-        self.show_terminal()
-        self.settle_terminal()
+        self.see_focus()
 
-        self.assertEqual(self.events, [("discovered", FIRST)])
+        self.assertEqual(self.events, [])
         self.ptyxis.select.assert_not_called()
 
-    def test_terminal_focus_can_precede_the_browser_watch(self):
+    def test_first_visit_does_not_pair_or_move_either_endpoint(self):
         self.observe_passively()
-        self.publish_focus()
-        self.show_terminal()
-        self.settle_terminal()
-        self.host.state_changed(TERMINAL, "focused", False)
-        self.accessibility.selection.return_value = None
-
-        self.host.handle_command("watch", FIRST, HEAD)
+        self.visit()
+        self.see_focus()
+        self.host.handle_command("select", FIRST)
         self.finish_worker()
 
-        self.assertEqual(self.events, [("discovered", FIRST)])
+        self.assertEqual(self.events, [])
         self.ptyxis.select.assert_not_called()
 
-    def test_overlapping_terminal_focus_does_not_attach_the_wrong_tab(self):
+    def test_two_independent_visits_over_time_pair_only_after_head_confirmation(self):
+        self.start_second_visit()
+        self.now += FOCUS_CREDIT_SECONDS + 1
+        self.see_focus()
+
+        self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD)])
+        self.confirm()
+        self.assertEqual(self.events[-1], ("paired", FIRST, SECOND_VISIT))
+        self.ptyxis.select.assert_not_called()
+
+    def test_terminal_focus_can_precede_second_visit_without_scanning_unrelated_widgets(self):
         self.observe_passively()
-        self.host.handle_command("watch", FIRST, HEAD)
+        self.visit()
+        self.see_focus()
+        self.host.handle_command("unwatch", FIRST)
+        self.accessibility.selection.side_effect = UncertainTree
+        self.now += FOCUS_CREDIT_SECONDS + 1
+        self.see_focus()
+        self.host.state_changed(TERMINAL, "focused", False)
+
+        self.visit(SECOND_VISIT)
+        self.finish_worker()
+        self.confirm()
+
+        self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD), ("paired", FIRST, SECOND_VISIT)])
+
+    def test_repeated_terminal_focus_in_one_browser_visit_does_not_pair(self):
+        self.observe_passively()
+        self.visit()
+        self.see_focus()
+        self.see_focus()
+
+        self.assertEqual(self.events, [])
+
+    def test_replayed_browser_visit_cannot_reinforce_first_observation(self):
+        self.observe_passively()
+        self.visit()
+        self.see_focus()
+        self.host.handle_command("unwatch", FIRST)
+        self.visit()
+        self.see_focus()
+
+        self.assertEqual(self.events, [])
+
+    def test_lower_unseen_visit_cannot_reinforce_first_observation(self):
+        self.observe_passively()
+        self.visit(THIRD_VISIT)
+        self.see_focus()
+        self.host.handle_command("unwatch", FIRST)
+        self.visit(SECOND_VISIT)
+        self.see_focus()
+
+        self.assertEqual(self.events, [])
+
+    def test_learning_continues_after_more_than_16384_visits(self):
+        self.observe_passively()
+        for visit in range(1, 16385):
+            self.visit(visit)
+            self.host.handle_command("unwatch", FIRST)
+
+        self.visit(16385)
+        self.see_focus()
+        self.host.handle_command("unwatch", FIRST)
+        self.visit(16386)
+        self.see_focus()
+        self.confirm(16386)
+
+        self.assertEqual(self.events, [("confirm", FIRST, 16386, HEAD), ("paired", FIRST, 16386)])
+
+    def test_same_registration_timestamp_cannot_credit_a_new_visit(self):
+        self.observe_passively()
+        self.visit()
+        self.show_terminal()
+        self.now += 0.05
+        registration = self.publish_focus()
+        self.now += 0.15
+        self.host.observe()
+        self.finish_worker()
+        self.host.handle_command("unwatch", FIRST)
+        self.visit(SECOND_VISIT)
+        self.registrations[registration.instance] = replace(registration, sequence=2)
+        self.show_terminal()
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [])
+
+    def test_same_registration_sequence_cannot_credit_a_new_visit(self):
+        registration = self.start_second_visit()
+        self.now += 1
+        self.registrations[registration.instance] = replace(registration, focus_ns=self.now_ns())
+        self.show_terminal()
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [])
+
+    def test_overlapping_terminal_focus_does_not_attach_the_wrong_tab(self):
+        self.start_second_visit()
         self.show_terminal()
         self.host.state_changed(TERMINAL, "focused", False)
         self.now += 0.05
@@ -548,8 +713,8 @@ class NaturalPairingTests(unittest.TestCase):
         self.ptyxis.select.assert_not_called()
 
     def test_overlapping_omp_focus_cannot_credit_a_stock_terminal_focus(self):
-        self.observe_passively()
-        self.host.handle_command("watch", FIRST, HEAD)
+        self.start_second_visit()
+        self.now += 1
         registration = self.publish_focus()
         other_registration = replace(registration, instance="b" * 32, pid=701)
         self.registrations[other_registration.instance] = other_registration
@@ -559,16 +724,17 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events, [])
 
     def test_no_producer_means_no_automatic_pair_despite_stock_terminal_focus(self):
-        self.observe_passively()
-        self.host.handle_command("watch", FIRST, HEAD)
+        self.start_second_visit()
+        self.now += 1
+        self.registrations.clear()
         self.show_terminal()
         self.settle_terminal()
 
         self.assertEqual(self.events, [])
 
     def test_foreign_notification_cannot_credit_genuine_omp_focus(self):
-        self.observe_passively()
-        self.host.handle_command("watch", FIRST, HEAD)
+        self.start_second_visit()
+        self.now += 1
         self.publish_focus()
         self.show_terminal(sender=":1.22")
         self.settle_terminal()
@@ -579,37 +745,69 @@ class NaturalPairingTests(unittest.TestCase):
         self.publish_focus()
         self.now += 0.02
         self.host.handle_command("observe", OBSERVATION)
+        self.events.clear()
         self.host.start_passive_capture()
-        self.host.handle_command("watch", FIRST, HEAD)
+        self.visit()
         self.show_terminal()
         self.settle_terminal()
+        self.now += 1
+        self.host.handle_command("unwatch", FIRST)
+        self.visit(SECOND_VISIT)
+        self.see_focus()
 
         self.assertEqual(self.events, [])
 
     def test_unmatched_focus_credit_expires_before_a_browser_watch(self):
         self.observe_passively()
-        self.publish_focus()
-        self.show_terminal()
-        self.settle_terminal()
+        self.visit()
+        self.see_focus()
+        self.host.handle_command("unwatch", FIRST)
+        self.see_focus()
         self.now += FOCUS_CREDIT_SECONDS
-        self.host.handle_command("watch", FIRST, HEAD)
+        self.visit(SECOND_VISIT)
         self.finish_worker()
 
         self.assertEqual(self.events, [])
 
-    def test_identical_watches_cannot_pair_with_one_terminal(self):
+    def test_overlapping_visits_to_same_head_veto_pending_learning(self):
+        self.start_second_visit()
+        self.visit(THIRD_VISIT, SECOND)
+        self.see_focus()
+
+        self.assertEqual(self.events, [])
+
+    def test_competing_firefox_candidate_does_not_inherit_or_reinforce_evidence(self):
         self.observe_passively()
-        self.host.handle_command("watch", FIRST, HEAD)
-        self.host.handle_command("watch", SECOND, HEAD)
-        self.publish_focus()
+        self.visit()
+        self.see_focus()
+        self.host.handle_command("unwatch", FIRST)
+        self.visit(SECOND_VISIT, SECOND)
+        self.see_focus()
+        self.host.handle_command("unwatch", SECOND)
+        self.visit(THIRD_VISIT)
+        self.see_focus()
+
+        self.assertEqual(self.events, [])
+
+    def test_candidate_cannot_reuse_credit_from_a_different_ptyxis_tab_uuid(self):
+        self.start_second_visit()
+        self.see_focus(FOCUSED, PTYXIS_B)
+
+        self.assertEqual(self.events, [])
+
+    def test_rotated_process_epoch_cannot_supply_a_second_matching_visit(self):
+        registration = self.start_second_visit()
+        self.now += 1
+        rotated = replace(registration, start_ticks="422", focus_ns=self.now_ns(), sequence=2)
+        self.registrations[registration.instance] = rotated
         self.show_terminal()
         self.settle_terminal()
 
         self.assertEqual(self.events, [])
 
     def test_unwatch_while_matching_cannot_be_reversed_by_the_worker(self):
-        self.observe_passively()
-        self.host.handle_command("watch", FIRST, HEAD)
+        self.start_second_visit()
+        self.now += 1
         self.publish_focus()
         self.show_terminal()
         self.now += 0.2
@@ -623,33 +821,105 @@ class NaturalPairingTests(unittest.TestCase):
 
         self.assertEqual(self.events, [])
 
-    def test_stopping_observation_discards_a_focus_credit(self):
-        self.observe_passively()
+    def test_stale_firefox_confirmation_does_not_complete_current_visit(self):
+        self.start_second_visit()
+        self.see_focus()
+
+        self.confirm(FIRST_VISIT)
+
+        self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD)])
+
+    def test_unwatch_revokes_in_flight_confirmation(self):
+        self.start_second_visit()
+        self.see_focus()
+        self.host.handle_command("confirm", FIRST, HEAD, SECOND_VISIT)
+        apply_confirmation = self.complete_evidence()
+
+        self.host.handle_command("unwatch", FIRST)
+        apply_confirmation()
+
+        self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD)])
+
+    def test_another_terminal_focus_cancels_outstanding_confirmation(self):
+        self.start_second_visit()
+        self.see_focus()
+        self.host.handle_command("confirm", FIRST, HEAD, SECOND_VISIT)
+        apply_confirmation = self.complete_evidence()
+        self.now += 1
         self.publish_focus()
-        self.show_terminal()
-        self.settle_terminal()
-        self.host.handle_command("unwatch", OBSERVATION)
-        self.host.handle_command("watch", FIRST, HEAD)
+        self.show_terminal(OTHER_FOCUSED, PTYXIS_B)
+        self.now += 0.2
+        self.host.observe()
+
+        apply_confirmation()
         self.finish_worker()
+
+        self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD)])
+
+    def test_revalidating_changed_local_head_vetoes_binding(self):
+        self.start_second_visit()
+        self.see_focus()
+        self.live_heads.clear()
+
+        self.confirm()
+
+        self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD)])
+
+    def test_opt_out_discards_provisional_evidence(self):
+        self.observe_passively()
+        self.visit()
+        self.see_focus()
+        self.host.handle_command("unwatch", OBSERVATION)
+        self.capture.bus = Mock(spec=Gio.DBusConnection)
+        self.capture.bus.is_closed.return_value = False
+        self.observe_passively()
+
+        self.visit(SECOND_VISIT)
+        self.see_focus()
+
+        self.assertEqual(self.events, [])
+
+    def test_forget_discards_provisional_evidence(self):
+        self.observe_passively()
+        self.visit()
+        self.see_focus()
+        self.host.handle_command("forget", FIRST)
+
+        self.visit(SECOND_VISIT)
+        self.see_focus()
+
+        self.assertEqual(self.events, [])
+
+    def test_new_host_does_not_inherit_a_provisional_observation(self):
+        self.observe_passively()
+        self.visit()
+        self.see_focus()
+        self.host.stop()
+        self.host = NativeHost()
+        self.host.natural.worker.submit = self.submit
+        self.addCleanup(self.host.stop)
+        self.capture.bus = Mock(spec=Gio.DBusConnection)
+        self.capture.bus.is_closed.return_value = False
+        self.observe_passively()
+
+        self.visit(SECOND_VISIT)
+        self.see_focus()
 
         self.assertEqual(self.events, [])
 
     def test_new_omp_focus_sequence_keeps_the_same_live_bidirectional_pair(self):
-        registration = self.discover_pair()
-        self.now += FOCUS_CREDIT_SECONDS + 1
+        self.learn_pair()
         self.host.state_changed(TERMINAL, "focused", False)
-        self.registrations[registration.instance] = replace(registration, focus_ns=self.now_ns(), sequence=2)
-        self.show_terminal()
-        self.settle_terminal()
+        self.see_focus()
 
         self.host.handle_command("select", FIRST)
         self.finish_worker()
 
-        self.assertEqual(self.events, [("discovered", FIRST), ("selected", FIRST)])
+        self.assertEqual(self.events, [("selected", FIRST)])
         self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
 
     def test_reverse_activation_echo_cannot_report_terminal_focus_back_to_firefox(self):
-        self.discover_pair()
+        self.learn_pair()
         self.host.state_changed(TERMINAL, "focused", False)
         self.host.handle_command("select", FIRST)
         self.finish_worker()
@@ -657,20 +927,19 @@ class NaturalPairingTests(unittest.TestCase):
         self.show_terminal()
         self.settle_terminal()
 
-        self.assertEqual(self.events, [("discovered", FIRST)])
+        self.assertEqual(self.events, [])
         self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
 
     def test_head_change_forgets_auto_pair_before_a_terminal_focus_report(self):
-        self.discover_pair()
+        self.learn_pair()
         self.live_heads.clear()
         self.host.state_changed(TERMINAL, "focused", False)
-        self.show_terminal()
-        self.settle_terminal()
+        self.see_focus()
 
-        self.assertEqual(self.events, [("discovered", FIRST), ("forgotten", FIRST)])
+        self.assertEqual(self.events, [("forgotten", FIRST)])
 
     def test_rotated_omp_registration_cannot_reuse_the_old_automatic_pair(self):
-        registration = self.discover_pair()
+        registration = self.learn_pair()
         self.registrations.clear()
         new_registration = replace(registration, instance="b" * 32)
         self.registrations[new_registration.instance] = new_registration
@@ -679,33 +948,55 @@ class NaturalPairingTests(unittest.TestCase):
         self.host.handle_command("select", FIRST)
         self.finish_worker()
 
-        self.assertEqual(self.events, [("discovered", FIRST), ("forgotten", FIRST)])
+        self.assertEqual(self.events, [("forgotten", FIRST)])
         self.ptyxis.select.assert_not_called()
 
     def test_new_ptyxis_owner_cannot_receive_an_automatic_selection(self):
-        self.discover_pair()
+        self.learn_pair()
         self.ptyxis.verified_owner.return_value = PtyxisOwner(":1.22", 413)
 
         self.host.handle_command("select", FIRST)
         self.finish_worker()
 
-        self.assertEqual(self.events, [("discovered", FIRST), ("forgotten", FIRST)])
+        self.assertEqual(self.events, [("forgotten", FIRST)])
         self.ptyxis.select.assert_not_called()
 
-    def test_unwatch_removes_automatic_pair_but_not_manual_pair(self):
-        self.discover_pair()
+    def test_pending_duplicate_tab_cannot_disrupt_or_steal_established_pair(self):
+        self.learn_pair()
+        self.visit(THIRD_VISIT, SECOND)
+        self.host.state_changed(TERMINAL, "focused", False)
+        self.see_focus()
+
+        self.host.handle_command("select", SECOND)
+        self.host.handle_command("select", FIRST)
+        self.finish_worker()
+
+        self.assertEqual(self.events, [("selected", FIRST)])
+        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
+
+    def test_unwatch_and_opt_out_retain_established_pair(self):
+        self.learn_pair()
+        self.host.handle_command("unwatch", FIRST)
+        self.host.handle_command("unwatch", OBSERVATION)
+
+        self.host.handle_command("select", FIRST)
+        self.finish_worker()
+
+        self.assertEqual(self.events, [])
+        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
+
+    def test_forget_removes_only_requested_pair(self):
+        self.learn_pair()
         self.host.pairings.arm(SECOND, self.host.pairings.clock() + 30, None)
         reverse = ReverseTarget(OWNER, PTYXIS_B)
         self.host.pairings.observe(OTHER_FOCUSED, {FRAME}, {OTHER_TERMINAL}, lambda _: reverse)
 
-        self.host.handle_command("unwatch", FIRST)
-        self.host.handle_command("unwatch", SECOND)
+        self.host.handle_command("forget", FIRST)
         self.host.handle_command("select", FIRST)
         self.host.handle_command("select", SECOND)
         self.finish_worker()
 
         self.assertEqual(self.events, [
-            ("discovered", FIRST),
             ("paired", SECOND),
             ("reverse-ready", SECOND),
             ("forgotten", FIRST),
