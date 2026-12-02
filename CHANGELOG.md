@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.0
+
+- Keep the current commit or diff open when selecting another terminal for the same PR. If the other app shows a different PR, return to the last view or linked terminal you selected manually.
+
 ## 0.5.0
 
 - Natural pairing waits for repeated independent visits before linking one Firefox tab to one Ptyxis tab. Another tab showing the same PR cannot take over that link.
