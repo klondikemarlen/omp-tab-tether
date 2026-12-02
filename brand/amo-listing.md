@@ -12,7 +12,7 @@ Link an existing PR tab and terminal once, then switch between them from either 
 2. Switch to the corresponding Ptyxis terminal within 30 seconds to make the pair.
 3. Reopen the panel to check whether both directions are available. Repeat for another terminal and pull request.
 
-Prefer to pair as you work? With Send Context 2.10.0 or later in OMP, choose **Enable natural pairing**, approve the optional Firefox permission, and visit a public PR and its matching terminal in either order. The local checkout must match the published head repository, branch and commit. If two sessions match, nothing moves; explicit pairing is still available.
+Prefer to pair as you work? With Send Context 2.10.0 or later in OMP, choose **Enable natural pairing** and approve the optional Firefox permission. Return to the same public PR tab and terminal on separate visits. The first visit doesn't move anything. Repeated matches can link those two tabs exclusively. The checkout must match the published head repository, branch and commit. If two sessions match, nothing moves; explicit pairing is still available.
 
 Tab Tether does not open, navigate, or reload tabs. Turn off tethering to pause a tab in both directions, or choose Unpair to remove the link. For troubleshooting, enable the local debug log, repeat the action, and copy recent events. Turning logging off clears the log.
 
