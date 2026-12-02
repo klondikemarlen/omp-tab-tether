@@ -171,7 +171,10 @@ test("when a paired tab leaves its PR before the update event arrives, the live 
 
   // Assert
   assert.deepEqual(firefox.activations, [])
-  assert.equal(firefox.getPopupState(1).action, "pair")
+  const popupState = firefox.getPopupState(1)
+  assert.match(popupState.status, /paired with a different pull request/)
+  assert.equal(popupState.action, "unpair")
+  assert.equal(popupState.canToggleTether, false)
 })
 
 test("when the bound tab closes, an identical PR tab is not substituted", async () => {
@@ -650,7 +653,7 @@ test("when an explicit pairing conflicts with an existing link, the original tab
   assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
 })
 
-test("an explicit pair cannot be replaced by arming another pull request in the same tab", async () => {
+test("pairing a different pull request in the same tab requires intentionally unpairing the original", async () => {
   // Arrange
   const firefox = await openFirefox([prTab(1, firstPr)])
   const pairId = await firefox.pair(1)
@@ -659,15 +662,25 @@ test("an explicit pair cannot be replaced by arming another pull request in the 
 
   // Act
   const didArm = await firefox.act(1, "pair")
-  firefox.navigate(1, firstPr)
+  const didUnpair = await firefox.act(1, "unpair")
+  const newPairId = await firefox.pair(1)
 
   // Assert
   assert.equal(didArm, false)
+  assert.equal(didUnpair, true)
   assert.equal(firefox.getPopupState(1).action, "unpair")
   assert.deepEqual(connection.sent, [
     {
       type: "arm",
       id: pairId,
+    },
+    {
+      type: "forget",
+      id: pairId,
+    },
+    {
+      type: "arm",
+      id: newPairId,
     },
   ])
 })

@@ -47,8 +47,8 @@ const pairingStates = {
     badge: "OFF",
   },
   pairedElsewhere: {
-    status: "This tab is already paired. Return to the paired pull request to unpair it, or open a separate tab.",
-    action: null,
+    status: "This tab is paired with a different pull request. Unpair it before pairing this pull request.",
+    action: "unpair",
     badge: "",
   },
   unavailable: {
@@ -247,7 +247,7 @@ function getPopupState(tabId) {
     status,
     action,
     tetherEnabled: !isDisabled,
-    canToggleTether: action === "unpair" || isDisabled,
+    canToggleTether: Boolean(getLivePair(target)) || isDisabled,
     naturalPairingEnabled,
     debugEnabled,
   }
@@ -281,11 +281,12 @@ async function runPairingAction(tabId, expectedAction) {
   } else if (expectedAction === "cancel") {
     cancelPending()
   } else {
+    const pair = pairsByTab.get(tabId)
     if (!unpairedPullRequestsByTab.has(tabId)) {
       unpairedPullRequestsByTab.set(tabId, new Set())
     }
-    unpairedPullRequestsByTab.get(tabId).add(target.pullRequest)
-    forgetPair(getLivePair(target))
+    unpairedPullRequestsByTab.get(tabId).add(pair.pullRequest)
+    forgetPair(pair)
   }
   return true
 }

@@ -55,6 +55,7 @@ OTHER_TERMINAL = (BUS, "/other-terminal")
 FOCUSED = Selection(FRAME, TERMINAL, True)
 OTHER_FOCUSED = Selection(FRAME, OTHER_TERMINAL, True)
 HEAD = ("head-owner/head-repo", "feature/example", "a" * 40)
+OMP_INSTANCE = "a" * 32
 
 
 def native_frame(kind, pairing_id, **fields):
@@ -427,7 +428,9 @@ class NaturalPairingTests(unittest.TestCase):
         self.events = []
         self.jobs = []
         self.registrations = {}
-        self.live_heads = {}
+        self.live_heads = {
+            HEAD: OMP_INSTANCE,
+        }
         self.focus_sequence = 0
         mocks = self.enterContext(ExitStack())
         mocks.enter_context(patch("host.tab_tether.time.monotonic", side_effect=lambda: self.now))
@@ -523,9 +526,8 @@ class NaturalPairingTests(unittest.TestCase):
 
     def publish_focus(self):
         self.focus_sequence += 1
-        registration = Registration("a" * 32, 700, "421", self.now_ns(), self.focus_sequence)
+        registration = Registration(OMP_INSTANCE, 700, "421", self.now_ns(), self.focus_sequence)
         self.registrations[registration.instance] = registration
-        self.live_heads[HEAD] = registration.instance
         return registration
 
     def settle_terminal(self):
