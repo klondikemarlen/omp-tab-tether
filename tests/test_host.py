@@ -42,9 +42,9 @@ from host.tab_tether import (
 FIRST = "00000000-0000-4000-8000-000000000001"
 SECOND = "00000000-0000-4000-8000-000000000002"
 OBSERVATION = "00000000-0000-4000-8000-000000000003"
-FIRST_VISIT = "00000000-0000-4000-8000-000000000004"
-SECOND_VISIT = "00000000-0000-4000-8000-000000000005"
-THIRD_VISIT = "00000000-0000-4000-8000-000000000006"
+FIRST_VISIT = 1
+SECOND_VISIT = 2
+THIRD_VISIT = 3
 PTYXIS_A = "10000000-0000-4000-8000-000000000001"
 PTYXIS_B = "10000000-0000-4000-8000-000000000002"
 OWNER = PtyxisOwner(":1.21", 412)
@@ -123,16 +123,28 @@ class FramingTests(unittest.TestCase):
         with self.assertRaises(InvalidMessage):
             list(CommandDecoder().feed(frame))
 
-    def test_visit_requires_a_uuid_token(self):
+    def test_visit_requires_a_positive_safe_json_integer(self):
         repository, branch, sha = HEAD
-        frame = native_frame("visit", FIRST, visit="not-a-uuid", head={
+        head = {
+            "repository": repository,
+            "branch": branch,
+            "sha": sha,
+        }
+
+        for visit in (False, True, -1, 0, 1.0, 2**53, "1"):
+            with self.subTest(visit=visit), self.assertRaises(InvalidMessage):
+                list(CommandDecoder().feed(native_frame("visit", FIRST, visit=visit, head=head)))
+
+    def test_visit_accepts_the_largest_safe_json_integer(self):
+        repository, branch, sha = HEAD
+        visit = 2**53 - 1
+        frame = native_frame("visit", FIRST, visit=visit, head={
             "repository": repository,
             "branch": branch,
             "sha": sha,
         })
 
-        with self.assertRaises(InvalidMessage):
-            list(CommandDecoder().feed(frame))
+        self.assertEqual(list(CommandDecoder().feed(frame)), [("visit", FIRST, HEAD, visit)])
 
     def test_observe_and_unwatch_use_the_existing_opaque_id(self):
         frame = native_frame("observe", OBSERVATION) + native_frame("unwatch", FIRST)
@@ -636,6 +648,31 @@ class NaturalPairingTests(unittest.TestCase):
         self.see_focus()
 
         self.assertEqual(self.events, [])
+
+    def test_lower_unseen_visit_cannot_reinforce_first_observation(self):
+        self.observe_passively()
+        self.visit(THIRD_VISIT)
+        self.see_focus()
+        self.host.handle_command("unwatch", FIRST)
+        self.visit(SECOND_VISIT)
+        self.see_focus()
+
+        self.assertEqual(self.events, [])
+
+    def test_learning_continues_after_more_than_16384_visits(self):
+        self.observe_passively()
+        for visit in range(1, 16385):
+            self.visit(visit)
+            self.host.handle_command("unwatch", FIRST)
+
+        self.visit(16385)
+        self.see_focus()
+        self.host.handle_command("unwatch", FIRST)
+        self.visit(16386)
+        self.see_focus()
+        self.confirm(16386)
+
+        self.assertEqual(self.events, [("confirm", FIRST, 16386, HEAD), ("paired", FIRST, 16386)])
 
     def test_same_registration_timestamp_cannot_credit_a_new_visit(self):
         self.observe_passively()

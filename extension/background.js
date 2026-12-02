@@ -75,6 +75,7 @@ let port = null
 let observationId = null
 let isLearningReady = false
 let discovery = null
+let visitSequence = 0
 let naturalPairingEnabled = false
 let pendingNaturalPairingGrant = null
 let isHostUnavailable = false
@@ -421,7 +422,7 @@ function beginVisit(target) {
 
   discovery = {
     target,
-    token: crypto.randomUUID(),
+    token: ++visitSequence,
     controller: new AbortController(),
     head: null,
     isConfirming: false,

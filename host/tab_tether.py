@@ -34,7 +34,7 @@ FOCUS_CREDIT_SECONDS = 30
 AUTOMATIC_QUERY_SECONDS = 0.25
 AUTOMATIC_BUS_TIMEOUT_MS = 75
 MAX_LEARNING_CANDIDATES = 64
-MAX_VISIT_TOKENS = 16384
+MAX_SAFE_JSON_INTEGER = 2**53 - 1
 HEAD_REPOSITORY = re.compile(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+")
 HEAD_SHA = re.compile(r"[0-9a-f]{40}")
 PTYXIS_EXECUTABLE = "/usr/bin/ptyxis"
@@ -126,7 +126,7 @@ class CommandDecoder:
                 return kind, pairing_id, decode_head(message["head"])
             if kind in ("visit", "confirm") and message.keys() == {"type", "id", "head", "visit"}:
                 visit_token = message["visit"]
-                if not isinstance(visit_token, str) or not is_uuid(visit_token):
+                if type(visit_token) is not int or not 0 < visit_token <= MAX_SAFE_JSON_INTEGER:
                     raise InvalidMessage
 
                 return kind, pairing_id, decode_head(message["head"]), visit_token
@@ -955,7 +955,7 @@ def same_registration(current, previous):
 class BrowserVisit:
     pairing_id: str
     head: discovery.Head
-    token: str
+    token: int
     credited: bool = False
 
 
@@ -993,7 +993,7 @@ class NaturalPairing:
         self.complete_motion = complete_motion
         self.visits = {}
         self.first_observations = {}
-        self.seen_visits = set()
+        self.last_visit_token = 0
         self.challenge = None
         self.confirmation_pending = False
         self.last_focus_at = 0
@@ -1033,14 +1033,11 @@ class NaturalPairing:
         self.worker.shutdown(wait=False, cancel_futures=True)
 
     def start_visit(self, pairing_id, head, visit_token):
-        if self.observed_after is None:
-            return
-        # Keep replay protection bounded without re-admitting old tokens after eviction.
-        if visit_token in self.seen_visits or len(self.seen_visits) >= MAX_VISIT_TOKENS:
+        if visit_token <= self.last_visit_token:
             return
 
-        self.seen_visits.add(visit_token)
-        if self.pairings.has_id(pairing_id):
+        self.last_visit_token = visit_token
+        if self.observed_after is None or self.pairings.has_id(pairing_id):
             return
         if any(pair.automatic is not None and pair.automatic.head == head for pair in self.pairings.bound.values()):
             return

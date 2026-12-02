@@ -1076,7 +1076,8 @@ test("two separate browser visits can link an exact public fork head without mov
   assert.deepEqual(firstVisit.head, expectedHead)
   assert.deepEqual(secondVisit.head, expectedHead)
   assert.equal(secondVisit.id, firstVisit.id)
-  assert.notEqual(secondVisit.visit, firstVisit.visit)
+  assert.equal(firstVisit.visit, 1)
+  assert.equal(secondVisit.visit, 2)
   assert.deepEqual(connection.sent.map(({ type }) => type), [
     "observe",
     "visit",
@@ -1550,6 +1551,34 @@ test("late replies for a previous visit cannot finish even when the live tab ID 
   ])
   assert.equal(firefox.requests.length, 3)
   assert.equal(firefox.getPopupState(2).action, "pair")
+})
+
+test("a reconnect does not reuse visit tokens for the same live candidate", async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  firefox.selectTab(2)
+  await setImmediate()
+  const [firstConnection] = firefox.connections
+  const firstVisit = firstConnection.sent.at(-1)
+
+  // Act
+  firstConnection.onDisconnect.emit()
+  firefox.selectTab(1)
+  firefox.selectTab(2)
+  await setImmediate()
+
+  // Assert
+  const secondConnection = firefox.connections.at(-1)
+  const secondVisit = secondConnection.sent.at(-1)
+  assert.equal(secondVisit.type, "visit")
+  assert.equal(secondVisit.id, firstVisit.id)
+  assert.equal(secondVisit.visit, firstVisit.visit + 1)
 })
 
 test("identical PR URLs in different tabs and reopened lifecycles do not share a candidate", async () => {
