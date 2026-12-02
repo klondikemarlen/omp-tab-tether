@@ -37,6 +37,7 @@
   "background": {
     "scripts": [
       "fetch-pull-request-head.js",
+      "pull-request-views.js",
       "background.js"
     ],
     "persistent": true
