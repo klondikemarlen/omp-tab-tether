@@ -114,6 +114,18 @@ class FramingTests(unittest.TestCase):
         with self.assertRaises(InvalidMessage):
             list(CommandDecoder().feed(native_frame("cancel-select", FIRST)))
 
+    def test_verify_selection_requires_only_the_pairing_id_and_a_positive_safe_token(self):
+        frame = native_frame("verify-selection", FIRST, visit=17)
+        self.assertEqual(list(CommandDecoder().feed(frame)), [
+            ("verify-selection", FIRST, None, 17),
+        ])
+
+        for visit in (None, True, 0, -1, 1.0, 2**53):
+            with self.subTest(visit=visit), self.assertRaises(InvalidMessage):
+                list(CommandDecoder().feed(native_frame("verify-selection", FIRST, visit=visit)))
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(native_frame("verify-selection", FIRST, visit=17, head=HEAD)))
+
     def test_non_uuid_command_is_rejected(self):
         with self.assertRaises(InvalidMessage):
             list(CommandDecoder().feed(native_frame("arm", "not-an-id")))
@@ -441,7 +453,7 @@ class ReverseSelectionTests(unittest.TestCase):
 
         self.host.ptyxis.select.assert_not_called()
 
-    def show_tree(self, *frame_selections, active_frame=None):
+    def show_tree(self, *frame_selections, active_frame=None, focused_terminal=None):
         roles = {}
         tree_children = {
             (BUS, ACCESSIBLE_ROOT): [],
@@ -458,6 +470,8 @@ class ReverseSelectionTests(unittest.TestCase):
             for terminal in terminals:
                 roles[terminal] = Atspi.Role.TERMINAL
                 states[terminal] = showing()
+                if terminal == focused_terminal:
+                    states[terminal][0] |= 1 << Atspi.StateType.FOCUSED
 
         tree = AccessibleTree(roles, tree_children, states)
         tree.applications = {
@@ -524,6 +538,54 @@ class ReverseSelectionTests(unittest.TestCase):
         self.host.handle_command("select-group", FIRST, siblings=[SECOND])
 
         self.host.ptyxis.select.assert_not_called()
+
+    def test_verify_selection_replies_only_for_the_bound_focused_terminal(self):
+        self.show_tree((FRAME, TERMINAL), active_frame=FRAME, focused_terminal=TERMINAL)
+        stream = io.BytesIO()
+
+        with patch("host.tab_tether.sys.stdout", Mock(buffer=stream)):
+            self.host.handle_command("verify-selection", FIRST, visit_token=17)
+
+        self.assertEqual(json.loads(stream.getvalue()[HEADER.size:]), {
+            "type": "selection-verified",
+            "id": FIRST,
+            "visit": 17,
+        })
+        self.host.ptyxis.select.assert_not_called()
+
+    def test_verify_selection_refuses_when_focus_left_ptyxis_even_if_terminal_reports_focus(self):
+        self.show_tree((FRAME, TERMINAL), focused_terminal=TERMINAL)
+        self.host.emit = Mock()
+
+        self.host.handle_command("verify-selection", FIRST, visit_token=17)
+
+        self.host.emit.assert_not_called()
+
+    def test_verify_selection_refuses_when_another_terminal_now_has_focus(self):
+        self.show_tree((FRAME, TERMINAL, OTHER_TERMINAL), active_frame=FRAME, focused_terminal=OTHER_TERMINAL)
+        self.host.emit = Mock()
+
+        self.host.handle_command("verify-selection", FIRST, visit_token=17)
+
+        self.host.emit.assert_not_called()
+
+    def test_verify_selection_refuses_a_forgotten_binding_even_if_its_tab_is_focused(self):
+        self.show_tree((FRAME, TERMINAL), active_frame=FRAME, focused_terminal=TERMINAL)
+        self.host.pairings.forget(FIRST)
+        self.host.emit = Mock()
+
+        self.host.handle_command("verify-selection", FIRST, visit_token=17)
+
+        self.host.emit.assert_not_called()
+
+    def test_verify_selection_refuses_an_uncertain_accessibility_tree(self):
+        self.show_tree((FRAME, TERMINAL), active_frame=FRAME, focused_terminal=TERMINAL)
+        self.host.accessibility.parent = Mock(side_effect=UncertainTree)
+        self.host.emit = Mock()
+
+        self.host.handle_command("verify-selection", FIRST, visit_token=17)
+
+        self.host.emit.assert_not_called()
 
     def test_activation_uses_the_unique_owner_and_no_platform_data(self):
         session = PtyxisSession(Mock(), Mock(), Mock())
@@ -1159,6 +1221,40 @@ class NaturalPairingTests(unittest.TestCase):
         self.finish_worker()
 
         self.ptyxis.select.assert_not_called()
+
+    def test_verify_selection_revalidates_a_live_automatic_binding_before_replying(self):
+        self.learn_pair()
+        self.accessibility.role.return_value = Atspi.Role.TERMINAL
+        self.accessibility.focused_terminal_frame.return_value = FRAME
+
+        self.host.handle_command("verify-selection", FIRST, visit_token=17)
+        self.assertEqual(self.events, [])
+        self.finish_worker()
+
+        self.assertEqual(self.events, [("selection-verified", FIRST, 17)])
+
+    def test_verify_selection_does_not_confirm_an_automatic_binding_whose_checkout_no_longer_matches(self):
+        self.learn_pair()
+        self.accessibility.role.return_value = Atspi.Role.TERMINAL
+        self.accessibility.focused_terminal_frame.return_value = FRAME
+        self.live_heads.clear()
+
+        self.host.handle_command("verify-selection", FIRST, visit_token=17)
+        self.finish_worker()
+
+        self.assertEqual(self.events, [("forgotten", FIRST)])
+
+    def test_verify_selection_cannot_revive_a_binding_forgotten_while_its_checkout_was_verified(self):
+        self.learn_pair()
+        self.accessibility.role.return_value = Atspi.Role.TERMINAL
+        self.accessibility.focused_terminal_frame.return_value = FRAME
+        self.host.handle_command("verify-selection", FIRST, visit_token=17)
+        apply_match = self.complete_evidence()
+
+        self.host.handle_command("forget", FIRST)
+        apply_match()
+
+        self.assertEqual(self.events, [("forgotten", FIRST)])
 
     def test_manual_unlinked_selection_clears_older_browser_switches_once(self):
         self.learn_pair()

@@ -16,6 +16,7 @@ const naturalPairingPermission = {
 const nativeHost = "org.omp.tab_tether"
 const groupSelectionCapability = "00000000-0000-4000-8000-000000000000"
 const maxTerminalSiblings = 64
+const browserSelectionProofMs = 500
 const pairingTimeoutSeconds = 30
 const consentPromptTimeoutMs = 120_000
 const maxDebugEntries = 50
@@ -86,6 +87,7 @@ const eligibleTabs = new Map()
 const groups = new PullRequestGroups()
 const pairsById = new Map()
 const commitOpenings = new Map()
+const newTabLoads = new Map()
 const disabledTabs = new Set()
 const terminalActivations = new Map()
 const automaticallyActiveTabs = new Map()
@@ -102,7 +104,9 @@ let naturalPairingEnabled = false
 let pendingNaturalPairingGrant = null
 let isHostUnavailable = false
 let selectionVersion = 0
+let pendingBrowserRestore = null
 let activationVersion = 0
+let pendingNewTabSelection = null
 let activationWindowId
 let lastFirefoxWindowId
 let viewSequence = 0
@@ -122,7 +126,7 @@ Object.assign(globalThis, {
 })
 
 browser.tabs.onCreated.addListener(observeCreatedTab)
-browser.tabs.onUpdated.addListener((_id, _changes, tab) => observeTab(tab), {
+browser.tabs.onUpdated.addListener(observeUpdatedTab, {
   properties: ["url", "status"],
 })
 browser.tabs.onActivated.addListener(handleTabActivation)
@@ -174,6 +178,13 @@ async function refreshTab(tabId) {
 }
 
 function observeCreatedTab(tab) {
+  if (!tab.discarded && isBlankNewTab(tab.url)) {
+    newTabLoads.set(tab.id, {
+      windowId: tab.windowId,
+      context: firefoxContext(tab),
+    })
+  }
+
   const opener = eligibleTabs.get(tab.openerTabId)
   const commit = standaloneCommitFromUrl(tab.url)
   if (
@@ -195,6 +206,60 @@ function observeCreatedTab(tab) {
     confirmCommitOpening(tab.id, opening, opener)
   }
   observeTab(tab)
+}
+
+function observeUpdatedTab(tabId, changes, tab) {
+  // Firefox still exposes completion when it cannot disclose the loaded URL.
+  if (changes.status === "complete" && !tab.url) forgetNewTab(tabId)
+  observeTab(tab)
+}
+
+function isBlankNewTab(url) {
+  return !url || url === "about:blank" || url === "about:newtab"
+}
+
+function forgetNewTab(tabId) {
+  newTabLoads.delete(tabId)
+  if (pendingNewTabSelection?.tabId === tabId) pendingNewTabSelection = null
+}
+
+function takeNewTabSelection(tab, context) {
+  if (!newTabLoads.has(tab.id) || isBlankNewTab(tab.url)) return null
+
+  const selection = pendingNewTabSelection
+  forgetNewTab(tab.id)
+  if (
+    selection?.tabId === tab.id &&
+    selection.windowId === tab.windowId &&
+    selection.context === context &&
+    selection.version === activationVersion &&
+    tab.active
+  ) {
+    return selection
+  }
+  return null
+}
+
+async function followNewTabSelection(target, selection) {
+  const { revision } = target
+  try {
+    const window = await browser.windows.get(selection.windowId)
+    if (!window.focused || selection.version !== activationVersion) return
+
+    const tab = await readLiveTab(target)
+    if (
+      !tab?.active ||
+      tab.windowId !== selection.windowId ||
+      target.revision !== revision ||
+      selection.version !== activationVersion ||
+      eligibleTabs.get(tab.id) !== target
+    ) {
+      return
+    }
+    followManualFirefoxView(tab)
+  } catch {
+    // The new tab or its window may close before its first load is observed.
+  }
 }
 
 function resolvePullRequest(tab) {
@@ -263,6 +328,7 @@ function observeTab(tab, { attached = false } = {}) {
   observeCommitOpening(tab)
   const pullRequest = resolvePullRequest(tab)
   const context = firefoxContext(tab)
+  const newTabSelection = takeNewTabSelection(tab, context)
   if (target && (target.pullRequest !== pullRequest || target.group.context !== context)) {
     stopTrackingTab(target)
     if (!pullRequest) resetToolbar(tab.id)
@@ -294,9 +360,11 @@ function observeTab(tab, { attached = false } = {}) {
   }
 
   renderToolbar(target)
+  if (newTabSelection) followNewTabSelection(target, newTabSelection)
 }
 
 function detachTab(tabId) {
+  forgetNewTab(tabId)
   terminalActivations.delete(tabId)
   const opening = commitOpenings.get(tabId)
   if (!opening?.isVerified) commitOpenings.delete(tabId)
@@ -335,6 +403,8 @@ function stopTrackingTab(target) {
     cancelPending()
   }
 
+  forgetUnattendedLearnedLinks(group)
+
   if (group.views.size > 0) return
 
   if (group.links.size > 0 || group.blocksDiscovery) {
@@ -345,7 +415,21 @@ function stopTrackingTab(target) {
   }
 }
 
+function forgetUnattendedLearnedLinks(group) {
+  if (!group.links.size) return
+
+  for (const view of group.views) {
+    if (!view.isDetached) return
+  }
+
+  // A confirmed natural link belongs to the group, not to the visit that proved it.
+  for (const pair of group.links.values()) {
+    if (pair.isLearned) forgetPair(pair)
+  }
+}
+
 function removeTab(tabId) {
+  forgetNewTab(tabId)
   const target = eligibleTabs.get(tabId)
   if (target) stopTrackingTab(target)
 
@@ -432,6 +516,9 @@ async function runPairingAction(tabId, expectedAction, actionToken) {
   const target = await getPopupActionTarget(tabId, actionToken)
   if (!isPopupActionTarget(target, actionToken)) return false
   if (getPairingState(tabId, target).action !== expectedAction) return false
+
+  pendingBrowserRestore = null
+  selectionVersion += 1
 
   if (expectedAction === "cancel") {
     cancelPending()
@@ -696,10 +783,6 @@ function forgetLearning(target) {
   if (!target.hasLearning) return
 
   target.hasLearning = false
-  const pair = pairsById.get(target.learningId)
-  if (pair) {
-    removePair(pair)
-  }
   sendToHost("forget", target.learningId)
 }
 
@@ -729,7 +812,7 @@ function armTarget(target) {
   stopDiscovery()
   cancelTerminalSelection(target)
   if (!port && !connectHost()) return
-  if (!pairsById.has(target.learningId)) forgetLearning(target)
+  forgetLearning(target)
   if (!port) return
 
   const id = crypto.randomUUID()
@@ -782,10 +865,9 @@ function expireTarget(id) {
 
 function removePair(pair) {
   pairsById.delete(pair.id)
-  const { group, learnedFrom } = pair
+  const { group } = pair
   group.links.delete(pair.id)
   group.linkRevision += 1
-  if (learnedFrom) learnedFrom.hasLearning = false
   if (terminalSelectionTarget?.group === group) cancelTerminalSelection()
 
   recordDebugEvent("Tab unpaired.")
@@ -844,6 +926,8 @@ function resetConnection() {
   isLearningReady = false
   isGroupSelectionReady = false
   terminalSelectionTarget = null
+  pendingBrowserRestore = null
+  pendingNewTabSelection = null
   selectionVersion += 1
   clearDiscovery()
   isHostUnavailable = true
@@ -875,8 +959,14 @@ function handleHostMessage(message) {
       renderAllToolbars()
     } else if (type === "selection-cleared" && isGroupSelectionReady) {
       terminalSelectionTarget = null
+      pendingBrowserRestore = null
       selectionVersion += 1
     }
+    return
+  }
+
+  if (type === "selection-verified") {
+    finishVerifiedBrowserRestore(id, message.visit)
     return
   }
 
@@ -977,19 +1067,20 @@ async function finishLearnedPair(visit) {
   }
 
   clearDiscovery()
+  target.hasLearning = false
   registerPair(target.learningId, target, {
     reverseReady: true,
-    learnedFrom: target,
+    isLearned: true,
   })
 }
 
-function registerPair(id, target, { reverseReady, learnedFrom = null, manualOrder = 0 }) {
+function registerPair(id, target, { reverseReady, isLearned = false, manualOrder = 0 }) {
   const { group } = target
   group.blocksDiscovery = false
   const pair = {
     id,
     group,
-    learnedFrom,
+    isLearned,
     reverseReady,
     number: group.nextTerminalNumber++,
     manualOrder,
@@ -1083,6 +1174,7 @@ async function handleWindowFocus(windowId) {
   const previousWindowId = activationWindowId
   activationWindowId = windowId
   const version = ++activationVersion
+  pendingNewTabSelection = null
   // Losing Firefox focus lets the terminal supply evidence for the current visit.
   if (windowId < 0) return
 
@@ -1132,7 +1224,19 @@ async function handleTabActivation({ tabId, windowId }) {
   selectionVersion += 1
   cancelTerminalSelection()
   const opening = commitOpenings.get(tabId)
-  if (!target && !opening) return
+  pendingNewTabSelection = null
+  if (!target && !opening) {
+    const loadingTab = newTabLoads.get(tabId)
+    if (loadingTab?.windowId === windowId) {
+      pendingNewTabSelection = {
+        tabId,
+        windowId,
+        context: loadingTab.context,
+        version,
+      }
+    }
+    return
+  }
 
   try {
     const window = await browser.windows.get(windowId)
@@ -1158,43 +1262,124 @@ async function handleTabActivation({ tabId, windowId }) {
 
 async function showPairedTab(pair) {
   const version = ++selectionVersion
+  pendingBrowserRestore = null
   const { group } = pair
   const windowId = lastFirefoxWindowId
   if (windowId === undefined || !group.views.size) return
 
-  let selectedView
-  try {
-    [selectedView] = await browser.tabs.query({
-      active: true,
-      windowId,
-    })
-  } catch {
-    return
-  }
-  if (selectionVersion !== version || pairsById.get(pair.id) !== pair) return
-  if (!selectedView || firefoxContext(selectedView) !== group.context) return
-
-  if (!disabledTabs.has(selectedView.id) && resolvePullRequest(selectedView) === group.pullRequest) {
-    return
-  }
+  const selectedView = await readActiveFirefoxView(windowId)
+  if (!isCurrentTerminalSelection(pair, version)) return
+  if (!shouldRestoreFirefoxView(selectedView, group)) return
 
   const preferredViews = [...group.views].sort((left, right) => right.manualOrder - left.manualOrder)
   for (const target of preferredViews) {
     if (!isLiveTarget(target)) continue
 
-    const [tab, isWindowFocused] = await Promise.all([
-      readLiveTab(target),
-      isFirefoxWindowFocused(target.windowId),
-    ])
-    if (selectionVersion !== version || pairsById.get(pair.id) !== pair) return
+    const revision = target.revision
+    let legacyWindowFocus
+    if (!isGroupSelectionReady) legacyWindowFocus = isFirefoxWindowFocused(target.windowId)
+
+    const tab = await readLiveTab(target)
+    if (!isCurrentTerminalSelection(pair, version)) return
     if (!tab || !isLiveTarget(target) || !tabMatchesTarget(tab, target)) continue
 
-    // Never move the caret to another Firefox tab while that window owns the keyboard.
-    if (!tab.active && !isWindowFocused && activationWindowId !== tab.windowId) {
+    if (tab.active || terminalActivations.has(tab.id)) return
+
+    if (isGroupSelectionReady) {
+      requestVerifiedBrowserRestore(pair, target, windowId, version)
+      return
+    }
+
+    // Older helpers lack foreground proof; both Firefox focus checks still apply.
+    const isWindowFocused = await legacyWindowFocus
+    if (
+      isCurrentTerminalSelection(pair, version) &&
+      !isWindowFocused &&
+      activationWindowId !== tab.windowId &&
+      eligibleTabs.get(tab.id) === target &&
+      target.revision === revision &&
+      isLiveTarget(target) &&
+      tabMatchesTarget(tab, target)
+    ) {
       await activatePairedView(target)
     }
     return
   }
+}
+
+async function readActiveFirefoxView(windowId) {
+  try {
+    const [tab] = await browser.tabs.query({
+      active: true,
+      windowId,
+    })
+    return tab
+  } catch {
+    return null
+  }
+}
+
+function shouldRestoreFirefoxView(tab, group) {
+  return Boolean(
+    tab &&
+    firefoxContext(tab) === group.context &&
+    (disabledTabs.has(tab.id) || resolvePullRequest(tab) !== group.pullRequest)
+  )
+}
+
+function isCurrentTerminalSelection(pair, version) {
+  return selectionVersion === version && pairsById.get(pair.id) === pair
+}
+
+function requestVerifiedBrowserRestore(pair, target, windowId, version) {
+  pendingBrowserRestore = {
+    pair,
+    target,
+    windowId,
+    version,
+    revision: target.revision,
+    deadline: performance.now() + browserSelectionProofMs,
+  }
+  postToHost({
+    type: "verify-selection",
+    id: pair.id,
+    visit: version,
+  })
+}
+
+function isCurrentBrowserRestore({ pair, target, windowId, version, revision, deadline }) {
+  return isCurrentTerminalSelection(pair, version) &&
+    lastFirefoxWindowId === windowId &&
+    eligibleTabs.get(target.tabId) === target &&
+    target.revision === revision &&
+    isLiveTarget(target) &&
+    !terminalActivations.has(target.tabId) &&
+    performance.now() < deadline
+}
+
+async function finishVerifiedBrowserRestore(id, visit) {
+  const restore = pendingBrowserRestore
+  if (!restore || restore.pair.id !== id || restore.version !== visit) return
+
+  pendingBrowserRestore = null
+  if (!isCurrentBrowserRestore(restore)) return
+
+  const { pair, target, windowId } = restore
+  const tab = await readLiveTab(target)
+  if (!tab || tab.active || !isCurrentBrowserRestore(restore)) return
+
+  const selectedView = await readActiveFirefoxView(windowId)
+  if (
+    !tabMatchesTarget(tab, target) ||
+    !isCurrentBrowserRestore(restore) ||
+    !shouldRestoreFirefoxView(selectedView, pair.group)
+  ) {
+    return
+  }
+
+  // The helper just confirmed this exact terminal still owns keyboard focus.
+  // Firefox's own focus snapshots can disagree with the compositor.
+  await activatePairedView(target)
 }
 
 async function isFirefoxWindowFocused(windowId) {

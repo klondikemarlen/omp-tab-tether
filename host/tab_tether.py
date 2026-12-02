@@ -36,6 +36,7 @@ AUTOMATIC_BUS_TIMEOUT_MS = 75
 MAX_LEARNING_CANDIDATES = 64
 MAX_LINKED_SIBLINGS = 64
 GROUP_SELECT_SECONDS = discovery.MAX_MATCH_SECONDS + ECHO_SECONDS
+VERIFY_SELECTION_SECONDS = discovery.MAX_MATCH_SECONDS + AUTOMATIC_QUERY_SECONDS
 GROUP_SELECT_CAPABILITY_ID = "00000000-0000-4000-8000-000000000000"
 MAX_SAFE_JSON_INTEGER = 2**53 - 1
 HEAD_REPOSITORY = re.compile(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+")
@@ -96,6 +97,13 @@ def decode_head(head):
     return repository.lower(), branch, sha
 
 
+def decode_visit_token(token):
+    if type(token) is not int or not 0 < token <= MAX_SAFE_JSON_INTEGER:
+        raise InvalidMessage
+
+    return token
+
+
 class CommandDecoder:
     def __init__(self):
         self.buffer = bytearray()
@@ -128,11 +136,9 @@ class CommandDecoder:
             if kind == "watch" and message.keys() == {"type", "id", "head"}:
                 return kind, pairing_id, decode_head(message["head"])
             if kind in ("visit", "confirm") and message.keys() == {"type", "id", "head", "visit"}:
-                visit_token = message["visit"]
-                if type(visit_token) is not int or not 0 < visit_token <= MAX_SAFE_JSON_INTEGER:
-                    raise InvalidMessage
-
-                return kind, pairing_id, decode_head(message["head"]), visit_token
+                return kind, pairing_id, decode_head(message["head"]), decode_visit_token(message["visit"])
+            if kind == "verify-selection" and message.keys() == {"type", "id", "visit"}:
+                return kind, pairing_id, None, decode_visit_token(message["visit"])
             if kind == "select-group" and message.keys() == {"type", "id", "siblings"}:
                 siblings = message["siblings"]
                 if type(siblings) is not list or len(siblings) > MAX_LINKED_SIBLINGS:
@@ -927,6 +933,13 @@ class AccessibilitySession:
         if terminal is None:
             return None
 
+        frame = self.focused_terminal_frame(terminal)
+        if frame is None:
+            return None
+
+        return Selection(frame, terminal, True)
+
+    def focused_terminal_frame(self, terminal):
         frame = self.active_frame()
         if frame is None or terminal[0] != frame[0]:
             return None
@@ -937,7 +950,7 @@ class AccessibilitySession:
         if not is_showing(terminal_states) or not has_state(terminal_states, Atspi.StateType.FOCUSED):
             return None
 
-        return Selection(frame, terminal, True)
+        return frame
 
 
     def selection(self):
@@ -1031,6 +1044,7 @@ class Motion:
     direction: str
     siblings: tuple[Pairing, ...] | None
     deadline: float | None
+    verification_token: int | None
 
     def is_expired(self):
         return self.deadline is not None and time.monotonic() >= self.deadline
@@ -1163,12 +1177,14 @@ class NaturalPairing:
         self.discovery_pending = True
         self.advance()
 
-    def request_motion(self, pair, direction, *, siblings=None):
+    def request_motion(self, pair, direction, *, siblings=None, verification_token=None):
         deadline = None
         if siblings is not None:
             deadline = time.monotonic() + GROUP_SELECT_SECONDS
+        elif verification_token is not None:
+            deadline = time.monotonic() + VERIFY_SELECTION_SECONDS
 
-        self.motion = Motion(pair, direction, siblings, deadline)
+        self.motion = Motion(pair, direction, siblings, deadline, verification_token)
         self.motion_pending = True
         self.advance()
 
@@ -1381,10 +1397,12 @@ class NaturalPairing:
             if pair is not motion.pair:
                 eligible_siblings.append(pair)
 
-        if motion.siblings is None:
-            self.complete_motion(motion.pair, motion.direction)
-        else:
+        if motion.siblings is not None:
             self.complete_motion(motion.pair, motion.direction, siblings=eligible_siblings)
+        elif motion.verification_token is not None:
+            self.complete_motion(motion.pair, motion.direction, verification_token=motion.verification_token)
+        else:
+            self.complete_motion(motion.pair, motion.direction)
 
     def validates_automatic_motion(self, pair, motion, matches):
         automatic = pair.automatic
@@ -1496,6 +1514,9 @@ class NativeHost:
             return
         if kind == "cancel-select":
             self.natural.cancel_motion(direction="terminal")
+            return
+        if kind == "verify-selection":
+            self.verify_selection(pairing_id, visit_token)
             return
         if self.pairings.has_id(pairing_id):
             return
@@ -1643,9 +1664,12 @@ class NativeHost:
         except GLib.Error:
             return False
 
-    def complete_motion(self, pair, direction, *, siblings=None):
+    def complete_motion(self, pair, direction, *, siblings=None, verification_token=None):
         if siblings is not None:
             self.complete_group_selection(pair, siblings)
+            return
+        if verification_token is not None:
+            self.acknowledge_selection(pair, verification_token)
             return
 
         try:
@@ -1661,6 +1685,28 @@ class NativeHost:
         except (GLib.Error, UncertainTree):
             # The validated endpoints can still change before the effect.
             return
+
+    def verify_selection(self, pairing_id, verification_token):
+        pair = self.pairings.binding(pairing_id)
+        if pair is None or self.pairings.pending is not None:
+            return
+        if pair.automatic is not None:
+            self.natural.request_motion(pair, "browser", verification_token=verification_token)
+            return
+
+        self.acknowledge_selection(pair, verification_token)
+
+    def acknowledge_selection(self, pair, verification_token):
+        try:
+            with self.accessibility.limit_automatic_queries():
+                if self.accessibility.role(pair.terminal) != Atspi.Role.TERMINAL:
+                    return
+                if self.accessibility.focused_terminal_frame(pair.terminal) != pair.frame:
+                    return
+        except (GLib.Error, UncertainTree):
+            return
+
+        self.emit("selection-verified", pair.id, visit=verification_token)
 
     def complete_group_selection(self, preferred, siblings):
         if not self.confirms_target(preferred.reverse.owner, preferred.terminal):
