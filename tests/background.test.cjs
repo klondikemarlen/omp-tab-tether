@@ -157,9 +157,11 @@ test("when the paired tab is already active, a terminal selection does not updat
 
 test("when a paired tab leaves its PR before the update event arrives, the live URL disqualifies it", async () => {
   // Arrange
+  const pairedTab = prTab(1, firstPr)
+  const otherTab = prTab(2, firstPr)
   const firefox = await openFirefox([
-    prTab(1, firstPr),
-    prTab(2, firstPr),
+    pairedTab,
+    otherTab,
   ])
   const pairId = await firefox.pair(1)
   const [connection] = firefox.connections
@@ -633,9 +635,11 @@ test("the popup can pair the same tab again after the host expires the first req
 
 test("when an explicit pairing conflicts with an existing link, the original tab remains paired", async () => {
   // Arrange
+  const originalTab = prTab(1, firstPr)
+  const conflictingTab = prTab(2, firstPr)
   const firefox = await openFirefox([
-    prTab(1, firstPr),
-    prTab(2, firstPr),
+    originalTab,
+    conflictingTab,
   ])
   const originalId = await firefox.pair(1)
   const [connection] = firefox.connections
@@ -655,7 +659,8 @@ test("when an explicit pairing conflicts with an existing link, the original tab
 
 test("pairing a different pull request in the same tab requires intentionally unpairing the original", async () => {
   // Arrange
-  const firefox = await openFirefox([prTab(1, firstPr)])
+  const pullRequestTab = prTab(1, firstPr)
+  const firefox = await openFirefox([pullRequestTab])
   const pairId = await firefox.pair(1)
   const [connection] = firefox.connections
   firefox.navigate(1, secondPr)
@@ -1045,9 +1050,11 @@ test("when the user opts out of natural pairing, Firefox stays off across a rest
 
 test("two separate browser visits can link an exact public fork head without moving either view", async () => {
   // Arrange
+  const issueTab = prTab(1, nonPr)
+  const forkPullRequestTab = prTab(2, `${firstPr}/files?view=split#diff-one`)
   const firefox = await openFirefox([
-    prTab(1, nonPr),
-    prTab(2, `${firstPr}/files?view=split#diff-one`),
+    issueTab,
+    forkPullRequestTab,
   ], {
     fetchPullRequest: () => publicPullRequestResponse("owner/project"),
   })
@@ -1058,7 +1065,7 @@ test("two separate browser visits can link an exact public fork head without mov
   const firstVisit = connection.sent.at(-1)
   firefox.focusWindow(-1)
   firefox.advanceTime(300_000)
-  assert.equal(firefox.getPopupState(2).action, "pair")
+  const firstVisitAction = firefox.getPopupState(forkPullRequestTab.id).action
 
   // Act
   firefox.focusWindow(10)
@@ -1073,6 +1080,7 @@ test("two separate browser visits can link an exact public fork head without mov
     branch: "topic/Exact-Head",
     sha: firstHeadSha,
   }
+  assert.equal(firstVisitAction, "pair")
   assert.deepEqual(firstVisit.head, expectedHead)
   assert.deepEqual(secondVisit.head, expectedHead)
   assert.equal(secondVisit.id, firstVisit.id)
@@ -1445,9 +1453,11 @@ test("when the user unpairs a naturally paired PR, selecting it again cannot red
 
 test("an older helper never receives natural visits and still supports explicit pairing", async () => {
   // Arrange
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
   const firefox = await openFirefox([
-    prTab(1, nonPr),
-    prTab(2, firstPr),
+    issueTab,
+    pullRequestTab,
   ], {
     supportsLearning: false,
   })
@@ -1478,9 +1488,11 @@ test("an older helper never receives natural visits and still supports explicit 
 
 test("leaving Firefox keeps a selected public PR visit available until the terminal is focused", async () => {
   // Arrange
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
   const firefox = await openFirefox([
-    prTab(1, nonPr),
-    prTab(2, firstPr),
+    issueTab,
+    pullRequestTab,
   ], {
     fetchPullRequest: () => publicPullRequestResponse("owner/project"),
   })
@@ -1509,10 +1521,13 @@ test("leaving Firefox keeps a selected public PR visit available until the termi
 
 test("late replies for a previous visit cannot finish even when the live tab ID is unchanged", async () => {
   // Arrange
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
+  const issueTabInOtherWindow = prTab(3, nonPr, 20)
   const firefox = await openFirefox([
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-    prTab(3, nonPr, 20),
+    issueTab,
+    pullRequestTab,
+    issueTabInOtherWindow,
   ], {
     fetchPullRequest: () => publicPullRequestResponse("owner/project"),
   })
@@ -1555,9 +1570,11 @@ test("late replies for a previous visit cannot finish even when the live tab ID 
 
 test("a reconnect does not reuse visit tokens for the same live candidate", async () => {
   // Arrange
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
   const firefox = await openFirefox([
-    prTab(1, nonPr),
-    prTab(2, firstPr),
+    issueTab,
+    pullRequestTab,
   ], {
     fetchPullRequest: () => publicPullRequestResponse("owner/project"),
   })
@@ -1583,10 +1600,13 @@ test("a reconnect does not reuse visit tokens for the same live candidate", asyn
 
 test("identical PR URLs in different tabs and reopened lifecycles do not share a candidate", async () => {
   // Arrange
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
+  const duplicatePullRequestTab = prTab(3, `${firstPr}/files`)
   const firefox = await openFirefox([
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-    prTab(3, `${firstPr}/files`),
+    issueTab,
+    pullRequestTab,
+    duplicatePullRequestTab,
   ], {
     fetchPullRequest: () => publicPullRequestResponse("owner/project"),
   })
@@ -1625,10 +1645,13 @@ test("identical PR URLs in different tabs and reopened lifecycles do not share a
 
 test("navigation invalidates a learned pair but does not disturb another tab's explicit pair", async () => {
   // Arrange
+  const issueTab = prTab(1, nonPr)
+  const learnedPullRequestTab = prTab(2, firstPr)
+  const explicitlyPairedPullRequestTab = prTab(3, secondPr)
   const firefox = await openFirefox([
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-    prTab(3, secondPr),
+    issueTab,
+    learnedPullRequestTab,
+    explicitlyPairedPullRequestTab,
   ], {
     fetchPullRequest: () => publicPullRequestResponse("owner/project"),
   })
@@ -1661,10 +1684,13 @@ test("navigation invalidates a learned pair but does not disturb another tab's e
 
 test("moving a tab to another window preserves its candidate but not its active visit", async () => {
   // Arrange
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
+  const issueTabInOtherWindow = prTab(3, nonPr, 20)
   const firefox = await openFirefox([
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-    prTab(3, nonPr, 20),
+    issueTab,
+    pullRequestTab,
+    issueTabInOtherWindow,
   ], {
     fetchPullRequest: () => publicPullRequestResponse("owner/project"),
   })
@@ -1698,9 +1724,11 @@ test("switching away aborts an outstanding revalidation before explicit pairing"
     finishRevalidation = resolve
   })
   let fetchCount = 0
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
   const firefox = await openFirefox([
-    prTab(1, nonPr),
-    prTab(2, firstPr),
+    issueTab,
+    pullRequestTab,
   ], {
     fetchPullRequest() {
       fetchCount += 1

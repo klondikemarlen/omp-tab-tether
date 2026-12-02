@@ -244,11 +244,12 @@ function getPopupState(tabId) {
   const target = eligibleTabs.get(tabId)
   const { status, action } = getPairingState(tabId, target)
   const isDisabled = disabledTabs.has(tabId)
+  const canToggleTether = Boolean(getLivePair(target)) || isDisabled
   return {
     status,
     action,
     tetherEnabled: !isDisabled,
-    canToggleTether: Boolean(getLivePair(target)) || isDisabled,
+    canToggleTether,
     naturalPairingEnabled,
     debugEnabled,
   }
@@ -420,10 +421,12 @@ function beginVisit(target) {
     return
   }
 
+  const token = ++visitSequence
+  const controller = new AbortController()
   discovery = {
     target,
-    token: ++visitSequence,
-    controller: new AbortController(),
+    token,
+    controller,
     head: null,
     isConfirming: false,
     isValidated: false,
