@@ -1,3 +1,4 @@
 host/tab_tether.py usr/lib/omp-tab-tether
+host/discovery.py usr/lib/omp-tab-tether
 debian/org.omp.tab_tether.json usr/lib/mozilla/native-messaging-hosts
 debian/tab-tether.xpi usr/share/omp-tab-tether

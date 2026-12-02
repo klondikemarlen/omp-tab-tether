@@ -17,7 +17,9 @@ EXTENSION_ID = "tab-tether@klondikemarlen.github.io"
 # Keep this allowlist in sync with debian/build-xpi.py.
 EXTENSION_FILES = (
     "manifest.json",
+    "fetch-pull-request-head.js",
     "background.js",
+    "_locales/en/messages.json",
     "icons/tether.svg",
     "popup.html",
     "popup.css",
@@ -56,7 +58,7 @@ def install(sandboxed):
     manifest = Path.home() / ".mozilla/native-messaging-hosts" / f"{HOST}.json"
     registration = {
         "name": HOST,
-        "description": "Observe explicitly paired Ptyxis terminals",
+        "description": "Link matching Firefox pull requests and Ptyxis terminals",
         "path": str(executable),
         "type": "stdio",
         "allowed_extensions": [EXTENSION_ID],
@@ -65,6 +67,9 @@ def install(sandboxed):
         with ZipFile(staged, "w", ZIP_DEFLATED) as archive:
             for filename in EXTENSION_FILES:
                 archive.write(ROOT / "extension" / filename, filename)
+
+    with installation_file(destination / "discovery.py", 0o600) as staged:
+        shutil.copyfile(ROOT / "host/discovery.py", staged)
 
     with installation_file(executable, 0o700) as staged:
         shutil.copyfile(ROOT / "host/tab_tether.py", staged)

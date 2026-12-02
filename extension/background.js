@@ -1,8 +1,16 @@
 "use strict"
 
 const github = "https://github.com"
+const githubApiOriginPermission = "https://api.github.com/*"
+const naturalPairingPermission = {
+  origins: [githubApiOriginPermission],
+  data_collection: ["browsingActivity"],
+}
 const nativeHost = "org.omp.tab_tether"
 const pairingTimeoutSeconds = 30
+const discoveryLookupTimeoutMs = 5_000
+const discoveryWatchTimeoutMs = 30_000
+const consentPromptTimeoutMs = 120_000
 const maxDebugEntries = 50
 
 const pairingStates = {
@@ -56,10 +64,15 @@ const eligibleTabs = new Map()
 const pairsById = new Map()
 const pairsByTab = new Map()
 const disabledTabs = new Set()
+const unpairedPullRequestsByTab = new Map()
 const terminalActivations = new Map()
 const debugEntries = []
 let pending = null
 let port = null
+let observationId = null
+let discovery = null
+let naturalPairingEnabled = false
+let pendingNaturalPairingGrant = null
 let isHostUnavailable = false
 let selectionVersion = 0
 let activationVersion = 0
@@ -70,6 +83,8 @@ Object.assign(globalThis, {
   getPopupState,
   runPairingAction,
   setTetherEnabled,
+  naturalPairingPermission,
+  setNaturalPairingEnabled,
   enableDebugLogging,
   disableDebugLogging,
   getDebugLog,
@@ -79,7 +94,7 @@ browser.tabs.onCreated.addListener(observeTab)
 browser.tabs.onUpdated.addListener((_id, _changes, tab) => observeTab(tab), {
   properties: ["url", "status"],
 })
-browser.tabs.onActivated.addListener(selectPairedTerminal)
+browser.tabs.onActivated.addListener(handleTabActivation)
 browser.tabs.onRemoved.addListener(removeTab)
 browser.tabs.onDetached.addListener((tabId) => {
   terminalActivations.delete(tabId)
@@ -91,7 +106,23 @@ browser.windows.onFocusChanged.addListener((windowId) => {
   if (windowId !== activationWindowId) {
     activationVersion += 1
   }
+  if (windowId >= 0 && discovery && discovery.target.windowId !== windowId) {
+    stopDiscovery()
+  }
 })
+browser.permissions.onAdded.addListener((permissions) => {
+  if (includesNaturalPairingPermission(permissions)) {
+    pendingNaturalPairingGrant?.(true)
+  }
+})
+browser.permissions.onRemoved.addListener((permissions) => {
+  if (includesNaturalPairingPermission(permissions)) {
+    setNaturalPairingEnabled(false).catch(() => {
+      // Discovery is already off in memory if saving fails.
+    })
+  }
+})
+const naturalPairingInitialized = initializeNaturalPairing()
 initializeToolbar()
 
 async function initializeToolbar() {
@@ -166,6 +197,9 @@ function stopTrackingTab(tabId) {
   if (!target) return
 
   eligibleTabs.delete(tabId)
+  if (discovery?.target === target) {
+    stopDiscovery()
+  }
   if (pending?.target === target) {
     cancelPending()
   }
@@ -175,6 +209,7 @@ function removeTab(tabId) {
   stopTrackingTab(tabId)
   terminalActivations.delete(tabId)
   disabledTabs.delete(tabId)
+  unpairedPullRequestsByTab.delete(tabId)
   forgetPair(pairsByTab.get(tabId))
 }
 
@@ -200,6 +235,7 @@ function getPopupState(tabId) {
     action,
     tetherEnabled: !isDisabled,
     canToggleTether: action === "unpair" || isDisabled,
+    naturalPairingEnabled,
     debugEnabled,
   }
 }
@@ -232,6 +268,10 @@ async function runPairingAction(tabId, expectedAction) {
   } else if (expectedAction === "cancel") {
     cancelPending()
   } else {
+    if (!unpairedPullRequestsByTab.has(tabId)) {
+      unpairedPullRequestsByTab.set(tabId, new Set())
+    }
+    unpairedPullRequestsByTab.get(tabId).add(target.pullRequest)
     forgetPair(getLivePair(target))
   }
   return true
@@ -261,6 +301,198 @@ async function setTetherEnabled(tabId, enabled) {
   return true
 }
 
+async function initializeNaturalPairing() {
+  try {
+    const settings = await browser.storage.local.get("naturalPairingEnabled")
+    naturalPairingEnabled = settings.naturalPairingEnabled === true &&
+      await browser.permissions.contains(naturalPairingPermission)
+  } catch {
+    // Manual pairing does not depend on discovery preferences or permissions.
+    return
+  }
+
+  if (naturalPairingEnabled) {
+    startObservation()
+  }
+}
+
+function includesNaturalPairingPermission({ origins, data_collection: dataCollection }) {
+  return origins?.includes(githubApiOriginPermission) || dataCollection?.includes("browsingActivity")
+}
+
+async function setNaturalPairingEnabled(enabled, permissionRequest) {
+  if (enabled && !(await waitForNaturalPairingGrant(permissionRequest))) {
+    return false
+  }
+  await naturalPairingInitialized
+
+  if (enabled) {
+    await browser.storage.local.set({
+      naturalPairingEnabled: true,
+    })
+    // Firefox can revoke the grant independently of the popup.
+    naturalPairingEnabled = await browser.permissions.contains(naturalPairingPermission)
+    if (naturalPairingEnabled) {
+      startObservation()
+    }
+  } else {
+    pendingNaturalPairingGrant?.(false)
+    naturalPairingEnabled = false
+    stopDiscovery()
+    if (observationId) {
+      const id = observationId
+      observationId = null
+      sendToHost("unwatch", id)
+    }
+    await browser.storage.local.set({
+      naturalPairingEnabled: false,
+    })
+  }
+
+  return naturalPairingEnabled === enabled
+}
+
+async function waitForNaturalPairingGrant(permissionRequest) {
+  // The toolbar popup can close while Firefox is asking for permission.
+  // Observe the grant in the background as well as awaiting the popup's result.
+  let receiveGrant
+  const permissionAdded = new Promise((resolve) => {
+    receiveGrant = resolve
+  })
+  pendingNaturalPairingGrant?.(false)
+  pendingNaturalPairingGrant = receiveGrant
+  const timeout = setTimeout(() => receiveGrant(false), consentPromptTimeoutMs)
+
+  try {
+    return await Promise.race([permissionRequest, permissionAdded])
+  } finally {
+    clearTimeout(timeout)
+    if (pendingNaturalPairingGrant === receiveGrant) {
+      pendingNaturalPairingGrant = null
+    }
+  }
+}
+
+function startObservation() {
+  if (observationId) return
+
+  if (!port && !connectHost()) {
+    return
+  }
+
+  observationId = crypto.randomUUID()
+  sendToHost("observe", observationId)
+}
+
+function canDiscoverTarget(target) {
+  return naturalPairingEnabled &&
+    eligibleTabs.get(target.tabId) === target &&
+    !disabledTabs.has(target.tabId) &&
+    !unpairedPullRequestsByTab.get(target.tabId)?.has(target.pullRequest) &&
+    !pairsByTab.has(target.tabId) &&
+    !pending
+}
+
+async function discoverSelectedTab(target) {
+  if (discovery?.target === target || !canDiscoverTarget(target)) {
+    return
+  }
+
+  startObservation()
+  if (!observationId) return
+
+  const controller = new AbortController()
+  const timer = setTimeout(stopDiscovery, discoveryLookupTimeoutMs)
+  const candidate = {
+    target,
+    controller,
+    id: null,
+    head: null,
+    isConfirming: false,
+    timer,
+  }
+  discovery = candidate
+
+  try {
+    const head = await globalThis.fetchPullRequestHead(target.pullRequest, candidate.controller.signal)
+    if (discovery !== candidate) return
+
+    const tab = await browser.tabs.get(target.tabId)
+    if (discovery !== candidate) return
+
+    if (!head || !tab.active || !tabMatchesTarget(tab, target) || !canDiscoverTarget(target)) {
+      stopDiscovery()
+      return
+    }
+
+    clearTimeout(candidate.timer)
+    candidate.timer = setTimeout(stopDiscovery, discoveryWatchTimeoutMs)
+    candidate.id = crypto.randomUUID()
+    candidate.head = head
+    postToHost({
+      type: "watch",
+      id: candidate.id,
+      head,
+    })
+  } catch {
+    if (discovery === candidate) {
+      stopDiscovery()
+    }
+  }
+}
+
+async function confirmDiscovery(candidate) {
+  if (candidate.isConfirming) return
+
+  candidate.isConfirming = true
+
+  const { target, head } = candidate
+  try {
+    // A force push between selection and terminal focus invalidates the match.
+    const currentHead = await globalThis.fetchPullRequestHead(target.pullRequest, candidate.controller.signal)
+    if (discovery !== candidate) return
+
+    const tab = await browser.tabs.get(target.tabId)
+    if (discovery !== candidate) return
+
+    if (
+      currentHead?.sha !== head.sha ||
+      currentHead.repository !== head.repository ||
+      currentHead.branch !== head.branch ||
+      !tab.active ||
+      !tabMatchesTarget(tab, target) ||
+      !canDiscoverTarget(target)
+    ) {
+      stopDiscovery()
+      return
+    }
+
+    clearDiscovery()
+    registerPair(candidate.id, target, true)
+  } catch {
+    if (discovery === candidate) {
+      stopDiscovery()
+    }
+  }
+}
+
+function clearDiscovery() {
+  if (!discovery) return
+
+  const { timer, controller } = discovery
+  discovery = null
+  clearTimeout(timer)
+  controller.abort()
+}
+
+function stopDiscovery() {
+  const id = discovery?.id
+  clearDiscovery()
+  if (id) {
+    sendToHost("unwatch", id)
+  }
+}
+
 function enableDebugLogging() {
   debugEnabled = true
 }
@@ -284,6 +516,7 @@ function recordDebugEvent(event) {
 }
 
 function armTarget(target) {
+  stopDiscovery()
   if (!port && !connectHost()) return
 
   const id = crypto.randomUUID()
@@ -372,14 +605,18 @@ function connectHost() {
 }
 
 function sendToHost(type, id) {
+  postToHost({
+    type,
+    id,
+  })
+}
+
+function postToHost(message) {
   if (!port) return
 
   const connection = port
   try {
-    connection.postMessage({
-      type,
-      id,
-    })
+    connection.postMessage(message)
   } catch {
     recordDebugEvent("Could not send a message to the Ptyxis helper.")
     resetConnection()
@@ -389,6 +626,8 @@ function sendToHost(type, id) {
 
 function resetConnection() {
   port = null
+  observationId = null
+  clearDiscovery()
   isHostUnavailable = true
   clearPending()
   pairsById.clear()
@@ -405,6 +644,16 @@ function handleHostMessage(message) {
   if (typeof message?.id !== "string") return
 
   const { type, id } = message
+  if (id === discovery?.id) {
+    if (type === "discovered") {
+      confirmDiscovery(discovery)
+    } else if (type === "forgotten") {
+      clearDiscovery()
+    }
+
+    return
+  }
+
   if (type === "paired" && pending?.id === id) {
     if (performance.now() >= pending.deadline) {
       expireTarget(id)
@@ -445,6 +694,12 @@ function handleHostMessage(message) {
 function finishPairing(id) {
   const { target } = pending
   clearPending()
+  registerPair(id, target, false)
+}
+
+function registerPair(id, target, reverseReady) {
+  const unpairedPullRequests = unpairedPullRequestsByTab.get(target.tabId)
+  unpairedPullRequests?.delete(target.pullRequest)
 
   const previousPair = pairsByTab.get(target.tabId)
   if (previousPair) {
@@ -455,7 +710,7 @@ function finishPairing(id) {
     id,
     tabId: target.tabId,
     pullRequest: target.pullRequest,
-    reverseReady: false,
+    reverseReady,
   }
   pairsById.set(id, pair)
   pairsByTab.set(target.tabId, pair)
@@ -475,12 +730,15 @@ function tabMatchesTarget(tab, target) {
   return tab.windowId === target.windowId && pullRequestFromUrl(tab.url) === target.pullRequest
 }
 
-async function selectPairedTerminal({ tabId, windowId }) {
+async function handleTabActivation({ tabId, windowId }) {
   const terminalActivation = terminalActivations.get(tabId)
   if (terminalActivation?.windowId === windowId) {
     terminalActivations.delete(tabId)
     if (windowId === activationWindowId) {
       activationVersion += 1
+    }
+    if (discovery?.target.windowId === windowId && discovery.target.tabId !== tabId) {
+      stopDiscovery()
     }
     return
   }
@@ -489,7 +747,7 @@ async function selectPairedTerminal({ tabId, windowId }) {
   activationWindowId = windowId
   const target = eligibleTabs.get(tabId)
   const pair = getLivePair(target)
-  if (!pair?.reverseReady || target.windowId !== windowId) {
+  if (!pair?.reverseReady && !naturalPairingEnabled) {
     return
   }
 
@@ -505,10 +763,26 @@ async function selectPairedTerminal({ tabId, windowId }) {
     return
   }
 
-  if (activationVersion !== version || !isCurrentPair(target, pair)) {
+  if (activationVersion !== version || !tab.active) {
     return
   }
-  if (!tab.active || !tabMatchesTarget(tab, target)) {
+  if (discovery && discovery.target !== target) {
+    stopDiscovery()
+  }
+
+  if (!target || eligibleTabs.get(tabId) !== target || !tabMatchesTarget(tab, target)) {
+    return
+  }
+
+  if (!pair) {
+    if (!tab.incognito) {
+      await discoverSelectedTab(target)
+    }
+
+    return
+  }
+
+  if (!pair.reverseReady || !isCurrentPair(target, pair)) {
     return
   }
 

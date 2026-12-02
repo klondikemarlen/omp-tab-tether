@@ -1,15 +1,25 @@
 #!/usr/bin/python3
 import json
 import os
+import re
 import struct
 import sys
 import time
 import uuid
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from importlib import import_module
+from threading import Lock
 
 import gi
 from gi.repository import Gio, GLib
+
+if __package__:
+    from . import discovery
+else:
+    import discovery
 
 gi.require_version("Atspi", "2.0")
 Atspi = import_module("gi.repository.Atspi")
@@ -20,6 +30,12 @@ MAX_MESSAGE_BYTES = 4096
 PAIRING_SECONDS = 30
 FOCUS_SETTLE_MS = 200
 ECHO_SECONDS = 1
+FOCUS_CREDIT_SECONDS = 30
+AUTOMATIC_QUERY_SECONDS = 0.25
+AUTOMATIC_BUS_TIMEOUT_MS = 75
+MAX_WATCHES = 64
+HEAD_REPOSITORY = re.compile(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+")
+HEAD_SHA = re.compile(r"[0-9a-f]{40}")
 PTYXIS_EXECUTABLE = "/usr/bin/ptyxis"
 MAX_TREE_NODES = 512
 BUS_SERVICE = "org.a11y.Bus"
@@ -59,6 +75,23 @@ def is_uuid(value):
         return False
 
 
+def decode_head(head):
+    if type(head) is not dict or head.keys() != {"repository", "branch", "sha"}:
+        raise InvalidMessage
+
+    repository = head["repository"]
+    branch = head["branch"]
+    sha = head["sha"]
+    if not all(isinstance(value, str) for value in (repository, branch, sha)):
+        raise InvalidMessage
+    if not HEAD_REPOSITORY.fullmatch(repository) or not HEAD_SHA.fullmatch(sha):
+        raise InvalidMessage
+    if not branch or any(ord(character) < 32 or ord(character) == 127 for character in branch):
+        raise InvalidMessage
+
+    return repository.lower(), branch, sha
+
+
 class CommandDecoder:
     def __init__(self):
         self.buffer = bytearray()
@@ -81,14 +114,16 @@ class CommandDecoder:
     def decode(self, payload):
         try:
             message = json.loads(payload.decode("utf-8"))
-            if type(message) is not dict or message.keys() != {"type", "id"}:
+            if type(message) is not dict or not {"type", "id"} <= message.keys():
                 raise InvalidMessage
 
             kind = message["type"]
             pairing_id = message["id"]
-            if kind not in ("arm", "forget", "select") or not isinstance(pairing_id, str):
+            if not isinstance(pairing_id, str) or not is_uuid(pairing_id):
                 raise InvalidMessage
-            if not is_uuid(pairing_id):
+            if kind == "watch" and message.keys() == {"type", "id", "head"}:
+                return kind, pairing_id, decode_head(message["head"])
+            if kind not in ("arm", "forget", "select", "observe", "unwatch") or message.keys() != {"type", "id"}:
                 raise InvalidMessage
         except (ValueError, RecursionError) as error:
             raise InvalidMessage from error
@@ -133,11 +168,18 @@ class ReverseTarget:
 
 
 @dataclass(frozen=True)
+class AutomaticBinding:
+    head: tuple[str, str, str]
+    registration: discovery.Registration
+
+
+@dataclass(frozen=True)
 class Pairing:
     id: str
     frame: tuple[str, str]
     terminal: tuple[str, str]
     reverse: ReverseTarget | None
+    automatic: AutomaticBinding | None = None
 
 
 class Pairings:
@@ -252,8 +294,18 @@ class Pairings:
             return
 
         pair = self.bound.get(terminal)
-        if terminal != previous_terminal and pair is not None and pair.frame == selection.frame:
-            self.emit("selected", pair.id)
+        if pair is None or pair.frame != selection.frame or terminal == previous_terminal:
+            return
+        if pair.automatic is not None:
+            fresh_focus = terminal in focused_terminals or selection.frame in active_frames
+            if selection.focused and fresh_focus:
+                return pair
+
+            # GTK can expose the new terminal before delivering its focus event.
+            self.last_terminal = None
+            return
+
+        self.emit("selected", pair.id)
 
     def pair_if_fresh(self, selection, active_frames, focused_terminals, reverse_for):
         if self.pending is None or self.pending.previous_focus == selection:
@@ -286,6 +338,21 @@ class Pairings:
 
         return True
 
+    def bind_automatically(self, pairing_id, selection, reverse, automatic):
+        if self.pending is not None or self.binding(pairing_id) is not None:
+            return
+        if selection.terminal in self.bound or self.validate_reverse(selection.terminal, reverse) is None:
+            return
+        if any(
+            pair.automatic is not None
+            and pair.automatic.registration.instance == automatic.registration.instance
+            for pair in self.bound.values()
+        ):
+            return
+
+        self.bound[selection.terminal] = Pairing(pairing_id, selection.frame, selection.terminal, reverse, automatic)
+        self.emit("discovered", pairing_id)
+
     def validate_reverse(self, terminal, reverse):
         if reverse is None:
             return None
@@ -301,7 +368,7 @@ class Pairings:
         return reverse
 
 
-def call(bus, destination, path, interface, method, reply_type, arguments=None):
+def call(bus, destination, path, interface, method, reply_type, arguments=None, *, timeout_ms=500):
     return bus.call_sync(
         destination,
         path,
@@ -310,14 +377,14 @@ def call(bus, destination, path, interface, method, reply_type, arguments=None):
         arguments,
         GLib.VariantType.new(reply_type),
         Gio.DBusCallFlags.NONE,
-        500,
+        timeout_ms,
         None,
     )
 
 
-def bus_lookup(bus, method, name, reply_type):
+def bus_lookup(bus, method, name, reply_type, *, timeout_ms=500):
     (value,) = call(
-        bus, DBUS, DBUS_PATH, DBUS, method, reply_type, GLib.Variant("(s)", (name,))
+        bus, DBUS, DBUS_PATH, DBUS, method, reply_type, GLib.Variant("(s)", (name,)), timeout_ms=timeout_ms,
     ).unpack()
     return value
 
@@ -343,14 +410,18 @@ def is_ptyxis(pid):
 
 
 class FocusCapture:
-    """One explicit arm, one stock session-bus owner, and no notification content."""
+    """Stock Ptyxis notification withdrawals and matching AT-SPI focus, never content."""
 
-    def __init__(self, pairing_id, owner, clock=time.monotonic):
+    def __init__(self, pairing_id, owner, clock=time.monotonic, *, passive=False):
         self.pairing_id = pairing_id
         self.owner = owner
         self.clock = clock
         self.focused = {}
         self.withdrawals = []
+        self.passive = passive
+        if passive:
+            self.withdrawals = deque(maxlen=3)
+        self.withdrawal_lock = Lock()
         self.focus_overflow = False
         self.bus = None
 
@@ -373,10 +444,11 @@ class FocusCapture:
             return message
 
         tab_uuid = self.parse_withdrawal(message)
-        # Gio invokes filters on its worker thread. Keep at most two observations;
-        # even a repeated UUID can mean focus left and returned too quickly.
-        if tab_uuid is not None and len(self.withdrawals) < 2:
-            self.withdrawals.append((tab_uuid, self.clock()))
+        # Gio invokes filters on its worker thread.
+        if tab_uuid is not None:
+            with self.withdrawal_lock:
+                if self.passive or len(self.withdrawals) < 2:
+                    self.withdrawals.append((tab_uuid, self.clock()))
 
         # Dispatch would make the monitor reply to a call it doesn't own.
         return None
@@ -408,6 +480,9 @@ class FocusCapture:
             self.focus_overflow = True
             return
 
+        if self.passive and reference in self.focused and self.focused[reference] is None:
+            self.focus_overflow = True
+
         self.focused.setdefault(reference, self.clock())
 
     def reverse_for(self, selection, role):
@@ -425,52 +500,92 @@ class FocusCapture:
 
         return ReverseTarget(self.owner, tab_uuid)
 
+    def discard(self):
+        self.focused.clear()
+        self.focus_overflow = False
+        with self.withdrawal_lock:
+            self.withdrawals.clear()
+
+    def take_passive_focus(self, selection):
+        focus_time = self.focused.get(selection.terminal)
+        settle_seconds = FOCUS_SETTLE_MS / 1000
+        if not selection.focused or focus_time is None or self.clock() - focus_time > ECHO_SECONDS:
+            return None
+        if self.focus_overflow:
+            return None
+
+        # Old withdrawals without corresponding focus cannot poison a new gesture.
+        with self.withdrawal_lock:
+            recent = [event for event in self.withdrawals if event[1] >= focus_time - settle_seconds]
+            self.withdrawals.clear()
+
+        if len(recent) != 1:
+            return None
+
+        ((tab_uuid, withdrawal_time),) = recent
+        if abs(withdrawal_time - focus_time) > settle_seconds:
+            return None
+
+        return NaturalFocus(selection, ReverseTarget(self.owner, tab_uuid), focus_time)
+
+
     def close(self):
         bus = self.bus
         self.bus = None
         if bus is not None and not bus.is_closed():
             try:
-                bus.close_sync(None)
+                if self.passive:
+                    bus.close(None, None, None)
+                else:
+                    bus.close_sync(None)
             except GLib.Error:
                 pass
 
 
 class PtyxisSession:
-    def __init__(self, bus, owner_lost):
+    def __init__(self, bus, owner_lost, owner_available):
         self.bus = bus
         self.owner_lost = owner_lost
+        self.owner_available = owner_available
         bus.signal_subscribe(
             DBUS, DBUS, "NameOwnerChanged", DBUS_PATH, PTYXIS_APP,
             Gio.DBusSignalFlags.NONE, self.owner_changed,
         )
 
     def owner_changed(self, _bus, _sender, _path, _interface, _signal, parameters):
-        _name, old_owner, _new_owner = parameters.unpack()
+        _name, old_owner, new_owner = parameters.unpack()
         if old_owner:
             self.owner_lost(old_owner)
+        if new_owner:
+            self.owner_available()
 
-    def verified_owner(self):
-        name = bus_lookup(self.bus, "GetNameOwner", PTYXIS_APP, "(s)")
-        uid = bus_lookup(self.bus, "GetConnectionUnixUser", name, "(u)")
-        pid = bus_lookup(self.bus, "GetConnectionUnixProcessID", name, "(u)")
+    def verified_owner(self, *, timeout_ms=500):
+        name = bus_lookup(self.bus, "GetNameOwner", PTYXIS_APP, "(s)", timeout_ms=timeout_ms)
+        uid = bus_lookup(self.bus, "GetConnectionUnixUser", name, "(u)", timeout_ms=timeout_ms)
+        pid = bus_lookup(self.bus, "GetConnectionUnixProcessID", name, "(u)", timeout_ms=timeout_ms)
         if not name.startswith(":") or uid != os.getuid() or not is_ptyxis(pid):
             return None
 
         return PtyxisOwner(name, pid)
 
-    def capture_focus(self, pairing_id):
-        owner = self.verified_owner()
+    def capture_focus(self, pairing_id, *, passive=False):
+        timeout_ms = 500
+        if passive:
+            timeout_ms = AUTOMATIC_BUS_TIMEOUT_MS
+
+        owner = self.verified_owner(timeout_ms=timeout_ms)
         if owner is None:
             return None
 
         arguments = GLib.Variant("(s)", (FOCUS_TAB_ACTION,))
         ((enabled, signature, _state),) = call(
             self.bus, owner.name, PTYXIS_PATH, GTK_ACTIONS, "Describe", "((bgav))", arguments,
+            timeout_ms=timeout_ms,
         ).unpack()
         if not enabled or signature != "s":
             return None
 
-        capture = FocusCapture(pairing_id, owner)
+        capture = FocusCapture(pairing_id, owner, passive=passive)
         try:
             capture.start()
         except GLib.Error:
@@ -490,6 +605,7 @@ class PtyxisSession:
 
 class AccessibilitySession:
     def __init__(self, host):
+        self.query_deadline = None
         self.host = host
         self.applications = {}
         self.session_bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -522,12 +638,12 @@ class AccessibilitySession:
     def bus_closed(self, *_args):
         self.host.stop()
 
-    def confirms_owner(self, owner, reference):
+    def confirms_owner(self, owner, reference, *, timeout_ms=500):
         application = self.applications.get(reference[0])
         if application is None or application[0] != owner.pid:
             return False
 
-        pid = bus_lookup(self.bus, "GetConnectionUnixProcessID", reference[0], "(u)")
+        pid = bus_lookup(self.bus, "GetConnectionUnixProcessID", reference[0], "(u)", timeout_ms=timeout_ms)
         return pid == owner.pid
 
     def subscribe(self, sender, interface, signal, callback, path=None, detail=None):
@@ -612,10 +728,34 @@ class AccessibilitySession:
         if reference[0] == sender:
             self.host.terminal_removed(reference)
 
-    def query_accessible(self, reference, method, reply_type):
+    @contextmanager
+    def limit_automatic_queries(self):
+        self.query_deadline = time.monotonic() + AUTOMATIC_QUERY_SECONDS
+        try:
+            yield
+        finally:
+            self.query_deadline = None
+
+
+    def query_accessible(self, reference, method, reply_type, arguments=None, *, interface=ACCESSIBLE):
         bus_name, path = reference
-        (value,) = call(self.bus, bus_name, path, ACCESSIBLE, method, reply_type).unpack()
+        timeout_ms = 500
+        if self.query_deadline is not None:
+            timeout_ms = int((self.query_deadline - time.monotonic()) * 1000)
+            if timeout_ms <= 0:
+                raise UncertainTree
+
+        (value,) = call(self.bus, bus_name, path, interface, method, reply_type, arguments, timeout_ms=timeout_ms).unpack()
         return value
+
+    def parent(self, reference):
+        property_name = GLib.Variant("(ss)", (ACCESSIBLE, "Parent"))
+        parent = self.query_accessible(reference, "Get", "(v)", property_name, interface=DBUS + ".Properties")
+        if not isinstance(parent, tuple) or len(parent) != 2:
+            raise UncertainTree
+
+        return parent
+
 
     def children(self, reference):
         return self.query_accessible(reference, "GetChildren", "(a(so))")
@@ -692,6 +832,48 @@ class AccessibilitySession:
 
         return visible
 
+    def in_showing_frame(self, terminal, frame):
+        visited = {terminal}
+        ancestor = self.parent(terminal)
+        while ancestor != frame:
+            if ancestor[0] != frame[0] or ancestor in visited or len(visited) >= MAX_TREE_NODES:
+                raise UncertainTree
+            if not is_showing(self.states(ancestor)):
+                return False
+
+            visited.add(ancestor)
+            ancestor = self.parent(ancestor)
+
+        return True
+
+    def focused_selection(self, focus_events):
+        # AT-SPI already named the changing objects. Verify a single focused terminal
+        # and its path to the active frame without enumerating unrelated widgets.
+        terminal = None
+        for reference, focused_at in focus_events.items():
+            if self.role(reference) != Atspi.Role.TERMINAL:
+                continue
+            if terminal is not None or focused_at is None:
+                return None
+
+            terminal = reference
+
+        if terminal is None:
+            return None
+
+        frame = self.active_frame()
+        if frame is None or terminal[0] != frame[0]:
+            return None
+        if not self.in_showing_frame(terminal, frame) or self.active_frame() != frame:
+            return None
+
+        terminal_states = self.states(terminal)
+        if not is_showing(terminal_states) or not has_state(terminal_states, Atspi.StateType.FOCUSED):
+            return None
+
+        return Selection(frame, terminal, True)
+
+
     def selection(self):
         frame = self.active_frame()
         if frame is None:
@@ -708,6 +890,247 @@ class AccessibilitySession:
         return Selection(frame, terminal, has_state(terminal_states, Atspi.StateType.FOCUSED))
 
 
+@dataclass(frozen=True)
+class NaturalFocus:
+    selection: Selection
+    reverse: ReverseTarget
+    at: float
+
+
+def registration_for_focus(focus, observed_after):
+    focus_ns = int(focus.at * 1_000_000_000)
+    window_ns = FOCUS_SETTLE_MS * 1_000_000
+    registration = None
+
+    for candidate in discovery.snapshot_registrations().values():
+        if candidate.focus_ns <= observed_after or abs(candidate.focus_ns - focus_ns) > window_ns:
+            continue
+        if registration is not None:
+            return None
+
+        registration = candidate
+
+    return registration
+
+
+def matching_heads(heads):
+    return discovery.matching_registrations(discovery.snapshot_registrations(), heads)
+
+
+def same_registration(current, previous):
+    return (
+        current is not None
+        and current.instance == previous.instance
+        and current.pid == previous.pid
+        and current.start_ticks == previous.start_ticks
+    )
+
+
+class NaturalPairing:
+    """Own discovery credits and serialize bounded local evidence checks off the GTK thread."""
+
+    def __init__(self, pairings, confirms_target, complete_motion):
+        self.pairings = pairings
+        self.confirms_target = confirms_target
+        self.complete_motion = complete_motion
+        self.watches = {}
+        self.observed_after = None
+        self.observation_id = None
+        self.focus = None
+        self.registration = None
+        self.discovery_pending = False
+        self.motion = None
+        self.motion_pending = False
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tab-tether-evidence")
+        self.busy = False
+        self.stopped = False
+
+    def start_observing(self, observation_id):
+        if self.observed_after is not None and self.observation_id == observation_id:
+            return
+
+        if self.observation_id is not None:
+            self.stop_observing()
+
+        self.observed_after = time.monotonic_ns()
+        self.observation_id = observation_id
+        self.clear_focus()
+
+    def stop_observing(self):
+        self.observed_after = None
+        self.observation_id = None
+        self.clear_focus()
+
+        for pairing_id in tuple(self.watches):
+            if self.pairings.binding(pairing_id) is None:
+                self.watches.pop(pairing_id)
+
+    def stop(self):
+        self.stopped = True
+        self.worker.shutdown(wait=False, cancel_futures=True)
+
+    def watch(self, pairing_id, head):
+        if self.watches.get(pairing_id) == head:
+            return
+        if pairing_id not in self.watches and len(self.watches) >= MAX_WATCHES:
+            return
+
+        self.unwatch(pairing_id)
+        if self.pairings.has_id(pairing_id):
+            return
+
+        self.watches[pairing_id] = head
+        self.discovery_pending = True
+        self.advance()
+
+    def unwatch(self, pairing_id):
+        self.watches.pop(pairing_id, None)
+        pair = self.pairings.binding(pairing_id)
+        if pair is not None and pair.automatic is not None:
+            self.pairings.forget(pairing_id)
+
+    def clear_focus(self):
+        self.focus = None
+        self.registration = None
+        self.discovery_pending = False
+
+    def offer_focus(self, focus):
+        if self.observed_after is None or focus.selection.terminal in self.pairings.bound:
+            return
+
+        self.focus = focus
+        self.registration = None
+        self.discovery_pending = True
+        self.advance()
+
+    def request_motion(self, pair, direction):
+        self.motion = (pair, direction)
+        self.motion_pending = True
+        self.advance()
+
+    def cancel_motion(self):
+        self.motion = None
+        self.motion_pending = False
+
+    def advance(self):
+        if self.busy or self.stopped:
+            return
+        if self.motion_pending:
+            self.motion_pending = False
+            motion = self.motion
+            pair, _direction = motion
+            head = pair.automatic.head
+            heads = (head,)
+            self.submit(matching_heads, (heads,), lambda matches: self.finish_motion(motion, matches.get(head)))
+            return
+        if not self.discovery_pending or self.focus is None:
+            return
+
+        self.discovery_pending = False
+        focus = self.focus
+        if time.monotonic() - focus.at >= FOCUS_CREDIT_SECONDS:
+            self.clear_focus()
+            return
+        if self.registration is None:
+            self.submit(
+                registration_for_focus,
+                (focus, self.observed_after),
+                lambda registration: self.remember_focus(focus, registration),
+            )
+            return
+
+        heads = self.unbound_unique_heads()
+        if heads:
+            self.submit(matching_heads, (heads,), lambda matches: self.finish_discovery(focus, matches))
+
+    def submit(self, work, args, apply):
+        self.busy = True
+        future = self.worker.submit(work, *args)
+        future.add_done_callback(lambda done: GLib.idle_add(self.finish, apply, done, time.monotonic()))
+
+    def finish(self, apply, future, finished_at):
+        self.busy = False
+        if not self.stopped:
+            if time.monotonic() - finished_at < ECHO_SECONDS:
+                apply(future.result())
+
+            self.advance()
+
+        return GLib.SOURCE_REMOVE
+
+    def remember_focus(self, focus, registration):
+        if self.focus is not focus:
+            return
+        if registration is None:
+            self.clear_focus()
+            return
+
+        self.registration = registration
+        self.discovery_pending = True
+
+    def unbound_unique_heads(self):
+        counts = {}
+
+        for head in self.watches.values():
+            counts[head] = counts.get(head, 0) + 1
+
+        return tuple(
+            head for pairing_id, head in self.watches.items()
+            if counts[head] == 1 and not self.pairings.has_id(pairing_id)
+        )
+
+    def sole_watch(self, head):
+        pairing_id = None
+
+        for watched_id, watched_head in self.watches.items():
+            if watched_head != head:
+                continue
+            if pairing_id is not None:
+                return None
+
+            pairing_id = watched_id
+
+        return pairing_id
+
+    def finish_discovery(self, focus, matches):
+        if self.focus is not focus or time.monotonic() - focus.at >= FOCUS_CREDIT_SECONDS:
+            return
+
+        heads = [head for head, registration in matches.items() if registration == self.registration]
+        if len(heads) != 1:
+            return
+
+        (head,) = heads
+        pairing_id = self.sole_watch(head)
+        if pairing_id is None or self.pairings.has_id(pairing_id):
+            return
+        if not self.confirms_target(focus.reverse.owner, focus.selection.terminal):
+            self.clear_focus()
+            return
+
+        automatic = AutomaticBinding(head, self.registration)
+        self.clear_focus()
+        self.pairings.bind_automatically(pairing_id, focus.selection, focus.reverse, automatic)
+
+    def finish_motion(self, motion, registration):
+        if self.motion is not motion:
+            return
+
+        self.motion = None
+        pair, direction = motion
+        if self.pairings.binding(pair.id) is not pair or self.pairings.pending is not None:
+            return
+        if (
+            self.sole_watch(pair.automatic.head) != pair.id
+            or not same_registration(registration, pair.automatic.registration)
+            or not self.confirms_target(pair.reverse.owner, pair.terminal)
+        ):
+            self.unwatch(pair.id)
+            return
+
+        self.complete_motion(pair, direction)
+
+
 class NativeHost:
     def __init__(self):
         self.loop = GLib.MainLoop()
@@ -718,17 +1141,28 @@ class NativeHost:
         self.observation_source = None
         self.expiry_source = None
         self.capture = None
+        self.passive_capture = None
+        self.passive_start = None
+        self.passive_retry_at = 0
+        self.automatic_echo_until = 0
+        self.natural = NaturalPairing(self.pairings, self.confirms_target, self.complete_motion)
         self.accessibility = AccessibilitySession(self)
-        self.ptyxis = PtyxisSession(self.accessibility.session_bus, self.owner_lost)
+        self.ptyxis = PtyxisSession(self.accessibility.session_bus, self.owner_lost, self.owner_available)
 
     def stop(self):
         self.close_capture()
+        self.close_passive_capture()
+        self.natural.stop()
         self.loop.quit()
 
     def emit(self, kind, pairing_id):
         if self.capture is not None and self.capture.pairing_id == pairing_id:
             if kind in ("paired", "forgotten", "expired"):
                 self.close_capture()
+
+        if kind == "forgotten":
+            self.natural.watches.pop(pairing_id, None)
+            self.stop_implicit_observation()
 
         try:
             write_event(sys.stdout.buffer, kind, pairing_id)
@@ -745,8 +1179,8 @@ class NativeHost:
         try:
             data = os.read(fd, MAX_MESSAGE_BYTES)
             if data:
-                for kind, pairing_id in self.decoder.feed(data):
-                    self.handle_command(kind, pairing_id)
+                for command in self.decoder.feed(data):
+                    self.handle_command(*command)
                 return GLib.SOURCE_CONTINUE
         except (InvalidMessage, OSError):
             print("tab-tether: invalid or unreadable native message", file=sys.stderr)
@@ -754,17 +1188,34 @@ class NativeHost:
         self.stop()
         return GLib.SOURCE_REMOVE
 
-    def handle_command(self, kind, pairing_id):
+    def handle_command(self, kind, pairing_id, head=None):
         self.pairings.expire()
+        if kind == "observe":
+            self.start_observing(pairing_id)
+            return
+        if kind == "watch":
+            if self.natural.observed_after is None:
+                self.start_observing(None)
+
+            self.natural.watch(pairing_id, head)
+            return
+        if kind == "unwatch":
+            self.unwatch(pairing_id)
+            return
         if kind == "forget":
+            self.unwatch(pairing_id)
             self.pairings.forget(pairing_id)
             return
         if kind == "select":
+            self.natural.cancel_motion()
             self.select_terminal(pairing_id)
             return
         if self.pairings.has_id(pairing_id):
             return
 
+        self.natural.unwatch(pairing_id)
+        self.natural.cancel_motion()
+        self.discard_passive_focus()
         self.close_capture()
         self.active_frames.clear()
         self.focused_terminals.clear()
@@ -788,6 +1239,64 @@ class NativeHost:
         remaining_ms = max(1, int((deadline - time.monotonic()) * 1000) + 1)
         self.expiry_source = GLib.timeout_add(remaining_ms, self.expire)
 
+    def unwatch(self, pairing_id):
+        self.natural.unwatch(pairing_id)
+        if pairing_id == self.natural.observation_id:
+            self.natural.stop_observing()
+            self.close_passive_capture()
+        else:
+            self.stop_implicit_observation()
+
+    def stop_implicit_observation(self):
+        if self.natural.observed_after is None or self.natural.observation_id is not None or self.natural.watches:
+            return
+
+        self.natural.stop_observing()
+        self.close_passive_capture()
+
+
+    def start_observing(self, observation_id):
+        if self.natural.observed_after is None or observation_id != self.natural.observation_id:
+            self.discard_passive_focus()
+            self.natural.start_observing(observation_id)
+            self.passive_retry_at = 0
+
+        self.schedule_passive_start()
+
+    def schedule_passive_start(self):
+        if (
+            self.natural.observed_after is not None
+            and self.passive_start is None
+            and self.passive_capture is None
+            and time.monotonic() >= self.passive_retry_at
+        ):
+            self.passive_start = GLib.idle_add(self.start_passive_capture)
+
+    def start_passive_capture(self):
+        self.passive_start = None
+        self.passive_retry_at = time.monotonic() + ECHO_SECONDS
+        try:
+            self.passive_capture = self.ptyxis.capture_focus(self.natural.observation_id, passive=True)
+        except GLib.Error:
+            # A missing owner or monitoring capability does not inhibit explicit pairing.
+            pass
+
+        return GLib.SOURCE_REMOVE
+
+    def close_passive_capture(self):
+        if self.passive_start is not None:
+            GLib.source_remove(self.passive_start)
+            self.passive_start = None
+        if self.passive_capture is not None:
+            self.passive_capture.close()
+            self.passive_capture = None
+
+    def discard_passive_focus(self):
+        self.natural.clear_focus()
+        if self.passive_capture is not None:
+            self.passive_capture.discard()
+
+
     def start_capture(self, pairing_id):
         # Do not correlate focus resulting from an outstanding tether action.
         echo = self.pairings.reverse_echo
@@ -805,9 +1314,17 @@ class NativeHost:
             self.capture.close()
             self.capture = None
 
+    def owner_available(self):
+        self.passive_retry_at = 0
+        self.schedule_passive_start()
+
+
     def owner_lost(self, owner_name):
         if self.capture is not None and self.capture.owner.name == owner_name:
             self.close_capture()
+        if self.passive_capture is not None and self.passive_capture.owner.name == owner_name:
+            self.discard_passive_focus()
+            self.close_passive_capture()
 
         self.pairings.remove_owner(owner_name)
 
@@ -837,9 +1354,44 @@ class NativeHost:
         finally:
             capture.close()
 
+    def confirms_target(self, owner, terminal):
+        try:
+            return (
+                self.accessibility.confirms_owner(owner, terminal, timeout_ms=AUTOMATIC_BUS_TIMEOUT_MS)
+                and self.ptyxis.verified_owner(timeout_ms=AUTOMATIC_BUS_TIMEOUT_MS) == owner
+            )
+        except GLib.Error:
+            return False
+
+    def complete_motion(self, pair, direction):
+        try:
+            with self.accessibility.limit_automatic_queries():
+                if direction == "terminal":
+                    if self.accessibility.can_select_tab(pair):
+                        self.activate_terminal(pair)
+                    return
+
+                selection = self.accessibility.selection()
+                if selection == Selection(pair.frame, pair.terminal, True):
+                    self.emit("selected", pair.id)
+        except (GLib.Error, UncertainTree):
+            # The validated endpoints can still change before the effect.
+            return
+
+    def activate_terminal(self, pair):
+        self.automatic_echo_until = time.monotonic() + ECHO_SECONDS
+        self.discard_passive_focus()
+        self.pairings.expect_reverse_echo(pair.terminal)
+        self.ptyxis.select(pair.reverse)
+
+
     def select_terminal(self, pairing_id):
         pair = self.pairings.binding(pairing_id)
         if self.pairings.pending is not None or pair is None or pair.reverse is None:
+            return
+
+        if pair.automatic is not None:
+            self.natural.request_motion(pair, "terminal")
             return
 
         try:
@@ -852,8 +1404,7 @@ class NativeHost:
                 self.owner_lost(pair.reverse.owner.name)
                 return
 
-            self.pairings.expect_reverse_echo(pair.terminal)
-            self.ptyxis.select(pair.reverse)
+            self.activate_terminal(pair)
         except (GLib.Error, UncertainTree):
             # An object can disappear between the liveness check and activation.
             return
@@ -865,7 +1416,8 @@ class NativeHost:
 
     def schedule_observation(self, *, settle_focus=False):
         if self.pairings.pending is None and not self.pairings.bound:
-            return
+            if self.passive_capture is None or not self.passive_capture.focused:
+                return
         if settle_focus:
             if self.observation_source is not None:
                 GLib.source_remove(self.observation_source)
@@ -879,18 +1431,45 @@ class NativeHost:
         if state == "defunct" and enabled:
             self.terminal_removed(reference)
             return
+        if not enabled and state in ("focused", "active"):
+            terminal = self.pairings.last_terminal
+            pair = self.pairings.bound.get(terminal)
+            if pair is not None and pair.automatic is not None and reference in (pair.frame, pair.terminal):
+                self.pairings.last_terminal = None
+            elif pair is None and reference == terminal:
+                self.pairings.last_terminal = None
 
-        if self.pairings.pending is not None:
-            if state == "active":
-                self.record_state(self.active_frames, reference, enabled)
-            elif state == "focused":
+        if state == "active" and (self.pairings.pending is not None or self.pairings.bound):
+            self.record_state(self.active_frames, reference, enabled)
+
+        if state == "focused":
+            if self.pairings.pending is not None or self.pairings.bound:
                 self.record_state(self.focused_terminals, reference, enabled)
+            if self.capture is not None:
+                self.capture.record_focus(reference, enabled)
+            if self.pairings.pending is None and time.monotonic() >= self.automatic_echo_until:
+                self.record_passive_focus(reference, enabled)
 
-        if state == "focused" and self.capture is not None:
-            self.capture.record_focus(reference, enabled)
-
-        settle_focus = self.capture is not None and enabled and state in ("active", "focused")
+        passive_focus = self.passive_capture is not None and self.passive_capture.focused
+        settle_focus = (self.capture is not None or passive_focus) and enabled and state in ("active", "focused")
         self.schedule_observation(settle_focus=settle_focus)
+
+    def record_passive_focus(self, reference, enabled):
+        capture = self.passive_capture
+        if capture is None:
+            if enabled:
+                self.schedule_passive_start()
+            return
+        if capture.bus.is_closed():
+            self.discard_passive_focus()
+            self.close_passive_capture()
+            self.schedule_passive_start()
+            return
+        if enabled:
+            self.natural.clear_focus()
+
+        capture.record_focus(reference, enabled)
+
 
     def record_state(self, references, reference, enabled):
         if enabled:
@@ -903,6 +1482,12 @@ class NativeHost:
         self.focused_terminals.discard(reference)
         if self.capture is not None:
             self.capture.record_focus(reference, False)
+        if self.passive_capture is not None:
+            self.passive_capture.record_focus(reference, False)
+
+        focus = self.natural.focus
+        if focus is not None and reference in (focus.selection.frame, focus.selection.terminal):
+            self.natural.clear_focus()
 
         self.pairings.remove_accessible(reference)
         self.schedule_observation()
@@ -910,6 +1495,9 @@ class NativeHost:
     def application_removed(self, bus_name, pid):
         if self.capture is not None and pid == self.capture.owner.pid:
             self.close_capture()
+        if self.passive_capture is not None and pid == self.passive_capture.owner.pid:
+            self.discard_passive_focus()
+            self.close_passive_capture()
 
         self.pairings.remove_application(bus_name)
         self.active_frames.clear()
@@ -919,18 +1507,56 @@ class NativeHost:
     def observe(self):
         self.observation_source = None
         self.pairings.expire()
+        capture = self.passive_capture
+        has_passive_focus = capture is not None and bool(capture.focused)
+        has_pairings = self.pairings.pending is not None or self.pairings.bound
+        if not has_pairings and not has_passive_focus:
+            return GLib.SOURCE_REMOVE
+
         try:
-            if self.pairings.pending is not None or self.pairings.bound:
+            if has_passive_focus and self.pairings.pending is None and time.monotonic() >= self.automatic_echo_until:
+                self.capture_natural_focus(capture)
+            if not has_pairings:
+                return GLib.SOURCE_REMOVE
+
+            queries = nullcontext()
+            if self.pairings.pending is None and all(pair.automatic for pair in self.pairings.bound.values()):
+                queries = self.accessibility.limit_automatic_queries()
+
+            with queries:
                 selection = self.accessibility.selection()
-                self.pairings.observe(selection, self.active_frames, self.focused_terminals, self.reverse_for)
+                selected = self.pairings.observe(selection, self.active_frames, self.focused_terminals, self.reverse_for)
+                if selected is not None and time.monotonic() >= self.automatic_echo_until:
+                    self.natural.request_motion(selected, "browser")
         except (GLib.Error, UncertainTree):
             # A disappearing or changing object is not evidence of a selection.
             pass
         finally:
             self.active_frames.clear()
             self.focused_terminals.clear()
+            if has_passive_focus:
+                capture.discard()
 
         return GLib.SOURCE_REMOVE
+
+    def capture_natural_focus(self, capture):
+        if capture.focus_overflow or capture.bus.is_closed():
+            return
+
+        try:
+            with self.accessibility.limit_automatic_queries():
+                selection = self.accessibility.focused_selection(capture.focused)
+            if selection is None or selection.terminal in self.pairings.bound:
+                return
+            if not self.confirms_target(capture.owner, selection.terminal):
+                return
+
+            focus = capture.take_passive_focus(selection)
+        except (GLib.Error, UncertainTree):
+            return
+
+        if focus is not None and not capture.bus.is_closed():
+            self.natural.offer_focus(focus)
 
 
 def main():

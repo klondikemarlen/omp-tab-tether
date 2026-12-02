@@ -7,7 +7,9 @@ from zipfile import ZipFile, ZipInfo
 # Keep this allowlist in sync with install.py.
 EXTENSION_FILES = (
     "manifest.json",
+    "fetch-pull-request-head.js",
     "background.js",
+    "_locales/en/messages.json",
     "icons/tether.svg",
     "popup.html",
     "popup.css",

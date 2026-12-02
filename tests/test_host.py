@@ -1,12 +1,17 @@
 import io
 import json
 import unittest
+from concurrent.futures import Future
+from contextlib import ExitStack, nullcontext
+from dataclasses import replace
 from unittest.mock import Mock, patch
 
 from gi.repository import Gio, GLib
 
+from host.discovery import Registration
 from host.tab_tether import (
     ACCESSIBLE_ROOT,
+    FOCUS_CREDIT_SECONDS,
     FOCUS_TAB_ACTION,
     GTK_ACTIONS,
     GTK_NOTIFICATIONS,
@@ -35,6 +40,7 @@ from host.tab_tether import (
 
 FIRST = "00000000-0000-4000-8000-000000000001"
 SECOND = "00000000-0000-4000-8000-000000000002"
+OBSERVATION = "00000000-0000-4000-8000-000000000003"
 PTYXIS_A = "10000000-0000-4000-8000-000000000001"
 PTYXIS_B = "10000000-0000-4000-8000-000000000002"
 OWNER = PtyxisOwner(":1.21", 412)
@@ -44,12 +50,14 @@ TERMINAL = (BUS, "/terminal")
 OTHER_TERMINAL = (BUS, "/other-terminal")
 FOCUSED = Selection(FRAME, TERMINAL, True)
 OTHER_FOCUSED = Selection(FRAME, OTHER_TERMINAL, True)
+HEAD = ("head-owner/head-repo", "feature/example", "a" * 40)
 
 
-def native_frame(kind, pairing_id):
+def native_frame(kind, pairing_id, **fields):
     payload = json.dumps({
         "type": kind,
         "id": pairing_id,
+        **fields,
     }).encode("utf-8")
     return HEADER.pack(len(payload)) + payload
 
@@ -81,6 +89,37 @@ class FramingTests(unittest.TestCase):
     def test_non_uuid_command_is_rejected(self):
         with self.assertRaises(InvalidMessage):
             list(CommandDecoder().feed(native_frame("arm", "not-an-id")))
+
+    def test_watch_accepts_only_exact_head_identity(self):
+        repository, branch, sha = HEAD
+        frame = native_frame("watch", FIRST, head={
+            "repository": repository.upper(),
+            "branch": branch,
+            "sha": sha,
+        })
+
+        self.assertEqual(list(CommandDecoder().feed(frame)), [
+            ("watch", FIRST, HEAD),
+        ])
+
+    def test_watch_requires_a_full_sha(self):
+        repository, branch, sha = HEAD
+        frame = native_frame("watch", FIRST, head={
+            "repository": repository,
+            "branch": branch,
+            "sha": sha[:7],
+        })
+
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(frame))
+
+    def test_observe_and_unwatch_use_the_existing_opaque_id(self):
+        frame = native_frame("observe", OBSERVATION) + native_frame("unwatch", FIRST)
+
+        self.assertEqual(list(CommandDecoder().feed(frame)), [
+            ("observe", OBSERVATION),
+            ("unwatch", FIRST),
+        ])
 
     def test_events_use_byte_length_and_only_send_the_type_and_id(self):
         stream = io.BytesIO()
@@ -297,6 +336,8 @@ class ReverseSelectionTests(unittest.TestCase):
         self.host = NativeHost.__new__(NativeHost)
         self.host.pairings = Pairings(lambda *event: self.events.append(event), clock=lambda: 0)
         self.host.capture = None
+        self.host.passive_capture = None
+        self.host.natural = Mock()
         self.host.accessibility = Mock(spec=AccessibilitySession)
         self.host.accessibility.confirms_owner.return_value = True
         self.host.accessibility.can_select_tab.return_value = True
@@ -328,7 +369,7 @@ class ReverseSelectionTests(unittest.TestCase):
         self.host.ptyxis.select.assert_not_called()
 
     def test_activation_uses_the_unique_owner_and_no_platform_data(self):
-        session = PtyxisSession(Mock(), lambda _: None)
+        session = PtyxisSession(Mock(), Mock(), Mock())
 
         with patch("host.tab_tether.call") as call:
             session.select(ReverseTarget(OWNER, PTYXIS_A))
@@ -343,6 +384,335 @@ class ReverseSelectionTests(unittest.TestCase):
         ))
 
 
+class NaturalPairingTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 100.0
+        self.events = []
+        self.jobs = []
+        self.registrations = {}
+        self.live_heads = {}
+        mocks = self.enterContext(ExitStack())
+        mocks.enter_context(patch("host.tab_tether.time.monotonic", side_effect=lambda: self.now))
+        mocks.enter_context(patch("host.tab_tether.time.monotonic_ns", side_effect=self.now_ns))
+        mocks.enter_context(patch("host.tab_tether.GLib.idle_add", return_value=1))
+        mocks.enter_context(patch("host.tab_tether.GLib.timeout_add", return_value=2))
+        mocks.enter_context(patch("host.tab_tether.GLib.source_remove"))
+        mocks.enter_context(patch("host.tab_tether.write_event", side_effect=self.record_event))
+        mocks.enter_context(patch("host.tab_tether.discovery.snapshot_registrations", side_effect=self.snapshot))
+        mocks.enter_context(patch("host.tab_tether.discovery.matching_registrations", side_effect=self.match_local_heads))
+        self.accessibility = mocks.enter_context(patch("host.tab_tether.AccessibilitySession")).return_value
+        self.accessibility.confirms_owner.return_value = True
+        self.accessibility.can_select_tab.return_value = True
+        self.accessibility.focused_selection.side_effect = self.focused_selection
+        self.accessibility.limit_automatic_queries.side_effect = nullcontext
+        self.ptyxis = mocks.enter_context(patch("host.tab_tether.PtyxisSession")).return_value
+        self.ptyxis.verified_owner.return_value = OWNER
+        self.capture = FocusCapture(OBSERVATION, OWNER, clock=lambda: self.now, passive=True)
+        self.capture.bus = Mock(spec=Gio.DBusConnection)
+        self.capture.bus.is_closed.return_value = False
+        self.ptyxis.capture_focus.return_value = self.capture
+        self.host = NativeHost()
+        self.host.natural.worker.submit = self.submit
+        self.addCleanup(self.host.stop)
+
+    def now_ns(self):
+        return int(self.now * 1_000_000_000)
+
+    def record_event(self, _stream, kind, pairing_id):
+        self.events.append((kind, pairing_id))
+
+    def snapshot(self):
+        return self.registrations.copy()
+
+    def match_local_heads(self, registrations, requested_heads):
+        return {
+            head: registrations[instance]
+            for head, instance in self.live_heads.items()
+            if head in requested_heads and instance in registrations
+        }
+
+    def submit(self, work, *args):
+        future = Future()
+        self.jobs.append((work, args, future))
+        return future
+
+    def complete_evidence(self):
+        # Return the GTK callback separately so a command can revoke the result before it applies.
+        work, args, future = self.jobs.pop(0)
+        future.set_result(work(*args))
+        callback, *callback_args = GLib.idle_add.call_args.args
+        return lambda: callback(*callback_args)
+
+    def finish_worker(self):
+        while self.jobs:
+            apply = self.complete_evidence()
+            apply()
+
+    def focused_selection(self, focus_events):
+        selection = self.accessibility.selection.return_value
+        if selection is None:
+            return None
+
+        terminal_states = showing()
+        if selection.focused:
+            terminal_states[0] |= 1 << Atspi.StateType.FOCUSED
+
+        tree = AccessibleTree(
+            roles={
+                TERMINAL: Atspi.Role.TERMINAL,
+                OTHER_TERMINAL: Atspi.Role.TERMINAL,
+            },
+            children={
+                selection.frame: [selection.terminal],
+            },
+            states={
+                selection.terminal: terminal_states,
+            },
+        )
+        tree.active_frame = lambda: selection.frame
+        return tree.focused_selection(focus_events)
+
+
+    def show_terminal(self, selection=FOCUSED, tab_uuid=PTYXIS_A, *, sender=OWNER.name):
+        self.accessibility.selection.return_value = selection
+        self.host.state_changed(selection.terminal, "focused", True)
+        self.capture.filter_message(None, withdrawal(tab_uuid, sender=sender), True)
+
+    def publish_focus(self):
+        registration = Registration("a" * 32, 700, "421", self.now_ns(), 1)
+        self.registrations[registration.instance] = registration
+        self.live_heads[HEAD] = registration.instance
+        return registration
+
+    def settle_terminal(self):
+        self.now += 0.2
+        self.host.observe()
+        self.finish_worker()
+
+    def observe_passively(self):
+        self.host.handle_command("observe", OBSERVATION)
+        self.host.start_passive_capture()
+        self.now += 1
+
+    def discover_pair(self):
+        self.observe_passively()
+        self.host.handle_command("watch", FIRST, HEAD)
+        registration = self.publish_focus()
+        self.show_terminal()
+        self.settle_terminal()
+        return registration
+
+    def test_discovery_does_not_depend_on_scanning_unrelated_accessibility_widgets(self):
+        self.accessibility.selection.side_effect = UncertainTree
+
+        self.discover_pair()
+
+        self.assertEqual(self.events, [("discovered", FIRST)])
+
+    def test_watched_tab_pairs_after_terminal_focus_without_moving_either_side(self):
+        self.host.handle_command("watch", FIRST, HEAD)
+        self.host.start_passive_capture()
+        self.now += 1
+        self.publish_focus()
+        self.show_terminal()
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [("discovered", FIRST)])
+        self.ptyxis.select.assert_not_called()
+
+    def test_terminal_focus_can_precede_the_browser_watch(self):
+        self.observe_passively()
+        self.publish_focus()
+        self.show_terminal()
+        self.settle_terminal()
+        self.host.state_changed(TERMINAL, "focused", False)
+        self.accessibility.selection.return_value = None
+
+        self.host.handle_command("watch", FIRST, HEAD)
+        self.finish_worker()
+
+        self.assertEqual(self.events, [("discovered", FIRST)])
+        self.ptyxis.select.assert_not_called()
+
+    def test_overlapping_terminal_focus_does_not_attach_the_wrong_tab(self):
+        self.observe_passively()
+        self.host.handle_command("watch", FIRST, HEAD)
+        self.show_terminal()
+        self.host.state_changed(TERMINAL, "focused", False)
+        self.now += 0.05
+        self.publish_focus()
+        self.show_terminal(OTHER_FOCUSED, PTYXIS_B)
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [])
+        self.ptyxis.select.assert_not_called()
+
+    def test_overlapping_omp_focus_cannot_credit_a_stock_terminal_focus(self):
+        self.observe_passively()
+        self.host.handle_command("watch", FIRST, HEAD)
+        registration = self.publish_focus()
+        other_registration = replace(registration, instance="b" * 32, pid=701)
+        self.registrations[other_registration.instance] = other_registration
+        self.show_terminal()
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [])
+
+    def test_no_producer_means_no_automatic_pair_despite_stock_terminal_focus(self):
+        self.observe_passively()
+        self.host.handle_command("watch", FIRST, HEAD)
+        self.show_terminal()
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [])
+
+    def test_foreign_notification_cannot_credit_genuine_omp_focus(self):
+        self.observe_passively()
+        self.host.handle_command("watch", FIRST, HEAD)
+        self.publish_focus()
+        self.show_terminal(sender=":1.22")
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [])
+
+    def test_a_focus_timestamp_before_opt_in_cannot_pair(self):
+        self.publish_focus()
+        self.now += 0.02
+        self.host.handle_command("observe", OBSERVATION)
+        self.host.start_passive_capture()
+        self.host.handle_command("watch", FIRST, HEAD)
+        self.show_terminal()
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [])
+
+    def test_unmatched_focus_credit_expires_before_a_browser_watch(self):
+        self.observe_passively()
+        self.publish_focus()
+        self.show_terminal()
+        self.settle_terminal()
+        self.now += FOCUS_CREDIT_SECONDS
+        self.host.handle_command("watch", FIRST, HEAD)
+        self.finish_worker()
+
+        self.assertEqual(self.events, [])
+
+    def test_identical_watches_cannot_pair_with_one_terminal(self):
+        self.observe_passively()
+        self.host.handle_command("watch", FIRST, HEAD)
+        self.host.handle_command("watch", SECOND, HEAD)
+        self.publish_focus()
+        self.show_terminal()
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [])
+
+    def test_unwatch_while_matching_cannot_be_reversed_by_the_worker(self):
+        self.observe_passively()
+        self.host.handle_command("watch", FIRST, HEAD)
+        self.publish_focus()
+        self.show_terminal()
+        self.now += 0.2
+        self.host.observe()
+        apply_focus = self.complete_evidence()
+        apply_focus()
+        apply_match = self.complete_evidence()
+
+        self.host.handle_command("unwatch", FIRST)
+        apply_match()
+
+        self.assertEqual(self.events, [])
+
+    def test_stopping_observation_discards_a_focus_credit(self):
+        self.observe_passively()
+        self.publish_focus()
+        self.show_terminal()
+        self.settle_terminal()
+        self.host.handle_command("unwatch", OBSERVATION)
+        self.host.handle_command("watch", FIRST, HEAD)
+        self.finish_worker()
+
+        self.assertEqual(self.events, [])
+
+    def test_new_omp_focus_sequence_keeps_the_same_live_bidirectional_pair(self):
+        registration = self.discover_pair()
+        self.now += FOCUS_CREDIT_SECONDS + 1
+        self.host.state_changed(TERMINAL, "focused", False)
+        self.registrations[registration.instance] = replace(registration, focus_ns=self.now_ns(), sequence=2)
+        self.show_terminal()
+        self.settle_terminal()
+
+        self.host.handle_command("select", FIRST)
+        self.finish_worker()
+
+        self.assertEqual(self.events, [("discovered", FIRST), ("selected", FIRST)])
+        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
+
+    def test_reverse_activation_echo_cannot_report_terminal_focus_back_to_firefox(self):
+        self.discover_pair()
+        self.host.state_changed(TERMINAL, "focused", False)
+        self.host.handle_command("select", FIRST)
+        self.finish_worker()
+
+        self.show_terminal()
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [("discovered", FIRST)])
+        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
+
+    def test_head_change_forgets_auto_pair_before_a_terminal_focus_report(self):
+        self.discover_pair()
+        self.live_heads.clear()
+        self.host.state_changed(TERMINAL, "focused", False)
+        self.show_terminal()
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [("discovered", FIRST), ("forgotten", FIRST)])
+
+    def test_rotated_omp_registration_cannot_reuse_the_old_automatic_pair(self):
+        registration = self.discover_pair()
+        self.registrations.clear()
+        new_registration = replace(registration, instance="b" * 32)
+        self.registrations[new_registration.instance] = new_registration
+        self.live_heads[HEAD] = new_registration.instance
+
+        self.host.handle_command("select", FIRST)
+        self.finish_worker()
+
+        self.assertEqual(self.events, [("discovered", FIRST), ("forgotten", FIRST)])
+        self.ptyxis.select.assert_not_called()
+
+    def test_new_ptyxis_owner_cannot_receive_an_automatic_selection(self):
+        self.discover_pair()
+        self.ptyxis.verified_owner.return_value = PtyxisOwner(":1.22", 413)
+
+        self.host.handle_command("select", FIRST)
+        self.finish_worker()
+
+        self.assertEqual(self.events, [("discovered", FIRST), ("forgotten", FIRST)])
+        self.ptyxis.select.assert_not_called()
+
+    def test_unwatch_removes_automatic_pair_but_not_manual_pair(self):
+        self.discover_pair()
+        self.host.pairings.arm(SECOND, self.host.pairings.clock() + 30, None)
+        reverse = ReverseTarget(OWNER, PTYXIS_B)
+        self.host.pairings.observe(OTHER_FOCUSED, {FRAME}, {OTHER_TERMINAL}, lambda _: reverse)
+
+        self.host.handle_command("unwatch", FIRST)
+        self.host.handle_command("unwatch", SECOND)
+        self.host.handle_command("select", FIRST)
+        self.host.handle_command("select", SECOND)
+        self.finish_worker()
+
+        self.assertEqual(self.events, [
+            ("discovered", FIRST),
+            ("paired", SECOND),
+            ("reverse-ready", SECOND),
+            ("forgotten", FIRST),
+        ])
+        self.ptyxis.select.assert_called_once_with(reverse)
+
+
 class AccessibleTree(AccessibilitySession):
     def __init__(self, roles, children, states):
         self.tree_roles = roles
@@ -355,6 +725,13 @@ class AccessibleTree(AccessibilitySession):
     def children(self, node):
         return self.tree_children[node]
 
+    def parent(self, node):
+        for parent, children in self.tree_children.items():
+            if node in children:
+                return parent
+
+        raise UncertainTree
+
     def states(self, node):
         return self.tree_states[node]
 
@@ -364,6 +741,60 @@ def showing():
 
 
 class TreeTests(unittest.TestCase):
+    def test_focused_terminal_is_verified_in_its_showing_frame_without_scanning_siblings(self):
+        panel = (BUS, "/panel")
+        frame_states = showing()
+        frame_states[0] |= 1 << Atspi.StateType.ACTIVE
+        terminal_states = showing()
+        terminal_states[0] |= 1 << Atspi.StateType.FOCUSED
+        tree = AccessibleTree(
+            roles={
+                FRAME: Atspi.Role.FRAME,
+                TERMINAL: Atspi.Role.TERMINAL,
+            },
+            children={
+                (BUS, ACCESSIBLE_ROOT): [FRAME],
+                FRAME: [panel, (BUS, "/unresponsive-sibling")],
+                panel: [TERMINAL],
+            },
+            states={
+                FRAME: frame_states,
+                panel: showing(),
+                TERMINAL: terminal_states,
+            },
+        )
+        tree.applications = {
+            BUS: (42, []),
+        }
+
+        with patch("host.tab_tether.is_ptyxis", return_value=True):
+            self.assertEqual(tree.focused_selection({
+                TERMINAL: 100,
+            }), FOCUSED)
+
+    def test_a_claimed_focus_is_not_evidence_when_the_terminal_ancestor_is_hidden(self):
+        panel = (BUS, "/panel")
+        terminal_states = showing()
+        terminal_states[0] |= 1 << Atspi.StateType.FOCUSED
+        tree = AccessibleTree(
+            roles={
+                TERMINAL: Atspi.Role.TERMINAL,
+            },
+            children={
+                FRAME: [panel],
+                panel: [TERMINAL],
+            },
+            states={
+                panel: [0, 0],
+                TERMINAL: terminal_states,
+            },
+        )
+        tree.active_frame = lambda: FRAME
+
+        self.assertIsNone(tree.focused_selection({
+            TERMINAL: 100,
+        }))
+
     def test_inactive_tab_can_be_selected_even_when_absent_from_the_accessibility_tree(self):
         tree = AccessibleTree(
             roles={

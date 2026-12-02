@@ -3,11 +3,24 @@ const { readFileSync } = require("node:fs")
 const { join } = require("node:path")
 const test = require("node:test")
 const { setImmediate } = require("node:timers/promises")
-const { runInNewContext } = require("node:vm")
+const { createContext, Script } = require("node:vm")
 
-const backgroundScript = readFileSync(join(__dirname, "../extension/background.js"), "utf8")
+const extensionDirectory = join(__dirname, "../extension")
+const manifest = JSON.parse(readFileSync(join(extensionDirectory, "manifest.json"), "utf8"))
+const backgroundScripts = manifest.background.scripts.map((filename) => {
+  const source = readFileSync(join(extensionDirectory, filename), "utf8")
+  return new Script(source, {
+    filename,
+  })
+})
+
 const firstPr = "https://github.com/owner/project/pull/12"
 const secondPr = "https://github.com/owner/other/pull/12"
+const firstPrApi = "https://api.github.com/repos/owner/project/pulls/12"
+const secondPrApi = "https://api.github.com/repos/owner/other/pulls/12"
+const firstHeadSha = "a".repeat(40)
+const secondHeadSha = "b".repeat(40)
+const nonPr = "https://github.com/owner/project/issues/12"
 const activateWithoutNavigating = {
   active: true,
 }
@@ -882,6 +895,569 @@ test("when the background restarts, it starts with debug logging off and no reta
   assert.equal(restartedFirefox.getDebugLog(), "")
 })
 
+test("when natural pairing is off, Firefox does not look up a selected PR", async () => {
+  // Arrange
+  const firstPullRequestTab = prTab(1, firstPr)
+  const secondPullRequestTab = prTab(2, secondPr)
+  const firefox = await openFirefox([
+    firstPullRequestTab,
+    secondPullRequestTab,
+  ])
+
+  // Act
+  firefox.selectTab(secondPullRequestTab.id)
+  await setImmediate()
+
+  // Assert
+  assert.equal(firefox.connections.length, 0)
+  assert.deepEqual(firefox.requests, [])
+})
+
+test("when the user declines natural pairing consent, Firefox does not look up a selected PR", async () => {
+  // Arrange
+  const firstPullRequestTab = prTab(1, firstPr)
+  const secondPullRequestTab = prTab(2, secondPr)
+  const firefox = await openFirefox([
+    firstPullRequestTab,
+    secondPullRequestTab,
+  ])
+
+  // Act
+  const applied = await firefox.setNaturalPairingEnabled(true, Promise.resolve(false))
+  firefox.selectTab(secondPullRequestTab.id)
+  await setImmediate()
+
+  // Assert
+  assert.equal(applied, false)
+  assert.equal(firefox.connections.length, 0)
+  assert.deepEqual(firefox.requests, [])
+  assert.equal(firefox.getPopupState(secondPullRequestTab.id).naturalPairingEnabled, false)
+})
+
+test("when Firefox grants consent after dismissing the popup, the opt-in still takes effect", async () => {
+  // Arrange
+  const pullRequestTab = prTab(1, firstPr)
+  const firefox = await openFirefox([
+    pullRequestTab,
+  ])
+  const dismissedPopup = new Promise(() => {})
+
+  // Act
+  const enablingNaturalPairing = firefox.setNaturalPairingEnabled(true, dismissedPopup)
+  firefox.grantNaturalPairingPermission()
+  await enablingNaturalPairing
+
+  // Assert
+  assert.equal(firefox.getPopupState(pullRequestTab.id).naturalPairingEnabled, true)
+})
+
+test("when natural pairing is enabled across a restart, Firefox observes without looking up restored tabs", async () => {
+  // Arrange
+  const firstPullRequestTab = prTab(1, firstPr)
+  const secondPullRequestTab = prTab(2, secondPr)
+  const tabs = [
+    firstPullRequestTab,
+    secondPullRequestTab,
+  ]
+  const storage = {}
+  const firefox = await openFirefox(tabs, {
+    storage,
+  })
+
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+
+  // Act
+  const reopened = await openFirefox(tabs, {
+    storage,
+  })
+
+  // Assert
+  assert.equal(reopened.getPopupState(firstPullRequestTab.id).naturalPairingEnabled, true)
+  assert.deepEqual(reopened.connections[0].sent, [
+    {
+      type: "observe",
+      id: "pair-1",
+    },
+  ])
+  assert.deepEqual(reopened.requests, [])
+})
+
+test("when the user opts out of natural pairing, Firefox stays off across a restart", async () => {
+  // Arrange
+  const firstPullRequestTab = prTab(1, firstPr)
+  const secondPullRequestTab = prTab(2, secondPr)
+  const tabs = [
+    firstPullRequestTab,
+    secondPullRequestTab,
+  ]
+  const storage = {}
+  const firefox = await openFirefox(tabs, {
+    storage,
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  const reopened = await openFirefox(tabs, {
+    storage,
+  })
+
+  // Act
+  await reopened.setNaturalPairingEnabled(false)
+  const reopenedAfterOptOut = await openFirefox(tabs, {
+    storage,
+  })
+
+  // Assert
+  assert.equal(reopenedAfterOptOut.getPopupState(firstPullRequestTab.id).naturalPairingEnabled, false)
+  assert.equal(reopenedAfterOptOut.connections.length, 0)
+})
+
+test("when a public PR is selected, its fork head pairs with the terminal without moving either view", async () => {
+  // Arrange
+  const issueTab = prTab(1, nonPr)
+  const forkPullRequestTab = prTab(2, `${firstPr}/files?view=split#diff-one`)
+  const otherPullRequestTab = prTab(3, secondPr)
+  const firefox = await openFirefox([
+    issueTab,
+    forkPullRequestTab,
+    otherPullRequestTab,
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  const [connection] = firefox.connections
+  const [{ id: observationId }] = connection.sent
+
+  // Act
+  firefox.selectTab(forkPullRequestTab.id)
+  await setImmediate()
+  firefox.focusWindow(-1)
+  const { id: pairId } = connection.sent.at(-1)
+  connection.receive.emit("discovered", pairId)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(connection.sent, [
+    {
+      type: "observe",
+      id: observationId,
+    },
+    {
+      type: "watch",
+      id: pairId,
+      head: {
+        repository: "contributor/fork",
+        branch: "topic/Exact-Head",
+        sha: firstHeadSha,
+      },
+    },
+  ])
+  assert.deepEqual(firefox.requests.map(({ url }) => url), [firstPrApi, firstPrApi])
+  for (const { options } of firefox.requests) {
+    assert.equal(options.credentials, "omit")
+    assert.equal(options.referrerPolicy, "no-referrer")
+    assert.equal(options.redirect, "error")
+    assert.equal(options.cache, "no-store")
+    assert.equal(options.headers.Authorization, undefined)
+  }
+  assert.match(firefox.getPopupState(forkPullRequestTab.id).status, /Paired in both directions/)
+  assert.deepEqual(firefox.activations, [])
+})
+
+test("when the user returns to a naturally paired PR, Firefox selects its terminal", async () => {
+  // Arrange
+  const issueTab = prTab(1, nonPr)
+  const forkPullRequestTab = prTab(2, `${firstPr}/files?view=split#diff-one`)
+  const otherPullRequestTab = prTab(3, secondPr)
+  const firefox = await openFirefox([
+    issueTab,
+    forkPullRequestTab,
+    otherPullRequestTab,
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  const [connection] = firefox.connections
+  firefox.selectTab(forkPullRequestTab.id)
+  await setImmediate()
+  firefox.focusWindow(-1)
+  const { id: pairId } = connection.sent.at(-1)
+  connection.receive.emit("discovered", pairId)
+  await setImmediate()
+  firefox.selectTab(issueTab.id)
+
+  // Act
+  firefox.selectTab(forkPullRequestTab.id)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(connection.sent.at(-1), {
+    type: "select",
+    id: pairId,
+  })
+  assert.equal(connection.sent.length, 3)
+  assert.equal(firefox.requests.length, 2)
+})
+
+test("when the helper selects a naturally paired PR, Firefox activates its exact tab without echoing", async () => {
+  // Arrange
+  const issueTab = prTab(1, nonPr)
+  const forkPullRequestTab = prTab(2, `${firstPr}/files?view=split#diff-one`)
+  const otherPullRequestTab = prTab(3, secondPr)
+  const firefox = await openFirefox([
+    issueTab,
+    forkPullRequestTab,
+    otherPullRequestTab,
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  const [connection] = firefox.connections
+  firefox.selectTab(forkPullRequestTab.id)
+  await setImmediate()
+  firefox.focusWindow(-1)
+  const { id: pairId } = connection.sent.at(-1)
+  connection.receive.emit("discovered", pairId)
+  await setImmediate()
+  firefox.selectTab(issueTab.id)
+
+  // Act
+  connection.receive.emit("selected", pairId)
+  await setImmediate()
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(firefox.activations, [
+    [2, activateWithoutNavigating],
+  ])
+  assert.equal(connection.sent.length, 2)
+  assert.equal(firefox.requests.length, 2)
+})
+
+test("when a PR head is unavailable, the tab can still be paired explicitly", async () => {
+  // Arrange
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
+  const firefox = await openFirefox([
+    issueTab,
+    pullRequestTab,
+  ], {
+    fetchPullRequest: () => ({
+      ok: false,
+      status: 404,
+    }),
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+
+  firefox.selectTab(pullRequestTab.id)
+  await setImmediate()
+  const [connection] = firefox.connections
+  const [{ id: observationId }] = connection.sent
+
+  // Act
+  const pairId = await firefox.pair(pullRequestTab.id)
+
+  // Assert
+  assert.equal(firefox.getPopupState(pullRequestTab.id).action, "unpair")
+  assert.deepEqual(connection.sent, [
+    {
+      type: "observe",
+      id: observationId,
+    },
+    {
+      type: "arm",
+      id: pairId,
+    },
+  ])
+})
+
+test("when the head changes while watching, the now-stale discovery is discarded", async () => {
+  // Arrange
+  let sha = firstHeadSha
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
+  const firefox = await openFirefox([
+    issueTab,
+    pullRequestTab,
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project", sha),
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  firefox.selectTab(pullRequestTab.id)
+  await setImmediate()
+  const [connection] = firefox.connections
+  const { id: watchId } = connection.sent.at(-1)
+
+  // Act
+  sha = secondHeadSha
+  connection.receive.emit("discovered", watchId)
+  await setImmediate()
+
+  // Assert
+  assert.equal(firefox.getPopupState(pullRequestTab.id).action, "pair")
+  assert.deepEqual(connection.sent.at(-1), {
+    type: "unwatch",
+    id: watchId,
+  })
+  assert.deepEqual(firefox.activations, [])
+})
+
+test("when a different visible PR is selected, Firefox aborts the older lookup", async () => {
+  // Arrange
+  let completeFirstLookup
+  const firstLookup = new Promise((resolve) => {
+    completeFirstLookup = resolve
+  })
+  const issueTab = prTab(1, nonPr)
+  const firstPullRequestTab = prTab(2, firstPr)
+  const secondPullRequestTab = prTab(3, secondPr)
+  const firefox = await openFirefox([
+    issueTab,
+    firstPullRequestTab,
+    secondPullRequestTab,
+  ], {
+    fetchPullRequest(url) {
+      if (url === firstPrApi) {
+        return firstLookup
+      }
+
+      return publicPullRequestResponse("owner/other", secondHeadSha)
+    },
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  firefox.selectTab(firstPullRequestTab.id)
+  await setImmediate()
+
+  // Act
+  firefox.selectTab(secondPullRequestTab.id)
+  await setImmediate()
+  completeFirstLookup(publicPullRequestResponse("owner/project"))
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(firefox.requests.map(({ url }) => url), [firstPrApi, secondPrApi])
+  assert.equal(firefox.requests[0].options.signal.aborted, true)
+  const [connection] = firefox.connections
+  assert.deepEqual(connection.sent.map(({ type }) => type), ["observe", "watch"])
+  assert.equal(connection.sent.at(-1).head.sha, secondHeadSha)
+})
+
+test("when a tab navigates away from its PR, a late discovery cannot pair it", async () => {
+  // Arrange
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
+  const firefox = await openFirefox([
+    issueTab,
+    pullRequestTab,
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  const [connection] = firefox.connections
+  firefox.selectTab(pullRequestTab.id)
+  await setImmediate()
+  const { id: watchId } = connection.sent.at(-1)
+
+  // Act
+  firefox.navigate(pullRequestTab.id, nonPr)
+  connection.receive.emit("discovered", watchId)
+  firefox.navigate(pullRequestTab.id, firstPr)
+  await setImmediate()
+
+  // Assert
+  assert.equal(firefox.getPopupState(pullRequestTab.id).action, "pair")
+  assert.equal(firefox.requests.length, 1)
+  assert.deepEqual(connection.sent.at(-1), {
+    type: "unwatch",
+    id: watchId,
+  })
+})
+
+test("when Firefox revokes natural pairing permission, a late discovery cannot pair the tab", async () => {
+  // Arrange
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
+  const firefox = await openFirefox([
+    issueTab,
+    pullRequestTab,
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  const [connection] = firefox.connections
+  const [{ id: observationId }] = connection.sent
+  firefox.selectTab(pullRequestTab.id)
+  await setImmediate()
+  const { id: watchId } = connection.sent.at(-1)
+
+  // Act
+  firefox.revokeNaturalPairingPermission()
+  await setImmediate()
+  connection.receive.emit("discovered", watchId)
+  await setImmediate()
+
+  // Assert
+  assert.equal(firefox.getPopupState(pullRequestTab.id).naturalPairingEnabled, false)
+  assert.equal(firefox.getPopupState(pullRequestTab.id).action, "pair")
+  assert.equal(firefox.requests.length, 1)
+  assert.deepEqual(connection.sent.slice(-2), [
+    {
+      type: "unwatch",
+      id: watchId,
+    },
+    {
+      type: "unwatch",
+      id: observationId,
+    },
+  ])
+})
+
+test("when the user pauses a naturally paired PR, terminal selection does not activate it", async () => {
+  // Arrange
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
+  const firefox = await openFirefox([
+    issueTab,
+    pullRequestTab,
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  firefox.selectTab(pullRequestTab.id)
+  await setImmediate()
+  const [connection] = firefox.connections
+  const { id: pairId } = connection.sent.at(-1)
+  connection.receive.emit("discovered", pairId)
+  await setImmediate()
+
+  // Act
+  await firefox.toggleTether(pullRequestTab.id, false)
+  firefox.selectTab(issueTab.id)
+  connection.receive.emit("selected", pairId)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(firefox.activations, [])
+})
+
+test("when the user resumes a naturally paired PR, Firefox selects its original terminal", async () => {
+  // Arrange
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
+  const firefox = await openFirefox([
+    issueTab,
+    pullRequestTab,
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  firefox.selectTab(pullRequestTab.id)
+  await setImmediate()
+  const [connection] = firefox.connections
+  const { id: pairId } = connection.sent.at(-1)
+  connection.receive.emit("discovered", pairId)
+  await setImmediate()
+  await firefox.toggleTether(pullRequestTab.id, false)
+
+  // Act
+  await firefox.toggleTether(pullRequestTab.id, true)
+  firefox.selectTab(issueTab.id)
+  firefox.selectTab(pullRequestTab.id)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(connection.sent.at(-1), {
+    type: "select",
+    id: pairId,
+  })
+})
+
+test("when the user unpairs a naturally paired PR, selecting it again cannot rediscover it", async () => {
+  // Arrange
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
+  const firefox = await openFirefox([
+    issueTab,
+    pullRequestTab,
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  firefox.selectTab(pullRequestTab.id)
+  await setImmediate()
+  const [connection] = firefox.connections
+  const { id: pairId } = connection.sent.at(-1)
+  connection.receive.emit("discovered", pairId)
+  await setImmediate()
+
+  // Act
+  await firefox.act(pullRequestTab.id, "unpair")
+  firefox.selectTab(issueTab.id)
+  firefox.selectTab(pullRequestTab.id)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(connection.sent.at(-1), {
+    type: "forget",
+    id: pairId,
+  })
+  assert.equal(firefox.requests.length, 2)
+  assert.equal(firefox.getPopupState(pullRequestTab.id).action, "pair")
+})
+
+test("when the watch expires, a late discovery cannot pair the selected tab", async () => {
+  // Arrange
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
+  const firefox = await openFirefox([
+    issueTab,
+    pullRequestTab,
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  firefox.selectTab(pullRequestTab.id)
+  await setImmediate()
+  const [connection] = firefox.connections
+  const { id: watchId } = connection.sent.at(-1)
+
+  // Act
+  firefox.advanceTime(30_000)
+  connection.receive.emit("discovered", watchId)
+  await setImmediate()
+
+  // Assert
+  assert.equal(firefox.getPopupState(pullRequestTab.id).action, "pair")
+  assert.deepEqual(connection.sent.at(-1), {
+    type: "unwatch",
+    id: watchId,
+  })
+  assert.equal(firefox.requests.length, 1)
+})
+
+function publicPullRequestResponse(repository, sha = firstHeadSha) {
+  return {
+    ok: true,
+    async json() {
+      return {
+        number: 12,
+        base: {
+          repo: {
+            full_name: repository,
+            private: false,
+          },
+        },
+        head: {
+          repo: {
+            full_name: "Contributor/Fork",
+            private: false,
+          },
+          ref: "topic/Exact-Head",
+          sha,
+        },
+      }
+    },
+  }
+}
+
 function prTab(id, url, windowId = 10) {
   return {
     id,
@@ -891,7 +1467,11 @@ function prTab(id, url, windowId = 10) {
   }
 }
 
-async function openFirefox(tabList, { sendError } = {}) {
+async function openFirefox(tabList, {
+  sendError,
+  storage = {},
+  fetchPullRequest,
+} = {}) {
   const tabs = new Map(tabList.map((tab) => [tab.id, tab]))
   const titles = new Map()
   const badges = new Map()
@@ -899,6 +1479,10 @@ async function openFirefox(tabList, { sendError } = {}) {
   const connections = []
   const pausedLookups = new Map()
   const pendingTimers = new Map()
+  const requests = []
+  const onPermissionAdded = extensionEvent()
+  const onPermissionRemoved = extensionEvent()
+  let hasNaturalPairingPermission = true
   let elapsedMs = 0
   let uuidCount = 0
   let focusedWindowId
@@ -950,6 +1534,25 @@ async function openFirefox(tabList, { sendError } = {}) {
         }
       },
     },
+    permissions: {
+      onAdded: onPermissionAdded,
+      onRemoved: onPermissionRemoved,
+      async contains() {
+        return hasNaturalPairingPermission
+      },
+    },
+    storage: {
+      local: {
+        async get(key) {
+          return {
+            [key]: storage[key],
+          }
+        },
+        async set(values) {
+          Object.assign(storage, values)
+        },
+      },
+    },
     windows: {
       onFocusChanged,
       async get(windowId) {
@@ -999,6 +1602,14 @@ async function openFirefox(tabList, { sendError } = {}) {
   const background = {
     browser,
     URL,
+    AbortController,
+    async fetch(url, options) {
+      requests.push({
+        url,
+        options,
+      })
+      return fetchPullRequest(url, options)
+    },
     crypto: {
       randomUUID: () => `pair-${++uuidCount}`,
     },
@@ -1013,16 +1624,24 @@ async function openFirefox(tabList, { sendError } = {}) {
       pendingTimers.delete(callback)
     },
   }
-  runInNewContext(backgroundScript, background)
+  createContext(background)
+
+  for (const script of backgroundScripts) {
+    script.runInContext(background)
+  }
+
   selectTab(tabList[0].id)
   await setImmediate()
 
-  function selectTab(tabId) {
-    const { windowId } = tabs.get(tabId)
+  function focusWindow(windowId) {
     if (focusedWindowId !== windowId) {
       focusedWindowId = windowId
       onFocusChanged.emit(windowId)
     }
+  }
+
+  function selectTab(tabId) {
+    focusWindow(tabs.get(tabId).windowId)
     activateTab(tabId)
   }
 
@@ -1057,6 +1676,21 @@ async function openFirefox(tabList, { sendError } = {}) {
     badges,
     activations,
     connections,
+    requests,
+    focusWindow,
+    setNaturalPairingEnabled: background.setNaturalPairingEnabled,
+    grantNaturalPairingPermission() {
+      hasNaturalPairingPermission = true
+      onPermissionAdded.emit({
+        data_collection: ["browsingActivity"],
+      })
+    },
+    revokeNaturalPairingPermission() {
+      hasNaturalPairingPermission = false
+      onPermissionRemoved.emit({
+        data_collection: ["browsingActivity"],
+      })
+    },
     getPopupState: background.getPopupState,
     runPairingAction: background.runPairingAction,
     enableDebugLogging: background.enableDebugLogging,

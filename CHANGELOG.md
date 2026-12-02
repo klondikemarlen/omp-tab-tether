@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.4.0
+
+- Opt in to automatic pairing for public GitHub pull requests. Select the PR and its matching OMP terminal in either order; a unique match can then follow subsequent switches. Explicit pairing remains available for private PRs, ambiguous matches and terminals without Send Context.
+
+## Earlier releases
+
 - Firefox 0.3.0 with the updated Ubuntu host can show a linked Ptyxis terminal when its PR is selected. Turn tethering off or on for one Firefox tab without disturbing other pairs.
 - Install the updated native host and unsigned Firefox preview together from the project's OBS repository for Ubuntu 26.04.
 - Pair a live Ptyxis terminal with an existing GitHub pull request tab in Firefox. Switching terminals selects the corresponding tab without navigating or raising Firefox.
