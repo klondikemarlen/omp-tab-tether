@@ -1,6 +1,6 @@
 # Install Tab Tether on Ubuntu
 
-Install `omp-tab-tether` from the project’s Open Build Service (OBS) APT repository. This is the companion package that connects Firefox to Ptyxis on your desktop. Installing the add-on in Firefox does not install the package.
+Install [`omp-tab-tether` from Open Build Service (OBS)](https://build.opensuse.org/package/show/home:klondikemarlen:omp-tab-tether/omp-tab-tether) using the APT instructions below. This companion package connects Firefox to Ptyxis on your desktop. Installing the [Firefox add-on](https://addons.mozilla.org/firefox/addon/omp-tab-tether/) does not install the package.
 
 ## Configure APT
 
@@ -14,7 +14,7 @@ apt-cache policy omp-tab-tether
 
 For multi-view PR routing, look for `Candidate: 0.6.0` (or newer) with `download.opensuse.org` under that version. If the update reports a signature error or the candidate comes from another archive, stop before installing.
 
-**2. Install Tab Tether.** For a first install or an upgrade from the old PPA, run:
+**2. Install Tab Tether.** Run:
 
 ```bash
 sudo apt install omp-tab-tether
@@ -23,8 +23,6 @@ sudo apt install omp-tab-tether
 **Already installed the same version from a local `.deb`?** Use `sudo apt reinstall omp-tab-tether` instead. If APT says it **“cannot be downloaded”**, return to step 1: `/var/lib/dpkg/status` alone means APT knows what’s installed, not where to fetch it. You don’t need to remove your working copy.
 
 Check the installed version with `dpkg-query -W omp-tab-tether`. To connect Firefox, see [Pair tabs in Firefox](linux-preview.md#pair-tabs-in-firefox).
-
-**Migrating from the PPA?** After the new package is installed, disable only `ppa:klondikemarlen/omp-tab-tether` in **Software & Updates → Other Software**. Refresh the package list and check `apt-cache policy omp-tab-tether` again. The OBS repository should still supply the candidate.
 
 ### Stop receiving updates
 

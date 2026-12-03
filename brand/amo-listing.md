@@ -8,7 +8,7 @@ Switch to a linked Ptyxis terminal tab on Linux and Firefox shows its GitHub pul
 
 Keep your place when reviewing a GitHub pull request. If Firefox is showing a commit you’re commenting on, switching to another linked terminal for that pull request leaves the commit on screen. When you return from a different pull request, Tab Tether shows the last view you chose.
 
-**Install the Linux helper first.** The Firefox add-on cannot switch terminals on its own. On Ubuntu 26.04, [install the `omp-tab-tether` companion package](https://github.com/klondikemarlen/omp-tab-tether/blob/main/docs/obs-apt.md#configure-apt) from the project’s Open Build Service (OBS) APT repository, not the old Launchpad PPA. You need desktop Firefox 140 or later and Ptyxis on the same Linux desktop. See the [Linux setup guide](https://github.com/klondikemarlen/omp-tab-tether/blob/main/docs/linux-preview.md) for desktop requirements, installation from source, and the extra setup for Snap or Flatpak Firefox.
+**Install the Linux helper first.** The Firefox add-on cannot switch terminals on its own. On Ubuntu 26.04, [install the `omp-tab-tether` companion package](https://github.com/klondikemarlen/omp-tab-tether/blob/main/docs/obs-apt.md#configure-apt) from the project’s Open Build Service (OBS) APT repository. You need desktop Firefox 140 or later and Ptyxis on the same Linux desktop. See the [Linux setup guide](https://github.com/klondikemarlen/omp-tab-tether/blob/main/docs/linux-preview.md) for desktop requirements, installation from source, and the extra setup for Snap or Flatpak Firefox.
 
 **Link your first terminal**
 
@@ -18,7 +18,13 @@ Keep your place when reviewing a GitHub pull request. If Firefox is showing a co
 
 Manual pairing works with private pull requests and needs no extra plugin. To learn pairs for public pull requests instead, install the [Send Context plugin](https://github.com/klondikemarlen/omp-send-context#1-install-the-omp-plugin) (2.10.0 or later) for the **Oh My Pi** terminal coding agent. Start a new Oh My Pi session in the pull request’s checkout. Choose **Enable natural pairing** in Firefox and approve the permission. Two separate visits to the same pull request and matching terminal can link them. If two terminals match, pair them manually.
 
-**Privacy:** Manual pairing stays on your computer. With natural pairing enabled, Tab Tether sends the selected repository name and pull request number to GitHub without your login credentials. The helper checks the branch and commit locally. Neither mode reads page contents, terminal output, or keystrokes.
+**Why Firefox asks for permissions**
+
+Your tab-to-terminal links and local checkout information stay on your computer. Manual pairing makes no GitHub API requests.
+
+- **Access your data for github.com (required):** Tab Tether reads GitHub tab URLs to recognize pull request views and select the right open tab. It doesn’t read comments, drafts, or page contents.
+- **Access your data for api.github.com (optional):** Natural pairing sends the repository name and PR number to GitHub without your login credentials. The helper compares the public PR’s head repository, branch, and commit with your local checkout. You can decline this permission and still pair manually without API requests.
+- **Native messaging and storage:** Firefox talks to the local helper to select a Ptyxis tab and remembers whether you enabled natural pairing. Neither mode reads terminal output or keystrokes.
 
 ## Listing assets
 
