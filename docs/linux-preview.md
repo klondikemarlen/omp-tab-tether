@@ -6,7 +6,7 @@ Switch between a PR's overview, diff, or commit views and its linked Ptyxis term
 
 The Firefox add-on and the helper run on the same Linux desktop. Use Firefox 140 or later, Ptyxis installed by your distribution at `/usr/bin/ptyxis`, and a desktop that makes terminal focus available through its accessibility service (AT-SPI). GNOME on Wayland is the tested setup. Manual pairing does not require Oh My Pi, Send Context, or a separate login to Tab Tether.
 
-**Ubuntu 26.04 (Resolute).** Follow [Configure APT](obs-apt.md#configure-apt) for the dedicated OBS repository, then install `omp-tab-tether`. If you installed the old Launchpad preview, keep that source enabled until APT shows the new OBS version as the candidate. You do not need a different Ptyxis.
+**Ubuntu 26.04 (Resolute).** Follow [Configure APT](obs-apt.md#configure-apt) to add the OBS repository and install `omp-tab-tether`.
 
 The package owns the native host, Firefox system manifest, and `/usr/share/omp-tab-tether/tab-tether.xpi`. It does not change Firefox profiles or load the extension. Snap and Flatpak Firefox require a [native messaging proxy](https://github.com/flatpak/xdg-native-messaging-proxy); review its security notes before installing `xdg-native-messaging-proxy`. A portal permission prompt is separate from package installation.
 
@@ -14,7 +14,7 @@ The package owns the native host, Firefox system manifest, and `/usr/share/omp-t
 
 ## Pair tabs in Firefox
 
-1. If you already installed the add-on from Mozilla, skip to step 2. For the unsigned preview, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `tab-tether.xpi`. If sandboxed Firefox cannot see the packaged path, copy the XPI to a new directory it can read:
+1. Open [OMP Tab Tether on Firefox Add-ons](https://addons.mozilla.org/firefox/addon/omp-tab-tether/) to install the extension. If it’s already installed, skip to step 2. To use the unsigned preview instead, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `tab-tether.xpi`. If sandboxed Firefox cannot see the packaged path, copy the XPI to a new directory it can read:
 
    ```sh
    preview=$(mktemp -d "$HOME/tab-tether-preview.XXXXXXXX")
