@@ -1,0 +1,19 @@
+{
+  "name": "omp-tab-tether",
+  "version": "0.6.2",
+  "description": "OMP session worktree discovery for Tab Tether natural pairing.",
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "omp/"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/klondikemarlen/omp-tab-tether.git"
+  },
+  "omp": {
+    "extensions": [
+      "./omp/worktree-endpoint.js"
+    ]
+  }
+}
