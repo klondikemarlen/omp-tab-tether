@@ -14,7 +14,7 @@ See the [Linux guide](docs/linux-preview.md) to install from source, link more t
 
 ## Why Firefox asks for permissions
 
-Your tab-to-terminal links and local checkout information stay on your computer. Manual pairing makes no GitHub API requests.
+Tab Tether uses these permissions to show the pull request or terminal you choose. It sends no data to the developer. Your tab-to-terminal links and local checkout information stay on your computer. Manual pairing makes no GitHub API requests.
 
 - **`github.com` (required):** Tab Tether reads GitHub tab URLs to recognize pull request views and switch to the right open tab. It doesn’t read comments, drafts, or page contents.
 - **`api.github.com` (optional):** If you enable natural pairing, Tab Tether sends GitHub the repository name and PR number without login credentials. The helper compares the public PR’s head repository, branch, and commit with your local checkout. Decline this permission to keep using manual pairing without API requests.
