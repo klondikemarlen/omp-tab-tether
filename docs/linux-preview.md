@@ -1,6 +1,6 @@
 # Linux preview: pair a terminal with a pull request
 
-Select a linked pull request in Firefox to show its terminal in Ptyxis. Select the terminal to show the existing Firefox tab again, without navigating or reloading the diff. Pair explicitly, or turn on automatic pairing for public GitHub PRs.
+Switch between a PR's overview, diff, or commit views and its linked Ptyxis terminals. If the other app already shows that PR, it stays put. Otherwise Tab Tether returns to the last view or linked terminal you selected manually, without moving keyboard focus.
 
 ## Install the preview
 
@@ -25,15 +25,18 @@ The package owns the native host, Firefox system manifest, and `/usr/share/omp-t
 2. Open a GitHub PR in Firefox. In the Extensions menu (or on the toolbar if pinned), open **OMP Tab Tether** and choose **Pair with terminal**.
 3. Immediately select the intended Ptyxis terminal. The popup closes when Firefox loses focus; that's expected. You have 30 seconds. If Firefox asks to allow the native host, review the prompt and retry pairing if it expires.
 4. Reopen the popup on the same PR. **Paired in both directions** means either side can select the other. **Terminal-to-Firefox switching only** means the helper could identify the terminal but could not obtain its live selection ID. Check that the updated native host is installed, then unpair and try again.
-5. Repeat for a second PR. With Firefox focused, select PR A, then B, then A. To pause one link without forgetting it, choose **Turn off tethering** on that tab; select **Turn on tethering** to resume. **Unpair** removes the link.
+5. To link your test terminal as well, choose **Add another terminal** on the same PR and switch to it. Select a commit in Firefox, then switch to your test terminal: the commit stays open. If you visit another PR and return, the test terminal is preferred until you manually choose a different linked terminal.
+6. **Pause this Firefox view** excludes just this tab; **Resume this Firefox view** includes it again. To remove a terminal link, use its numbered **Unpair** button. Other terminals stay linked.
 
-Links belong to the running session, not your Git history. Closing a paired tab, restarting the host, or reloading the add-on can require pairing again. Firefox does not substitute another tab just because it has the same URL. If you're testing the unsigned preview, load the temporary add-on again after restarting Firefox.
+Use commit links from the PR's **Commits** tab. URLs such as `…/pull/42/commits/<sha>` identify their PR even if opened directly. A standalone `…/commit/<sha>` can follow only if Firefox identifies it as a new tab opened from that PR in the same repository and browsing context. Pasting a commit URL does not establish a link: one commit can belong to several PRs.
+
+Links and preferences belong to the current session, not your Git history. Restarting the host or reloading the add-on requires pairing again. If testing the unsigned preview, load the temporary add-on again after restarting Firefox.
 
 ### Let matching tabs pair automatically
 
-1. Install the 0.5.0 host and load the matching Firefox add-on. Use [Send Context](https://github.com/klondikemarlen/omp-send-context) 2.10.0 or later in a fresh OMP session in the PR's worktree. Leave Linux focus routing enabled; diagnostic logging is not required.
+1. Install the 0.6.0 host and load the matching Firefox add-on. Use [Send Context](https://github.com/klondikemarlen/omp-send-context) 2.10.0 or later in a fresh OMP session in the PR's worktree. Leave Linux focus routing enabled; diagnostic logging is not required.
 2. Choose **Enable natural pairing** and approve the optional browsing-activity permission. Visit the public PR and its matching terminal as you work. The first visit moves nothing. Later, return to those same tabs yourself. Two consistent visits can establish a link; you do not need to race between applications.
-3. On your next switch the existing counterpart follows. The link belongs to those two live tabs, not every tab showing that PR. If two terminals share the checkout, the local branch or commit differs from the published PR head, or the PR is private, use **Pair with terminal** instead.
+3. Other views of that PR can now follow the linked terminal. A second terminal does not join just because it shares a checkout. If two terminals share the checkout, the local branch or commit differs from the published PR head, or the PR is private, pair the terminal explicitly instead.
 
 ### Troubleshoot a pair (Firefox extension 0.2.0 or newer)
 

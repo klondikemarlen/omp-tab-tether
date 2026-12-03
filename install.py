@@ -18,6 +18,7 @@ EXTENSION_ID = "tab-tether@klondikemarlen.github.io"
 EXTENSION_FILES = (
     "manifest.json",
     "fetch-pull-request-head.js",
+    "pull-request-views.js",
     "background.js",
     "_locales/en/messages.json",
     "icons/tether.svg",

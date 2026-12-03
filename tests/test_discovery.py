@@ -210,6 +210,29 @@ class DiscoveryTests(unittest.TestCase):
             second_head: snapshot[SECOND],
         })
 
+    def test_duplicate_head_does_not_poison_a_distinct_head_in_the_same_batch(self):
+        checkout = self.make_checkout()
+        other_checkout = self.workspace / "other-worktree"
+        self.git(checkout, "worktree", "add", "-b", "second-topic", other_checkout, "main")
+        self.git(other_checkout, "config", "branch.second-topic.remote", "fork")
+        self.start_session(checkout, FIRST)
+        self.start_session(other_checkout, SECOND)
+        first_head = (HEAD_REPO, HEAD_REF, self.git(checkout, "rev-parse", "HEAD"))
+        second_head = (HEAD_REPO, "second-topic", self.git(other_checkout, "rev-parse", "HEAD"))
+        heads = (first_head, second_head)
+
+        snapshot = discovery.snapshot_registrations()
+        self.assertEqual(discovery.matching_registrations(snapshot, heads), {
+            first_head: snapshot[FIRST],
+            second_head: snapshot[SECOND],
+        })
+
+        self.start_session(checkout, "c" * 32)
+        snapshot = discovery.snapshot_registrations()
+        self.assertEqual(discovery.matching_registrations(snapshot, heads), {
+            second_head: snapshot[SECOND],
+        })
+
     def test_two_live_sessions_on_the_same_head_are_ambiguous_even_without_focus(self):
         checkout = self.make_checkout()
         self.start_session(checkout, FIRST)

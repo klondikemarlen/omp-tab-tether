@@ -34,6 +34,10 @@ FOCUS_CREDIT_SECONDS = 30
 AUTOMATIC_QUERY_SECONDS = 0.25
 AUTOMATIC_BUS_TIMEOUT_MS = 75
 MAX_LEARNING_CANDIDATES = 64
+MAX_LINKED_SIBLINGS = 64
+GROUP_SELECT_SECONDS = discovery.MAX_MATCH_SECONDS + ECHO_SECONDS
+VERIFY_SELECTION_SECONDS = discovery.MAX_MATCH_SECONDS + AUTOMATIC_QUERY_SECONDS
+GROUP_SELECT_CAPABILITY_ID = "00000000-0000-4000-8000-000000000000"
 MAX_SAFE_JSON_INTEGER = 2**53 - 1
 HEAD_REPOSITORY = re.compile(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+")
 HEAD_SHA = re.compile(r"[0-9a-f]{40}")
@@ -93,6 +97,13 @@ def decode_head(head):
     return repository.lower(), branch, sha
 
 
+def decode_visit_token(token):
+    if type(token) is not int or not 0 < token <= MAX_SAFE_JSON_INTEGER:
+        raise InvalidMessage
+
+    return token
+
+
 class CommandDecoder:
     def __init__(self):
         self.buffer = bytearray()
@@ -125,11 +136,21 @@ class CommandDecoder:
             if kind == "watch" and message.keys() == {"type", "id", "head"}:
                 return kind, pairing_id, decode_head(message["head"])
             if kind in ("visit", "confirm") and message.keys() == {"type", "id", "head", "visit"}:
-                visit_token = message["visit"]
-                if type(visit_token) is not int or not 0 < visit_token <= MAX_SAFE_JSON_INTEGER:
+                return kind, pairing_id, decode_head(message["head"]), decode_visit_token(message["visit"])
+            if kind == "verify-selection" and message.keys() == {"type", "id", "visit"}:
+                return kind, pairing_id, None, decode_visit_token(message["visit"])
+            if kind == "select-group" and message.keys() == {"type", "id", "siblings"}:
+                siblings = message["siblings"]
+                if type(siblings) is not list or len(siblings) > MAX_LINKED_SIBLINGS:
+                    raise InvalidMessage
+                if any(not isinstance(sibling, str) or not is_uuid(sibling) for sibling in siblings):
+                    raise InvalidMessage
+                if pairing_id in siblings or len(set(siblings)) != len(siblings):
                     raise InvalidMessage
 
-                return kind, pairing_id, decode_head(message["head"]), visit_token
+                return kind, pairing_id, None, None, tuple(siblings)
+            if kind == "cancel-select" and message.keys() == {"type", "id"} and pairing_id == GROUP_SELECT_CAPABILITY_ID:
+                return kind, pairing_id
             if kind not in ("arm", "forget", "select", "observe", "unwatch") or message.keys() != {"type", "id"}:
                 raise InvalidMessage
         except (ValueError, RecursionError) as error:
@@ -272,20 +293,22 @@ class Pairings:
         self.pending = None
         self.emit("expired", pairing_id)
 
-    def expect_reverse_echo(self, terminal):
-        self.reverse_echo = (terminal, self.clock() + ECHO_SECONDS)
+    def expect_reverse_echo(self, terminal, *, background_only=False):
+        self.reverse_echo = (terminal, self.clock() + ECHO_SECONDS, background_only)
 
-    def is_reverse_echo(self, terminal, previous_terminal):
+    def is_reverse_echo(self, terminal, previous_terminal, *, frame_activated):
         if self.reverse_echo is None:
             return False
 
-        expected_terminal, deadline = self.reverse_echo
+        expected_terminal, deadline, background_only = self.reverse_echo
         if self.clock() >= deadline:
             self.reverse_echo = None
             return False
         if terminal == expected_terminal:
             self.reverse_echo = None
-            return True
+            # A grouped action ran only with Ptyxis inactive. A new frame
+            # activation is a manual return, even inside the echo window.
+            return not (background_only and frame_activated)
         if terminal != previous_terminal:
             self.reverse_echo = None
 
@@ -306,7 +329,7 @@ class Pairings:
         terminal = selection.terminal
         previous_terminal = self.last_terminal
         self.last_terminal = terminal
-        if self.is_reverse_echo(terminal, previous_terminal):
+        if self.is_reverse_echo(terminal, previous_terminal, frame_activated=selection.frame in active_frames):
             return
         if self.pair_if_fresh(selection, active_frames, focused_terminals, reverse_for):
             return
@@ -801,6 +824,30 @@ class AccessibilitySession:
         visible = self.visible_terminal(pair.frame)
         return visible is not None and visible != pair.terminal
 
+    def can_select_group(self, preferred, siblings):
+        linked_terminals = {
+            preferred.frame: {preferred.terminal},
+        }
+        for sibling in siblings:
+            linked_terminals.setdefault(sibling.frame, set()).add(sibling.terminal)
+
+        for frame, terminals in linked_terminals.items():
+            states = self.states(frame)
+            if self.role(frame) != Atspi.Role.FRAME or has_state(states, Atspi.StateType.DEFUNCT):
+                return False
+            if not is_showing(states):
+                if frame == preferred.frame:
+                    return False
+                continue
+
+            visible = self.visible_terminal(frame)
+            if visible is None or visible in terminals:
+                return False
+
+        # Hidden tabs can move between windows. Do not rely on the pair's old
+        # frame alone to prove this cannot redirect terminal input.
+        return self.active_frame() is None
+
     def application_children(self, reference):
         children = self.children(reference)
         if any(child[0] != reference[0] for child in children):
@@ -819,7 +866,7 @@ class AccessibilitySession:
                 if not has_state(states, Atspi.StateType.ACTIVE):
                     continue
                 if active is not None or self.role(frame) != Atspi.Role.FRAME or not is_showing(states):
-                    return None
+                    raise UncertainTree
 
                 active = frame
 
@@ -886,6 +933,13 @@ class AccessibilitySession:
         if terminal is None:
             return None
 
+        frame = self.focused_terminal_frame(terminal)
+        if frame is None:
+            return None
+
+        return Selection(frame, terminal, True)
+
+    def focused_terminal_frame(self, terminal):
         frame = self.active_frame()
         if frame is None or terminal[0] != frame[0]:
             return None
@@ -896,7 +950,7 @@ class AccessibilitySession:
         if not is_showing(terminal_states) or not has_state(terminal_states, Atspi.StateType.FOCUSED):
             return None
 
-        return Selection(frame, terminal, True)
+        return frame
 
 
     def selection(self):
@@ -982,6 +1036,24 @@ class LearningEvidence:
             or self.focus.reverse == other.focus.reverse
             or self.registration.instance == other.registration.instance
         )
+
+
+@dataclass(frozen=True)
+class Motion:
+    pair: Pairing
+    direction: str
+    siblings: tuple[Pairing, ...] | None
+    deadline: float | None
+    verification_token: int | None
+
+    def is_expired(self):
+        return self.deadline is not None and time.monotonic() >= self.deadline
+
+    def candidates(self):
+        if self.siblings is None:
+            return (self.pair,)
+
+        return (self.pair, *self.siblings)
 
 
 class NaturalPairing:
@@ -1105,12 +1177,21 @@ class NaturalPairing:
         self.discovery_pending = True
         self.advance()
 
-    def request_motion(self, pair, direction):
-        self.motion = (pair, direction)
+    def request_motion(self, pair, direction, *, siblings=None, verification_token=None):
+        deadline = None
+        if siblings is not None:
+            deadline = time.monotonic() + GROUP_SELECT_SECONDS
+        elif verification_token is not None:
+            deadline = time.monotonic() + VERIFY_SELECTION_SECONDS
+
+        self.motion = Motion(pair, direction, siblings, deadline, verification_token)
         self.motion_pending = True
         self.advance()
 
-    def cancel_motion(self):
+    def cancel_motion(self, *, direction=None):
+        if direction is not None and (self.motion is None or self.motion.direction != direction):
+            return
+
         self.motion = None
         self.motion_pending = False
 
@@ -1120,13 +1201,13 @@ class NaturalPairing:
         if self.challenge is not None and not self.challenge_is_current(self.challenge):
             self.cancel_confirmation()
 
+        if self.motion_pending and self.motion.is_expired():
+            self.cancel_motion()
         if self.motion_pending:
             self.motion_pending = False
             motion = self.motion
-            pair, _direction = motion
-            head = pair.automatic.head
-            heads = (head,)
-            self.submit(matching_heads, (heads,), lambda matches: self.finish_motion(motion, matches.get(head)))
+            heads = tuple({pair.automatic.head for pair in motion.candidates() if pair.automatic is not None})
+            self.submit(matching_heads, (heads,), lambda matches: self.finish_motion(motion, matches))
             return
         if self.confirmation_pending:
             self.confirmation_pending = False
@@ -1295,22 +1376,46 @@ class NaturalPairing:
         self.pairings.bind_automatically(visit.pairing_id, focus.selection, focus.reverse, automatic, visit.token)
         self.visits.pop(visit.pairing_id, None)
 
-    def finish_motion(self, motion, registration):
+    def finish_motion(self, motion, matches):
         if self.motion is not motion:
             return
 
         self.motion = None
-        pair, direction = motion
-        if self.pairings.binding(pair.id) is not pair or self.pairings.pending is not None:
+        if motion.is_expired() or self.pairings.pending is not None:
             return
-        if (
-            not same_registration(registration, pair.automatic.registration)
-            or not self.confirms_target(pair.reverse.owner, pair.terminal)
-        ):
-            self.pairings.forget(pair.id)
+        candidates = motion.candidates()
+        if any(self.pairings.bound.get(pair.terminal) is not pair for pair in candidates):
             return
 
-        self.complete_motion(pair, direction)
+        eligible_siblings = []
+        for pair in candidates:
+            if not self.validates_automatic_motion(pair, motion, matches):
+                self.pairings.forget(pair.id)
+                if pair is motion.pair:
+                    return
+                continue
+            if pair is not motion.pair:
+                eligible_siblings.append(pair)
+
+        if motion.siblings is not None:
+            self.complete_motion(motion.pair, motion.direction, siblings=eligible_siblings)
+        elif motion.verification_token is not None:
+            self.complete_motion(motion.pair, motion.direction, verification_token=motion.verification_token)
+        else:
+            self.complete_motion(motion.pair, motion.direction)
+
+    def validates_automatic_motion(self, pair, motion, matches):
+        automatic = pair.automatic
+        if automatic is None:
+            return True
+        if not same_registration(matches.get(automatic.head), automatic.registration):
+            return False
+        if motion.siblings is not None:
+            # Group completion authenticates the preferred owner before
+            # reading its live AT-SPI windows or sending the action.
+            return pair.reverse.owner == motion.pair.reverse.owner
+
+        return self.confirms_target(pair.reverse.owner, pair.terminal)
 
 
 class NativeHost:
@@ -1361,6 +1466,7 @@ class NativeHost:
         fd = sys.stdin.fileno()
         watch = GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR
         GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, watch, self.read_input, fd)
+        self.emit("group-select-ready", GROUP_SELECT_CAPABILITY_ID)
         self.loop.run()
 
     def read_input(self, _source, _condition, fd):
@@ -1376,7 +1482,7 @@ class NativeHost:
         self.stop()
         return GLib.SOURCE_REMOVE
 
-    def handle_command(self, kind, pairing_id, head=None, visit_token=None):
+    def handle_command(self, kind, pairing_id, head=None, visit_token=None, siblings=()):
         self.pairings.expire()
         if kind == "observe":
             self.start_observing(pairing_id)
@@ -1401,6 +1507,16 @@ class NativeHost:
         if kind == "select":
             self.natural.cancel_motion()
             self.select_terminal(pairing_id)
+            return
+        if kind == "select-group":
+            self.natural.cancel_motion()
+            self.select_group(pairing_id, siblings)
+            return
+        if kind == "cancel-select":
+            self.natural.cancel_motion(direction="terminal")
+            return
+        if kind == "verify-selection":
+            self.verify_selection(pairing_id, visit_token)
             return
         if self.pairings.has_id(pairing_id):
             return
@@ -1548,7 +1664,14 @@ class NativeHost:
         except GLib.Error:
             return False
 
-    def complete_motion(self, pair, direction):
+    def complete_motion(self, pair, direction, *, siblings=None, verification_token=None):
+        if siblings is not None:
+            self.complete_group_selection(pair, siblings)
+            return
+        if verification_token is not None:
+            self.acknowledge_selection(pair, verification_token)
+            return
+
         try:
             with self.accessibility.limit_automatic_queries():
                 if direction == "terminal":
@@ -1563,10 +1686,56 @@ class NativeHost:
             # The validated endpoints can still change before the effect.
             return
 
-    def activate_terminal(self, pair):
+    def verify_selection(self, pairing_id, verification_token):
+        pair = self.pairings.binding(pairing_id)
+        if pair is None or self.pairings.pending is not None:
+            return
+        if pair.automatic is not None:
+            self.natural.request_motion(pair, "browser", verification_token=verification_token)
+            return
+
+        self.acknowledge_selection(pair, verification_token)
+
+    def acknowledge_selection(self, pair, verification_token):
+        try:
+            with self.accessibility.limit_automatic_queries():
+                if self.accessibility.role(pair.terminal) != Atspi.Role.TERMINAL:
+                    return
+                if self.accessibility.focused_terminal_frame(pair.terminal) != pair.frame:
+                    return
+        except (GLib.Error, UncertainTree):
+            return
+
+        self.emit("selection-verified", pair.id, visit=verification_token)
+
+    def complete_group_selection(self, preferred, siblings):
+        if not self.confirms_target(preferred.reverse.owner, preferred.terminal):
+            return
+
+        try:
+            with self.accessibility.limit_automatic_queries():
+                if self.accessibility.can_select_group(preferred, siblings):
+                    self.activate_terminal(preferred, background_only=True)
+        except (GLib.Error, UncertainTree):
+            # A live set that cannot be established is not permission to switch.
+            return
+
+    def select_group(self, pairing_id, sibling_ids):
+        preferred = self.pairings.binding(pairing_id)
+        if self.pairings.pending is not None or preferred is None or preferred.reverse is None:
+            return
+
+        siblings = tuple(pair for sibling_id in sibling_ids if (pair := self.pairings.binding(sibling_id)) is not None)
+        if preferred.automatic is not None or any(pair.automatic is not None for pair in siblings):
+            self.natural.request_motion(preferred, "terminal", siblings=siblings)
+            return
+
+        self.complete_group_selection(preferred, siblings)
+
+    def activate_terminal(self, pair, *, background_only=False):
         self.automatic_echo_until = time.monotonic() + ECHO_SECONDS
         self.discard_passive_focus()
-        self.pairings.expect_reverse_echo(pair.terminal)
+        self.pairings.expect_reverse_echo(pair.terminal, background_only=background_only)
         self.ptyxis.select(pair.reverse)
 
 
@@ -1617,13 +1786,15 @@ class NativeHost:
             self.terminal_removed(reference)
             return
         if not enabled and state in ("focused", "active"):
-            terminal = self.pairings.last_terminal
-            pair = self.pairings.bound.get(terminal)
-            if pair is not None and pair.automatic is not None and reference in (pair.frame, pair.terminal):
+            pair = self.pairings.bound.get(self.pairings.last_terminal)
+            lost_frame = pair is not None and state == "active" and reference == pair.frame
+            lost_terminal_focus = (
+                state == "focused"
+                and reference == self.pairings.last_terminal
+                and (pair is None or pair.automatic is not None)
+            )
+            if lost_frame or lost_terminal_focus:
                 self.pairings.last_terminal = None
-            elif pair is None and reference == terminal:
-                self.pairings.last_terminal = None
-
         if state == "active" and (self.pairings.pending is not None or self.pairings.bound):
             self.record_state(self.active_frames, reference, enabled)
 
@@ -1714,8 +1885,13 @@ class NativeHost:
 
             with queries:
                 selection = self.accessibility.selection()
+                previous_terminal = self.pairings.last_terminal
                 selected = self.pairings.observe(selection, self.active_frames, self.focused_terminals, self.reverse_for)
-                if selected is not None and time.monotonic() >= self.automatic_echo_until:
+                if selection is not None and selection.terminal != previous_terminal:
+                    self.natural.cancel_motion()
+                    if selection.terminal not in self.pairings.bound:
+                        self.emit("selection-cleared", GROUP_SELECT_CAPABILITY_ID)
+                if selected is not None:
                     self.natural.request_motion(selected, "browser")
         except (GLib.Error, UncertainTree):
             # A disappearing or changing object is not evidence of a selection.
