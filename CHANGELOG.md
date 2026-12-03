@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.2
+
+- Start OMP on `main`, then switch the agent to a PR worktree. With the [OMP worktree integration](docs/linux-preview.md#let-matching-tabs-pair-automatically), natural pairing uses that checkout instead of the launch directory. This updates the Linux helper and adds an optional OMP plugin; the Firefox add-on is unchanged.
+
 ## 0.6.1
 
 - Stop advertising Android support. Tab Tether connects Firefox to a terminal on the same Linux desktop.

@@ -1,6 +1,9 @@
 import json
 import os
+import select
+import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -14,6 +17,34 @@ FIRST = "a" * 32
 SECOND = "b" * 32
 HEAD_REPO = "author/project"
 HEAD_REF = "topic/discovery"
+
+ENDPOINT_FIXTURE = """
+import os
+import socket
+import sys
+import time
+from contextlib import suppress
+from pathlib import Path
+
+response_file = Path(sys.argv[1])
+name = f"omp-tab-tether-{os.getpid()}.sock"
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+    server.bind(os.path.join(os.environ["XDG_RUNTIME_DIR"], name))
+    server.listen()
+    print("ready", flush=True)
+    while True:
+        connection, _ = server.accept()
+        with connection:
+            if not response_file.exists():
+                time.sleep(30)
+            else:
+                with suppress(BrokenPipeError):
+                    connection.sendall(response_file.read_bytes())
+"""
+
+
+def worktree_response(path):
+    return json.dumps(os.fspath(path), ensure_ascii=False).encode("utf-8")
 
 
 def start_ticks(pid):
@@ -87,6 +118,24 @@ class DiscoveryTests(unittest.TestCase):
         self.addCleanup(self.stop_session, process)
         self.make_record(instance, pid=process.pid)
         return process
+
+    def start_endpoint_session(self, checkout, instance, response):
+        response_file = self.workspace / f"{instance}.response"
+        if response is not None:
+            response_file.write_bytes(response)
+
+        process = subprocess.Popen(
+            [sys.executable, "-c", ENDPOINT_FIXTURE, response_file],
+            cwd=checkout,
+            stdout=subprocess.PIPE,
+        )
+        self.addCleanup(self.stop_session, process)
+        with process.stdout:
+            self.assertTrue(select.select([process.stdout], [], [], 2)[0], "endpoint did not start")
+            self.assertEqual(process.stdout.readline(), b"ready\n")
+
+        self.make_record(instance, pid=process.pid)
+        return process, response_file
 
     def stop_session(self, process):
         process.terminate()
@@ -183,7 +232,7 @@ class DiscoveryTests(unittest.TestCase):
         with patch.object(discovery, "MAX_DIRECTORY_ENTRIES", 1):
             self.assertEqual(discovery.snapshot_registrations(), {})
 
-    def test_batch_matches_distinct_linked_worktrees_without_using_pr_base_identity(self):
+    def test_missing_endpoints_still_match_distinct_linked_checkout_cwds(self):
         checkout = self.make_checkout()
         other_checkout = self.workspace / "other-worktree"
         self.git(checkout, "worktree", "add", "-b", "second-topic", other_checkout, "main")
@@ -209,6 +258,157 @@ class DiscoveryTests(unittest.TestCase):
             first_head: snapshot[FIRST],
             second_head: snapshot[SECOND],
         })
+
+    def test_sessions_launched_from_main_match_their_distinct_active_worktrees(self):
+        main = self.make_checkout()
+        first_checkout = self.workspace / "first worktree"
+        second_checkout = self.workspace / "second-worktree-🧭"
+        self.git(main, "switch", "main")
+        self.git(main, "worktree", "add", first_checkout, HEAD_REF)
+        self.git(main, "worktree", "add", "-b", "second-topic", second_checkout, "main")
+        self.git(second_checkout, "config", "branch.second-topic.remote", "fork")
+        self.start_endpoint_session(main, FIRST, worktree_response(first_checkout))
+        self.start_endpoint_session(main, SECOND, worktree_response(second_checkout))
+        snapshot = discovery.snapshot_registrations()
+        first_head = (HEAD_REPO, HEAD_REF, self.git(first_checkout, "rev-parse", "HEAD"))
+        second_head = (HEAD_REPO, "second-topic", self.git(second_checkout, "rev-parse", "HEAD"))
+
+        self.assertEqual(discovery.matching_registrations(snapshot, (first_head, second_head)), {
+            first_head: snapshot[FIRST],
+            second_head: snapshot[SECOND],
+        })
+
+    def test_moving_back_to_main_replaces_the_linked_worktree_match(self):
+        main = self.make_checkout()
+        linked = self.workspace / "linked"
+        self.git(main, "switch", "main")
+        self.git(main, "config", "branch.main.remote", "origin")
+        self.git(main, "worktree", "add", linked, HEAD_REF)
+        _, response_file = self.start_endpoint_session(main, FIRST, worktree_response(linked))
+        topic_head = (HEAD_REPO, HEAD_REF, self.git(linked, "rev-parse", "HEAD"))
+        main_head = ("upstream/project", "main", self.git(main, "rev-parse", "HEAD"))
+        heads = (topic_head, main_head)
+        snapshot = discovery.snapshot_registrations()
+        self.assertEqual(discovery.matching_registrations(snapshot, heads), {
+            topic_head: snapshot[FIRST],
+        })
+
+        response_file.write_bytes(worktree_response(main))
+
+        self.assertEqual(discovery.matching_registrations(snapshot, heads), {
+            main_head: snapshot[FIRST],
+        })
+
+    def test_two_endpoints_reporting_the_same_worktree_are_ambiguous(self):
+        main = self.make_checkout()
+        linked = self.workspace / "linked"
+        self.git(main, "switch", "main")
+        self.git(main, "worktree", "add", linked, HEAD_REF)
+        self.start_endpoint_session(main, FIRST, worktree_response(linked))
+        self.start_endpoint_session(main, SECOND, worktree_response(linked))
+        head = (HEAD_REPO, HEAD_REF, self.git(linked, "rev-parse", "HEAD"))
+        snapshot = discovery.snapshot_registrations()
+
+        self.assertEqual(discovery.matching_registrations(snapshot, (head,)), {})
+
+    def test_worktree_change_during_the_batch_can_invalidate_an_apparently_unique_match(self):
+        checkout = self.make_checkout()
+        _, first_response = self.start_endpoint_session(checkout, FIRST, b"null")
+        self.start_endpoint_session(checkout, SECOND, worktree_response(checkout))
+        snapshot = discovery.snapshot_registrations()
+        registrations = {
+            FIRST: snapshot[FIRST],
+            SECOND: snapshot[SECOND],
+        }
+        head = (HEAD_REPO, HEAD_REF, self.git(checkout, "rev-parse", "HEAD"))
+        self.assertEqual(discovery.matching_registrations(registrations, (head,)), {
+            head: snapshot[SECOND],
+        })
+
+        branch_repository = discovery._branch_repository
+
+        def move_first_session_to_the_checkout(config, branch):
+            first_response.write_bytes(worktree_response(checkout))
+            return branch_repository(config, branch)
+
+        with patch.object(discovery, "_branch_repository", side_effect=move_first_session_to_the_checkout):
+            self.assertEqual(discovery.matching_registrations(registrations, (head,)), {})
+
+    def test_null_endpoint_does_not_fall_back_to_a_matching_launch_checkout(self):
+        checkout = self.make_checkout()
+        self.start_endpoint_session(checkout, FIRST, b"null")
+        head = (HEAD_REPO, HEAD_REF, self.git(checkout, "rev-parse", "HEAD"))
+        snapshot = discovery.snapshot_registrations()
+
+        self.assertEqual(discovery.matching_registrations(snapshot, (head,)), {})
+
+    def test_invalid_endpoint_replies_do_not_fall_back_to_a_matching_launch_checkout(self):
+        checkout = self.make_checkout()
+        _, response_file = self.start_endpoint_session(checkout, FIRST, b"null")
+        head = (HEAD_REPO, HEAD_REF, self.git(checkout, "rev-parse", "HEAD"))
+        snapshot = discovery.snapshot_registrations()
+        invalid_responses = (
+            b"",
+            b'"\xff"',
+            b'"/incomplete',
+            b'"/one" "/two"',
+            b"{}",
+            b'"relative"',
+            b'"/any/../checkout"',
+            b'"/any\\u0000checkout"',
+            b'"/any\\ud800"',
+            b'"/' + b"a" * 4095 + b'"',
+            worktree_response(checkout) + b" " * 24578,
+        )
+
+        for response in invalid_responses:
+            with self.subTest(response=response[:40]):
+                response_file.write_bytes(response)
+                self.assertEqual(discovery.matching_registrations(snapshot, (head,)), {})
+
+    def test_stale_worktree_root_does_not_fall_back_to_a_matching_launch_checkout(self):
+        checkout = self.make_checkout()
+        missing_worktree = self.workspace / "removed-worktree"
+        self.start_endpoint_session(checkout, FIRST, worktree_response(missing_worktree))
+        head = (HEAD_REPO, HEAD_REF, self.git(checkout, "rev-parse", "HEAD"))
+        snapshot = discovery.snapshot_registrations()
+
+        self.assertEqual(discovery.matching_registrations(snapshot, (head,)), {})
+
+    def test_endpoint_served_by_the_wrong_process_is_not_trusted(self):
+        checkout = self.make_checkout()
+        expected_session = self.start_session(checkout, FIRST)
+        other_session, _ = self.start_endpoint_session(checkout, SECOND, worktree_response(checkout))
+        (self.registry / f"{SECOND}.json").unlink()
+        (self.runtime / f"omp-tab-tether-{other_session.pid}.sock").rename(
+            self.runtime / f"omp-tab-tether-{expected_session.pid}.sock"
+        )
+        head = (HEAD_REPO, HEAD_REF, self.git(checkout, "rev-parse", "HEAD"))
+        snapshot = discovery.snapshot_registrations()
+
+        self.assertEqual(discovery.matching_registrations(snapshot, (head,)), {})
+
+    def test_disconnected_endpoint_does_not_fall_back_to_a_matching_launch_checkout(self):
+        checkout = self.make_checkout()
+        session = self.start_session(checkout, FIRST)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(str(self.runtime / f"omp-tab-tether-{session.pid}.sock"))
+
+        head = (HEAD_REPO, HEAD_REF, self.git(checkout, "rev-parse", "HEAD"))
+        snapshot = discovery.snapshot_registrations()
+
+        self.assertEqual(discovery.matching_registrations(snapshot, (head,)), {})
+
+    def test_unresponsive_endpoint_is_bounded_by_the_match_deadline(self):
+        checkout = self.make_checkout()
+        self.start_endpoint_session(checkout, FIRST, None)
+        head = (HEAD_REPO, HEAD_REF, self.git(checkout, "rev-parse", "HEAD"))
+        snapshot = discovery.snapshot_registrations()
+
+        with patch.object(discovery, "MAX_MATCH_SECONDS", 0.1):
+            started = time.monotonic()
+            self.assertEqual(discovery.matching_registrations(snapshot, (head,)), {})
+            self.assertLess(time.monotonic() - started, 0.5)
 
     def test_duplicate_head_does_not_poison_a_distinct_head_in_the_same_batch(self):
         checkout = self.make_checkout()

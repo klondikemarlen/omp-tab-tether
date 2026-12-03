@@ -34,9 +34,16 @@ Links and preferences belong to the current session, not your Git history. Resta
 
 ### Let matching tabs pair automatically
 
-1. Use the current Tab Tether helper and matching Firefox add-on. Install the [Send Context plugin for Oh My Pi](https://github.com/klondikemarlen/omp-send-context#1-install-the-omp-plugin) (2.10.0 or later), then start a new Oh My Pi session in the pull request’s checkout. Leave Linux focus routing enabled; debug logging is not required.
-2. Choose **Enable natural pairing** and approve the optional browsing-activity permission. Visit the public PR and its matching terminal as you work. The first visit moves nothing. Later, return to those same tabs yourself. Two consistent visits can establish a link; you do not need to race between applications.
-3. Other views of that PR can now follow the linked terminal. A second terminal does not join just because it shares a checkout. If two terminals share the checkout, the local branch or commit differs from the published PR head, or the PR is private, pair the terminal explicitly instead.
+1. Install the [Send Context plugin for Oh My Pi](https://github.com/klondikemarlen/omp-send-context#1-install-the-omp-plugin) (2.10.0 or later) and leave Linux focus routing enabled. If you launch OMP directly in the PR checkout, no other OMP plugin is needed.
+2. **If you launch on `main` and the agent switches worktrees:** use the Linux helper **0.6.2 or newer**. Install [OMP Worktree Status](https://github.com/klondikemarlen/omp-worktree-status) if you don’t already use it, then install Tab Tether’s OMP plugin:
+
+   ```sh
+   omp plugin install github:klondikemarlen/omp-tab-tether
+   ```
+
+   Start a fresh OMP process. When a successful Bash command selects a PR worktree, the helper can match the checkout shown by Worktree Status. It doesn’t guess from other worktrees in the repository. The Firefox add-on does not need to be reinstalled for this feature; restart Firefox after upgrading the helper so it starts the new version.
+3. Choose **Enable natural pairing** in Firefox and approve the optional permission. Visit the public PR and its matching terminal as you work. The first visit moves nothing. Later, return to those same tabs yourself. Two consistent visits can establish a link; you do not need to race between applications.
+4. Other views of that PR can now follow the linked terminal. If two sessions report the same checkout, the branch or commit differs from the published PR head, or the PR is private, pair the terminal explicitly instead.
 
 ### Troubleshoot a pair (Firefox extension 0.2.0 or newer)
 

@@ -16,7 +16,7 @@ Keep your place when reviewing a GitHub pull request. If Firefox is showing a co
 2. Within 30 seconds, switch to the Ptyxis tab you want to link.
 3. Reopen the panel. **Paired in both directions** means selecting either tab shows its partner without moving keyboard focus. To link a second terminal, choose **Add another terminal**.
 
-Manual pairing works with private pull requests and needs no extra plugin. To learn pairs for public pull requests instead, install the [Send Context plugin](https://github.com/klondikemarlen/omp-send-context#1-install-the-omp-plugin) (2.10.0 or later) for the **Oh My Pi** terminal coding agent. Start a new Oh My Pi session in the pull request’s checkout. Choose **Enable natural pairing** in Firefox and approve the permission. Two separate visits to the same pull request and matching terminal can link them. If two terminals match, pair them manually.
+Manual pairing works with private pull requests and needs no extra plugin. To learn pairs for public pull requests instead, install the [Send Context plugin](https://github.com/klondikemarlen/omp-send-context#1-install-the-omp-plugin) (2.10.0 or later) for **Oh My Pi**. Start a session in the pull request’s checkout, or [set up worktree tracking](https://github.com/klondikemarlen/omp-tab-tether/blob/main/docs/linux-preview.md#let-matching-tabs-pair-automatically) if you start on `main`. Choose **Enable natural pairing** in Firefox and approve the permission. Two separate visits to the same pull request and matching terminal can link them. If two terminals match, pair them manually.
 
 **Why Firefox asks for permissions**
 

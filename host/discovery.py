@@ -4,10 +4,13 @@ import json
 import os
 import re
 import selectors
+import socket
 import stat
+import struct
 import subprocess
 import time
 from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +23,11 @@ PROC_ROOT = Path("/proc")
 MAX_DIRECTORY_ENTRIES = 512
 MAX_REGISTRATION_BYTES = 512
 MAX_MATCH_SECONDS = 1
+MAX_WORKTREE_PATH_BYTES = 4095
+MAX_WORKTREE_RESPONSE_BYTES = MAX_WORKTREE_PATH_BYTES * 6 + 2
+PEER_CREDENTIALS = struct.Struct("iII")
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+MISSING_WORKTREE_ENDPOINT = object()
 MAX_GIT_OUTPUT = 64 * 1024
 GIT_ENV = {
     "PATH": "/usr/bin:/bin",
@@ -60,23 +68,10 @@ class IncompleteWorktreeInspection(Exception):
 
 def snapshot_registrations() -> dict[str, Registration]:
     """Read a bounded snapshot of live registrations, including unfocused sessions."""
-    runtime_path = os.environ.get("XDG_RUNTIME_DIR", "")
-    if not os.path.isabs(runtime_path):
-        return {}
-
-    runtime_path = Path(runtime_path)
-    if ".." in runtime_path.parts:
-        return {}
-
     uid = os.getuid()
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
-        runtime_fd = os.open(runtime_path, flags)
-        try:
-            if not _is_private(os.fstat(runtime_fd), uid, 0o700):
-                return {}
-
-            registry_fd = os.open(REGISTRY_NAME, flags, dir_fd=runtime_fd)
+        with _private_runtime_directory(uid) as runtime_fd:
+            registry_fd = os.open(REGISTRY_NAME, DIRECTORY_FLAGS, dir_fd=runtime_fd)
             try:
                 if not _is_private(os.fstat(registry_fd), uid, 0o700):
                     return {}
@@ -84,9 +79,7 @@ def snapshot_registrations() -> dict[str, Registration]:
                 return _read_registry(registry_fd, uid)
             finally:
                 os.close(registry_fd)
-        finally:
-            os.close(runtime_fd)
-    except OSError:
+    except (OSError, IncompleteWorktreeInspection):
         return {}
 
 
@@ -113,26 +106,17 @@ def matching_registrations(
     if not requested_heads or not registrations:
         return {}
 
-    matches = {}
-    inspected_directories = {}
     deadline = time.monotonic() + MAX_MATCH_SECONDS
+    uid = os.getuid()
     try:
-        for registration in registrations.values():
-            checkout = _registered_checkout(registration, requested_revisions, inspected_directories, deadline)
-            if checkout is None:
-                continue
+        with _private_runtime_directory(uid) as runtime_fd:
+            matches = _match_checkouts(
+                registrations.values(), requested_heads, requested_revisions, runtime_fd, uid, deadline
+            )
 
-            if checkout not in requested_heads:
-                continue
-
-            if checkout in matches:
-                matches[checkout] = None
-            else:
-                matches[checkout] = registration
+        if not matches or snapshot_registrations() != registrations or time.monotonic() >= deadline:
+            return {}
     except (OSError, IncompleteWorktreeInspection):
-        return {}
-
-    if not matches or snapshot_registrations() != registrations:
         return {}
 
     return {
@@ -141,6 +125,52 @@ def matching_registrations(
         if registration is not None
         for head in requested_heads[normalized_head]
     }
+
+
+def _match_checkouts(registrations, requested_heads, requested_revisions, runtime_fd, uid, deadline):
+    matches = {}
+    observations = {}
+    inspected_directories = {}
+
+    for registration in registrations:
+        if not _is_live(registration, uid):
+            continue
+
+        worktree = _read_active_worktree(runtime_fd, registration.pid, uid, deadline)
+        directory = _checkout_directory(registration.pid, worktree)
+        checkout, identity = _inspect_session_directory(
+            directory, requested_revisions, inspected_directories, deadline
+        )
+        observations[registration] = worktree, identity
+
+        if checkout not in requested_heads:
+            continue
+        if checkout in matches:
+            matches[checkout] = None
+        else:
+            matches[checkout] = registration
+
+    # A session that did not match initially could now make another match ambiguous.
+    if any(registration is not None for registration in matches.values()):
+        _validate_checkout_observations(observations, runtime_fd, uid, deadline)
+
+    return matches
+
+
+@contextmanager
+def _private_runtime_directory(uid):
+    runtime_path = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+    if not runtime_path.is_absolute() or ".." in runtime_path.parts:
+        raise IncompleteWorktreeInspection
+
+    runtime_fd = os.open(runtime_path, DIRECTORY_FLAGS)
+    try:
+        if not _is_private(os.fstat(runtime_fd), uid, 0o700):
+            raise IncompleteWorktreeInspection
+
+        yield runtime_fd
+    finally:
+        os.close(runtime_fd)
 
 
 def _read_registry(registry_fd, uid):
@@ -243,27 +273,103 @@ def _is_live(registration, uid):
     )
 
 
-def _registered_checkout(registration, requested_revisions, inspected_directories, deadline):
-    if time.monotonic() >= deadline:
+# The wire format is shared with omp/worktree-endpoint.js.
+def _read_active_worktree(runtime_fd, pid, uid, deadline):
+    _remaining_match_time(deadline)
+    name = f"omp-tab-tether-{pid}.sock"
+    try:
+        metadata = os.stat(name, dir_fd=runtime_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return MISSING_WORKTREE_ENDPOINT
+
+    if not stat.S_ISSOCK(metadata.st_mode) or metadata.st_uid != uid:
         raise IncompleteWorktreeInspection
 
-    uid = os.getuid()
-    if not _is_live(registration, uid):
+    # Resolve the endpoint through the already-validated private runtime directory.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as endpoint:
+        endpoint.settimeout(_remaining_match_time(deadline))
+        endpoint.connect(f"/proc/self/fd/{runtime_fd}/{name}")
+        peer_pid, peer_uid, _ = PEER_CREDENTIALS.unpack(
+            endpoint.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEER_CREDENTIALS.size)
+        )
+        if peer_pid != pid or peer_uid != uid:
+            raise IncompleteWorktreeInspection
+
+        response = _read_worktree_response(endpoint, deadline)
+
+    try:
+        worktree = json.loads(response.decode("utf-8"))
+        if worktree is None:
+            return None
+        if not isinstance(worktree, str) or "\0" in worktree:
+            raise IncompleteWorktreeInspection
+        if len(worktree.encode("utf-8")) > MAX_WORKTREE_PATH_BYTES:
+            raise IncompleteWorktreeInspection
+    except (ValueError, RecursionError) as error:
+        raise IncompleteWorktreeInspection from error
+
+    if not os.path.isabs(worktree) or ".." in Path(worktree).parts:
+        raise IncompleteWorktreeInspection
+
+    return worktree
+
+
+def _read_worktree_response(endpoint, deadline):
+    response = bytearray()
+    while len(response) <= MAX_WORKTREE_RESPONSE_BYTES:
+        endpoint.settimeout(_remaining_match_time(deadline))
+        chunk = endpoint.recv(min(4096, MAX_WORKTREE_RESPONSE_BYTES + 1 - len(response)))
+        if not chunk:
+            return response
+
+        response.extend(chunk)
+
+    raise IncompleteWorktreeInspection
+
+
+def _remaining_match_time(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise IncompleteWorktreeInspection
+
+    return remaining
+
+
+def _checkout_directory(pid, worktree):
+    if worktree is MISSING_WORKTREE_ENDPOINT:
+        return PROC_ROOT / str(pid) / "cwd"
+    if worktree is None:
         return None
 
-    cwd_link = PROC_ROOT / str(registration.pid) / "cwd"
-    cwd_fd = os.open(cwd_link, os.O_PATH | os.O_DIRECTORY)
+    return Path(worktree)
+
+
+def _inspect_session_directory(directory, requested_revisions, inspected_directories, deadline):
+    if directory is None:
+        return None, None
+
+    cwd_fd = os.open(directory, os.O_PATH | os.O_DIRECTORY)
     try:
         directory_identity = _directory_identity(os.fstat(cwd_fd))
         if directory_identity not in inspected_directories:
             inspected_directories[directory_identity] = _inspect_checkout(cwd_fd, requested_revisions, deadline)
 
-        if directory_identity != _directory_identity(cwd_link.stat()) or not _is_live(registration, uid):
-            raise IncompleteWorktreeInspection
-
-        return inspected_directories[directory_identity]
+        return inspected_directories[directory_identity], directory_identity
     finally:
         os.close(cwd_fd)
+
+
+def _validate_checkout_observations(observations, runtime_fd, uid, deadline):
+    for registration, (worktree, identity) in observations.items():
+        current_worktree = _read_active_worktree(runtime_fd, registration.pid, uid, deadline)
+        if current_worktree != worktree:
+            raise IncompleteWorktreeInspection
+
+        directory = _checkout_directory(registration.pid, worktree)
+        if directory is not None and _directory_identity(directory.stat()) != identity:
+            raise IncompleteWorktreeInspection
+        if not _is_live(registration, uid):
+            raise IncompleteWorktreeInspection
 
 
 def _directory_identity(directory):
