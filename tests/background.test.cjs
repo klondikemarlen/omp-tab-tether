@@ -1053,6 +1053,66 @@ test("verified terminal selection leaves a same-PR view that became visible duri
   assert.equal(firefox.tabs.get(2).active, true)
 })
 
+test("an inaccessible last-used private window does not retarget its remembered regular window", async () => {
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+    prTab(2, secondPr),
+  ])
+  const terminal = await firefox.pair(1)
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  firefox.selectTab(2)
+  const { action, actionToken } = firefox.getPopupState(2)
+  firefox.focusPrivateWindowWithoutAccess(20)
+  connection.chooseTerminal(terminal)
+  await setImmediate()
+
+  assert.equal(await firefox.runPairingAction(2, action, actionToken), false)
+  assert.deepEqual(connection.sent.map(({ type }) => type), ["arm"])
+  assert.deepEqual(firefox.activations, [])
+  assert.equal(firefox.tabs.get(2).active, true)
+
+  firefox.selectTab(2)
+  connection.chooseTerminal(terminal)
+  await setImmediate()
+
+  const proof = connection.sent.at(-1)
+  assert.equal(proof.type, "verify-selection")
+  connection.receive.emit("selection-verified", terminal, {
+    visit: proof.visit,
+  })
+  await setImmediate()
+  assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
+})
+
+test("verified terminal selection rechecks for an inaccessible private window before switching", async () => {
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+    prTab(2, secondPr),
+  ])
+  const terminal = await firefox.pair(1)
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  firefox.selectTab(2)
+  connection.chooseTerminal(terminal)
+  await setImmediate()
+  const proof = connection.sent.at(-1)
+  assert.equal(proof.type, "verify-selection")
+
+  const resumeLookup = firefox.pauseLookup(1)
+  connection.receive.emit("selection-verified", terminal, {
+    visit: proof.visit,
+  })
+  await setImmediate()
+  firefox.focusPrivateWindowWithoutAccess(20)
+  firefox.focusWindow(-1)
+  resumeLookup()
+  await setImmediate()
+
+  assert.deepEqual(firefox.activations, [])
+  assert.equal(firefox.tabs.get(2).active, true)
+})
+
 test("a deferred automatic echo neither cancels newer Firefox intent nor updates manual history", async () => {
   const firefox = await openFirefox([
     prTab(1, firstPr),
@@ -2414,6 +2474,7 @@ async function openFirefox(tabList, {
   const activations = []
   const connections = []
   const pausedLookups = new Map()
+  const inaccessiblePrivateWindows = new Set()
   const pendingTimers = new Map()
   const requests = []
   const onPermissionAdded = extensionEvent()
@@ -2422,6 +2483,7 @@ async function openFirefox(tabList, {
   let elapsedMs = 0
   let uuidCount = 0
   let focusedWindowId
+  let lastFocusedWindowId
   let pendingAutomaticEvents = null
 
   const onCreated = extensionEvent()
@@ -2514,6 +2576,23 @@ async function openFirefox(tabList, {
           focused: windowId === focusedWindowId,
         }
       },
+      async getLastFocused({ populate }) {
+        if (inaccessiblePrivateWindows.has(lastFocusedWindowId)) {
+          throw new Error("Invalid window")
+        }
+
+        const window = {
+          id: lastFocusedWindowId,
+        }
+        if (populate) {
+          window.tabs = [...tabs.values()]
+            .filter((tab) => tab.windowId === lastFocusedWindowId)
+            .map((tab) => ({
+              ...tab,
+            }))
+        }
+        return window
+      },
     },
     tabs: {
       onUpdated,
@@ -2595,7 +2674,12 @@ async function openFirefox(tabList, {
   function focusWindow(windowId) {
     if (focusedWindowId !== windowId) {
       focusedWindowId = windowId
-      onFocusChanged.emit(windowId)
+      if (windowId >= 0) lastFocusedWindowId = windowId
+      if (inaccessiblePrivateWindows.has(windowId)) {
+        onFocusChanged.emit(-1)
+      } else {
+        onFocusChanged.emit(windowId)
+      }
     }
   }
 
@@ -2642,6 +2726,10 @@ async function openFirefox(tabList, {
     connections,
     requests,
     focusWindow,
+    focusPrivateWindowWithoutAccess(windowId) {
+      inaccessiblePrivateWindows.add(windowId)
+      focusWindow(windowId)
+    },
     setNaturalPairingEnabled: background.setNaturalPairingEnabled,
     grantNaturalPairingPermission() {
       hasNaturalPairingPermission = true

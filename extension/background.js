@@ -495,10 +495,7 @@ async function getPopupActionTarget(tabId, actionToken) {
   const target = eligibleTabs.get(tabId)
   if (!isPopupActionTarget(target, actionToken)) return null
 
-  const [activeTab] = await browser.tabs.query({
-    active: true,
-    lastFocusedWindow: true,
-  })
+  const activeTab = await readLastFocusedFirefoxView()
   if (
     activeTab?.id !== tabId ||
     !isPopupActionTarget(target, actionToken) ||
@@ -1264,12 +1261,14 @@ async function showPairedTab(pair) {
   const version = ++selectionVersion
   pendingBrowserRestore = null
   const { group } = pair
-  const windowId = lastFirefoxWindowId
-  if (windowId === undefined || !group.views.size) return
+  if (!group.views.size) return
 
-  const selectedView = await readActiveFirefoxView(windowId)
+  const selectedView = await readLastFocusedFirefoxView()
   if (!isCurrentTerminalSelection(pair, version)) return
   if (!shouldRestoreFirefoxView(selectedView, group)) return
+
+  const { windowId } = selectedView
+  lastFirefoxWindowId = windowId
 
   const preferredViews = [...group.views].sort((left, right) => right.manualOrder - left.manualOrder)
   for (const target of preferredViews) {
@@ -1292,9 +1291,13 @@ async function showPairedTab(pair) {
 
     // Older helpers lack foreground proof; both Firefox focus checks still apply.
     const isWindowFocused = await legacyWindowFocus
+    if (isWindowFocused) return
+
+    const currentView = await readLastFocusedFirefoxView()
     if (
       isCurrentTerminalSelection(pair, version) &&
-      !isWindowFocused &&
+      currentView?.windowId === windowId &&
+      shouldRestoreFirefoxView(currentView, group) &&
       activationWindowId !== tab.windowId &&
       eligibleTabs.get(tab.id) === target &&
       target.revision === revision &&
@@ -1307,13 +1310,14 @@ async function showPairedTab(pair) {
   }
 }
 
-async function readActiveFirefoxView(windowId) {
+async function readLastFocusedFirefoxView() {
   try {
-    const [tab] = await browser.tabs.query({
-      active: true,
-      windowId,
+    // The browser's actual last-used window may be inaccessible. A tab query
+    // with lastFocusedWindow silently falls back to an accessible window.
+    const window = await browser.windows.getLastFocused({
+      populate: true,
     })
-    return tab
+    return window.tabs?.find((tab) => tab.active)
   } catch {
     return null
   }
@@ -1347,9 +1351,8 @@ function requestVerifiedBrowserRestore(pair, target, windowId, version) {
   })
 }
 
-function isCurrentBrowserRestore({ pair, target, windowId, version, revision, deadline }) {
+function isCurrentBrowserRestore({ pair, target, version, revision, deadline }) {
   return isCurrentTerminalSelection(pair, version) &&
-    lastFirefoxWindowId === windowId &&
     eligibleTabs.get(target.tabId) === target &&
     target.revision === revision &&
     isLiveTarget(target) &&
@@ -1368,10 +1371,11 @@ async function finishVerifiedBrowserRestore(id, visit) {
   const tab = await readLiveTab(target)
   if (!tab || tab.active || !isCurrentBrowserRestore(restore)) return
 
-  const selectedView = await readActiveFirefoxView(windowId)
+  const selectedView = await readLastFocusedFirefoxView()
   if (
     !tabMatchesTarget(tab, target) ||
     !isCurrentBrowserRestore(restore) ||
+    selectedView?.windowId !== windowId ||
     !shouldRestoreFirefoxView(selectedView, pair.group)
   ) {
     return
