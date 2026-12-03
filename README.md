@@ -10,7 +10,7 @@ You need desktop Firefox 140 or later and Ptyxis on the same Linux desktop. GNOM
 2. **Add Tab Tether to Firefox.** Open [OMP Tab Tether on Firefox Add-ons](https://addons.mozilla.org/firefox/addon/omp-tab-tether/). If the listing is unavailable, [load the temporary preview included with the helper](docs/linux-preview.md#pair-tabs-in-firefox). Snap and Flatpak Firefox need [an extra setup step](docs/linux-preview.md#install-the-companion-helper).
 3. **Link your first terminal.** Open a GitHub pull request, choose **OMP Tab Tether → Pair with terminal** from the Firefox Extensions menu, then select the matching Ptyxis tab within 30 seconds. Reopen the panel: **Paired in both directions** means selecting either tab shows its partner.
 
-See the [Linux guide](docs/linux-preview.md) to install from source, link more terminals, or remove a link.
+See the [Linux guide](docs/linux-preview.md) to install from source, link more terminals, or remove a link. If you start Oh My Pi on `main` and move into a PR worktree, [set up natural pairing for that workflow](docs/linux-preview.md#let-matching-tabs-pair-automatically).
 
 ## Why Firefox asks for permissions
 
