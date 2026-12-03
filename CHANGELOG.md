@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.1
+
+- Stop advertising Android support. Tab Tether connects Firefox to a terminal on the same Linux desktop.
+
 ## 0.6.0
 
 - Keep the current commit or diff open when selecting another terminal for the same PR. If the other app shows a different PR, return to the last view or linked terminal you selected manually.

@@ -1,8 +1,10 @@
 # OMP Tab Tether
 
-Pair Firefox pull request tabs with their corresponding Ptyxis terminals.
+Switch to a linked Ptyxis terminal tab on Linux and Firefox shows its GitHub pull request. If you’re already reviewing a commit from that pull request, Firefox leaves it on screen. Your keyboard focus stays where you put it.
 
-- [Try the unsigned Linux preview](docs/linux-preview.md): prerequisites, pairing, privacy, and removal.
+**The Firefox add-on needs a companion helper on the same Linux desktop.** On Ubuntu 26.04, [install the `omp-tab-tether` package from the project’s Open Build Service (OBS) APT repository](docs/obs-apt.md#configure-apt). The old Launchpad PPA is not the current package source.
+
+- [Set up Firefox and link your first terminal](docs/linux-preview.md). Manual pairing does not require Oh My Pi or the Send Context plugin.
 - [Sign a future Firefox release](docs/firefox-signing.md): maintainer workflow for the listed add-on.
 - [Changelog](CHANGELOG.md)
 
