@@ -63,7 +63,7 @@ class FocusProducerTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-    def start_session(self):
+    def start_session(self, output=None):
         runtime = os.environ.get("TAB_TETHER_JS_RUNTIME") or shutil.which("node")
         self.assertIsNotNone(runtime, "Node or TAB_TETHER_JS_RUNTIME is required for the OMP producer fixture")
         self.master, slave = pty.openpty()
@@ -73,7 +73,7 @@ class FocusProducerTests(unittest.TestCase):
             self.session = subprocess.Popen(
                 [runtime, "--input-type=module", "-e", SESSION_FIXTURE, ENDPOINT_URL],
                 stdin=slave,
-                stdout=slave,
+                stdout=slave if output is None else output,
                 stderr=subprocess.PIPE,
                 bufsize=0,
             )
@@ -165,6 +165,15 @@ class FocusProducerTests(unittest.TestCase):
         os.write(self.master, b"exit")
         self.assertEqual(self.read_mode(), FOCUS_OFF)
         self.assertEqual(self.session.wait(timeout=2), 0)
+
+    def test_focus_reaches_input_terminal_when_omp_redirects_output_to_its_log(self):
+        with tempfile.TemporaryFile() as log:
+            self.start_session(output=log)
+            self.assertEqual(self.read_mode(), FOCUS_ON)
+            (initial,) = discovery.snapshot_registrations().values()
+            self.send_input(b"\x1b[I")
+            self.assertEqual(self.wait_for_focus(initial.instance, 1).sequence, 1)
+            self.assertEqual(log.tell(), 0)
 
     def test_unsafe_registry_is_not_followed_and_does_not_enable_focus_reporting(self):
         outside_registry = self.runtime / "outside"

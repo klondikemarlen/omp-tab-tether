@@ -1,6 +1,7 @@
-import { writeSync } from "node:fs"
+import { closeSync, constants, openSync, writeSync } from "node:fs"
 import { performance } from "node:perf_hooks"
 import process from "node:process"
+import { isatty } from "node:tty"
 
 const ENABLE_FOCUS_REPORTS = "\x1b[?1004h"
 const DISABLE_FOCUS_REPORTS = "\x1b[?1004l"
@@ -41,11 +42,18 @@ export function watchTerminalFocus(recordFocus) {
 }
 
 function writeMode(sequence) {
+  // Stock OMP can redirect fd 1 to its log while the TUI owns the terminal on fd 0.
+  if (!isatty(process.stdin.fd)) return false
+
+  let terminal
   try {
-    writeSync(process.stdout.fd, sequence)
+    terminal = openSync(`/proc/self/fd/${process.stdin.fd}`, constants.O_WRONLY | constants.O_NOCTTY)
+    writeSync(terminal, sequence)
     return true
   } catch {
     return false
+  } finally {
+    if (terminal !== undefined) closeSync(terminal)
   }
 }
 

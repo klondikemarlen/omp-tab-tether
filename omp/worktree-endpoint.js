@@ -25,7 +25,7 @@ function worktreeEndpointExtension(omp) {
   function start(_event, ctx) {
     transition = transition.then(async () => {
       endpoint ??= await openEndpoint(() => focus?.arm())
-      if (!endpoint || ctx?.mode !== "tui" || !process.stdin.isTTY || !process.stdout.isTTY) return
+      if (!endpoint || ctx?.mode !== "tui" || !process.stdin.isTTY) return
 
       if (!focus) {
         registration = await openFocusRegistration(endpoint.path)
