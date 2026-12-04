@@ -35,6 +35,8 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
     while True:
         connection, _ = server.accept()
         with connection:
+            if connection.recv(1) != b"W":
+                continue
             if not response_file.exists():
                 time.sleep(30)
             else:
@@ -59,7 +61,7 @@ class DiscoveryTests(unittest.TestCase):
         self.workspace = Path(workspace.name)
         self.runtime = self.workspace / "runtime"
         self.runtime.mkdir(mode=0o700)
-        self.registry = self.runtime / "omp-terminal-focus-v1"
+        self.registry = self.runtime / "omp-tab-tether-focus-v1"
         self.registry.mkdir(mode=0o700)
         environment = patch.dict(os.environ, {
             "XDG_RUNTIME_DIR": str(self.runtime),
@@ -114,6 +116,10 @@ class DiscoveryTests(unittest.TestCase):
         return checkout
 
     def start_session(self, checkout, instance):
+        process, _ = self.start_endpoint_session(checkout, instance, worktree_response(checkout))
+        return process
+
+    def start_session_without_endpoint(self, checkout, instance):
         process = subprocess.Popen(["/usr/bin/sleep", "30"], cwd=checkout)
         self.addCleanup(self.stop_session, process)
         self.make_record(instance, pid=process.pid)
@@ -152,6 +158,17 @@ class DiscoveryTests(unittest.TestCase):
         self.make_record(FIRST, focus_ns=focus_ns, sequence=3)
         registration = discovery.snapshot_registrations()[FIRST]
         self.assertEqual((registration.focus_ns, registration.sequence), (focus_ns, 3))
+
+    def test_send_context_registrations_do_not_enter_tab_tether_discovery(self):
+        self.make_record(FIRST)
+        send_context_registry = self.runtime / "omp-terminal-focus-v1"
+        send_context_registry.mkdir(mode=0o700)
+        self.make_record(SECOND).rename(send_context_registry / f"{SECOND}.json")
+
+        self.assertEqual(set(discovery.snapshot_registrations()), {FIRST})
+
+        (self.registry / f"{FIRST}.json").unlink()
+        self.assertEqual(discovery.snapshot_registrations(), {})
 
     def test_reused_pid_does_not_validate_a_registration_from_another_epoch(self):
         old_epoch = str(int(start_ticks(os.getpid())) + 1)
@@ -232,7 +249,7 @@ class DiscoveryTests(unittest.TestCase):
         with patch.object(discovery, "MAX_DIRECTORY_ENTRIES", 1):
             self.assertEqual(discovery.snapshot_registrations(), {})
 
-    def test_missing_endpoints_still_match_distinct_linked_checkout_cwds(self):
+    def test_worktree_endpoints_match_only_exact_heads_in_distinct_linked_checkouts(self):
         checkout = self.make_checkout()
         other_checkout = self.workspace / "other-worktree"
         self.git(checkout, "worktree", "add", "-b", "second-topic", other_checkout, "main")
@@ -258,6 +275,14 @@ class DiscoveryTests(unittest.TestCase):
             first_head: snapshot[FIRST],
             second_head: snapshot[SECOND],
         })
+
+    def test_registration_without_endpoint_does_not_fall_back_to_launch_checkout(self):
+        checkout = self.make_checkout()
+        self.start_session_without_endpoint(checkout, FIRST)
+        head = (HEAD_REPO, HEAD_REF, self.git(checkout, "rev-parse", "HEAD"))
+        snapshot = discovery.snapshot_registrations()
+
+        self.assertEqual(discovery.matching_registrations(snapshot, (head,)), {})
 
     def test_sessions_launched_from_main_match_their_distinct_active_worktrees(self):
         main = self.make_checkout()
@@ -377,7 +402,7 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_endpoint_served_by_the_wrong_process_is_not_trusted(self):
         checkout = self.make_checkout()
-        expected_session = self.start_session(checkout, FIRST)
+        expected_session = self.start_session_without_endpoint(checkout, FIRST)
         other_session, _ = self.start_endpoint_session(checkout, SECOND, worktree_response(checkout))
         (self.registry / f"{SECOND}.json").unlink()
         (self.runtime / f"omp-tab-tether-{other_session.pid}.sock").rename(
@@ -390,7 +415,7 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_disconnected_endpoint_does_not_fall_back_to_a_matching_launch_checkout(self):
         checkout = self.make_checkout()
-        session = self.start_session(checkout, FIRST)
+        session = self.start_session_without_endpoint(checkout, FIRST)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
             server.bind(str(self.runtime / f"omp-tab-tether-{session.pid}.sock"))
 

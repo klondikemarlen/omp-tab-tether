@@ -4,8 +4,13 @@ import { createServer } from "node:net"
 import { dirname, isAbsolute } from "node:path"
 import process from "node:process"
 
+import { openFocusRegistration } from "./focus-registration.js"
+import { watchTerminalFocus } from "./terminal-focus.js"
+
 const ACTIVE_WORKTREE_CONTEXT = Symbol.for("omp-worktree-status.active-worktree-context")
 // The wire format and bounds are shared with host/discovery.py.
+const WORKTREE_REQUEST = 0x57 // W
+const ARM_FOCUS_REQUEST = 0x46 // F
 const MAX_SOCKET_PATH_BYTES = 107
 const MAX_WORKTREE_BYTES = 4095
 const MAX_CONNECTIONS = 16
@@ -13,17 +18,32 @@ const CONNECTION_TIMEOUT_MS = 1_000
 
 function worktreeEndpointExtension(omp) {
   let endpoint
+  let registration
+  let focus
   let transition = Promise.resolve()
 
-  function start() {
+  function start(_event, ctx) {
     transition = transition.then(async () => {
-      endpoint ??= await openEndpoint()
+      endpoint ??= await openEndpoint(() => focus?.arm())
+      if (!endpoint || ctx?.mode !== "tui" || !process.stdin.isTTY || !process.stdout.isTTY) return
+
+      if (!focus) {
+        registration = await openFocusRegistration(endpoint.path)
+        if (!registration) return
+
+        focus = watchTerminalFocus(registration.recordFocus)
+      }
+      focus.arm()
     })
     return transition
   }
 
   function shutdown() {
     transition = transition.then(async () => {
+      focus?.close()
+      focus = undefined
+      await registration?.retire()
+      registration = undefined
       await endpoint?.close()
       endpoint = undefined
     })
@@ -37,7 +57,9 @@ function worktreeEndpointExtension(omp) {
 
 function privateSocketPath() {
   const runtimeDir = process.env.XDG_RUNTIME_DIR
-  if (process.platform !== "linux" || !runtimeDir || !isAbsolute(runtimeDir)) return
+  if (process.platform !== "linux" || !runtimeDir || !isAbsolute(runtimeDir) || runtimeDir.split("/").includes("..")) {
+    return
+  }
 
   const socketPath = `${runtimeDir.replace(/\/+$/, "")}/omp-tab-tether-${process.pid}.sock`
   if (Buffer.byteLength(socketPath) > MAX_SOCKET_PATH_BYTES) return
@@ -52,7 +74,7 @@ function privateSocketPath() {
   return socketPath
 }
 
-async function openEndpoint() {
+async function openEndpoint(armFocus) {
   const path = privateSocketPath()
   if (!path) return
 
@@ -70,7 +92,19 @@ async function openEndpoint() {
     socket.once("error", () => socket.destroy())
     socket.unref()
     socket.setTimeout(CONNECTION_TIMEOUT_MS, () => socket.destroy())
-    sendActiveWorktree(socket)
+    socket.once("data", (request) => {
+      if (request.length !== 1) {
+        socket.destroy()
+      } else if (request[0] === WORKTREE_REQUEST) {
+        sendActiveWorktree(socket)
+      } else if (request[0] === ARM_FOCUS_REQUEST) {
+        armFocus()
+        socket.end(() => socket.destroy())
+      } else {
+        socket.destroy()
+      }
+    })
+    socket.resume()
   })
 
   try {
@@ -91,6 +125,7 @@ async function openEndpoint() {
 
   server.unref()
   return {
+    path,
     close() {
       return new Promise((resolve) => {
         server.close(resolve)

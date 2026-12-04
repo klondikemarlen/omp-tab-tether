@@ -44,6 +44,16 @@ test("a missing provider preserves launch cwd but a non-Git context reports null
   assert.equal(await readResponse(path), "null")
 })
 
+test("a headless session serves its checkout socket without registering terminal focus", async (t) => {
+  const { emit, path, runtimeDir } = await makeSession(t)
+  await emit("session_start", {
+    mode: "rpc",
+  })
+
+  assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
+  assert.deepEqual(readdirSync(runtimeDir), [`omp-tab-tether-${process.pid}.sock`])
+})
+
 test("session switch keeps the listener serving the new context, and shutdown removes it", async (t) => {
   const { emit, path } = await makeSession(t)
   await emit("session_start")
@@ -82,7 +92,7 @@ test("shutdown racing session startup leaves no socket behind", async (t) => {
 test("a socket pathname collision leaves the existing listener alone through shutdown", async (t) => {
   const { emit, path } = await makeSession(t)
   const otherServer = createServer((socket) => {
-    socket.end('"/checkout/other"', () => socket.destroy())
+    socket.once("data", () => socket.end('"/checkout/other"', () => socket.destroy()))
   })
   await new Promise((resolve, reject) => {
     otherServer.once("error", reject)
@@ -152,7 +162,7 @@ async function makeSession(t) {
   const runtimeDir = mkdtempSync("/tmp/tab-tether-")
   const path = join(runtimeDir, `omp-tab-tether-${process.pid}.sock`)
   const handlers = new Map()
-  const emit = (event) => handlers.get(event)()
+  const emit = (event, ctx) => handlers.get(event)(undefined, ctx)
 
   process.env.XDG_RUNTIME_DIR = runtimeDir
   delete globalThis[contextKey]
@@ -191,6 +201,7 @@ async function makeSession(t) {
 function readResponse(path) {
   return new Promise((resolve, reject) => {
     const client = createConnection(path)
+    client.once("connect", () => client.write("W"))
     let response = ""
     client.setEncoding("utf8")
     client.on("data", (chunk) => {

@@ -15,19 +15,20 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-# Send Context 2.10.0 publishes this versioned Linux runtime contract.
-REGISTRY_NAME = "omp-terminal-focus-v1"
+# The private registration format and ownership checks are shared with omp/focus-registration.js.
+REGISTRY_NAME = "omp-tab-tether-focus-v1"
 REGISTRATION_NAME = re.compile(r"([0-9a-f]{32})\.json")
 DECIMAL = re.compile(r"(?:0|[1-9][0-9]{0,19})")
 PROC_ROOT = Path("/proc")
 MAX_DIRECTORY_ENTRIES = 512
 MAX_REGISTRATION_BYTES = 512
 MAX_MATCH_SECONDS = 1
+MAX_FOCUS_ARM_SECONDS = 0.2
+MAX_SINGLE_FOCUS_ARM_SECONDS = 0.025
 MAX_WORKTREE_PATH_BYTES = 4095
 MAX_WORKTREE_RESPONSE_BYTES = MAX_WORKTREE_PATH_BYTES * 6 + 2
 PEER_CREDENTIALS = struct.Struct("iII")
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-MISSING_WORKTREE_ENDPOINT = object()
 MAX_GIT_OUTPUT = 64 * 1024
 GIT_ENV = {
     "PATH": "/usr/bin:/bin",
@@ -81,6 +82,45 @@ def snapshot_registrations() -> dict[str, Registration]:
                 os.close(registry_fd)
     except (OSError, IncompleteWorktreeInspection):
         return {}
+
+
+def arm_focus_reporting():
+    """Reassert focus reporting once per live session. Run off the UI loop."""
+    deadline = time.monotonic() + MAX_FOCUS_ARM_SECONDS
+    registrations = snapshot_registrations()
+    if not registrations:
+        return
+
+    uid = os.getuid()
+    try:
+        with _private_runtime_directory(uid) as runtime_fd:
+            armed_pids = set()
+            for registration in registrations.values():
+                now = time.monotonic()
+                if now >= deadline:
+                    break
+                if registration.pid in armed_pids:
+                    continue
+
+                armed_pids.add(registration.pid)
+                endpoint_deadline = min(deadline, now + MAX_SINGLE_FOCUS_ARM_SECONDS)
+                _arm_session(runtime_fd, registration, uid, endpoint_deadline)
+    except (OSError, IncompleteWorktreeInspection):
+        return
+
+
+def _arm_session(runtime_fd, registration, uid, deadline):
+    try:
+        with _connect_endpoint(runtime_fd, registration.pid, uid, deadline) as endpoint:
+            if not _is_live(registration, uid):
+                return
+
+            endpoint.settimeout(_remaining_match_time(deadline))
+            endpoint.sendall(b"F")
+            endpoint.settimeout(_remaining_match_time(deadline))
+            endpoint.recv(1)  # Wait for the operation to finish, not for focus evidence.
+    except (OSError, IncompleteWorktreeInspection):
+        return
 
 
 def matching_registrations(
@@ -137,9 +177,8 @@ def _match_checkouts(registrations, requested_heads, requested_revisions, runtim
             continue
 
         worktree = _read_active_worktree(runtime_fd, registration.pid, uid, deadline)
-        directory = _checkout_directory(registration.pid, worktree)
         checkout, identity = _inspect_session_directory(
-            directory, requested_revisions, inspected_directories, deadline
+            worktree, requested_revisions, inspected_directories, deadline
         )
         observations[registration] = worktree, identity
 
@@ -274,13 +313,11 @@ def _is_live(registration, uid):
 
 
 # The wire format is shared with omp/worktree-endpoint.js.
-def _read_active_worktree(runtime_fd, pid, uid, deadline):
+@contextmanager
+def _connect_endpoint(runtime_fd, pid, uid, deadline):
     _remaining_match_time(deadline)
     name = f"omp-tab-tether-{pid}.sock"
-    try:
-        metadata = os.stat(name, dir_fd=runtime_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        return MISSING_WORKTREE_ENDPOINT
+    metadata = os.stat(name, dir_fd=runtime_fd, follow_symlinks=False)
 
     if not stat.S_ISSOCK(metadata.st_mode) or metadata.st_uid != uid:
         raise IncompleteWorktreeInspection
@@ -295,6 +332,13 @@ def _read_active_worktree(runtime_fd, pid, uid, deadline):
         if peer_pid != pid or peer_uid != uid:
             raise IncompleteWorktreeInspection
 
+        yield endpoint
+
+
+def _read_active_worktree(runtime_fd, pid, uid, deadline):
+    with _connect_endpoint(runtime_fd, pid, uid, deadline) as endpoint:
+        endpoint.settimeout(_remaining_match_time(deadline))
+        endpoint.sendall(b"W")
         response = _read_worktree_response(endpoint, deadline)
 
     try:
@@ -335,15 +379,6 @@ def _remaining_match_time(deadline):
     return remaining
 
 
-def _checkout_directory(pid, worktree):
-    if worktree is MISSING_WORKTREE_ENDPOINT:
-        return PROC_ROOT / str(pid) / "cwd"
-    if worktree is None:
-        return None
-
-    return Path(worktree)
-
-
 def _inspect_session_directory(directory, requested_revisions, inspected_directories, deadline):
     if directory is None:
         return None, None
@@ -365,8 +400,7 @@ def _validate_checkout_observations(observations, runtime_fd, uid, deadline):
         if current_worktree != worktree:
             raise IncompleteWorktreeInspection
 
-        directory = _checkout_directory(registration.pid, worktree)
-        if directory is not None and _directory_identity(directory.stat()) != identity:
+        if worktree is not None and _directory_identity(os.stat(worktree)) != identity:
             raise IncompleteWorktreeInspection
         if not _is_live(registration, uid):
             raise IncompleteWorktreeInspection

@@ -1075,6 +1075,7 @@ class NaturalPairing:
         self.focus = None
         self.registration = None
         self.discovery_pending = False
+        self.focus_arm_pending = False
         self.motion = None
         self.motion_pending = False
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tab-tether-evidence")
@@ -1095,6 +1096,7 @@ class NaturalPairing:
     def stop_observing(self):
         self.observed_after = None
         self.observation_id = None
+        self.focus_arm_pending = False
         self.clear_focus()
         self.cancel_confirmation()
         self.visits.clear()
@@ -1127,6 +1129,7 @@ class NaturalPairing:
             self.clear_focus()
             return
 
+        self.focus_arm_pending = True
         self.discovery_pending = True
         self.advance()
 
@@ -1215,6 +1218,11 @@ class NaturalPairing:
             head = evidence.visit.head
             self.submit(matching_heads, ((head,),), lambda matches: self.finish_confirmation(evidence, matches.get(head)))
             return
+        if self.focus_arm_pending:
+            self.focus_arm_pending = False
+            if self.visits:
+                self.submit(discovery.arm_focus_reporting, ())
+                return
         if not self.discovery_pending or self.focus is None:
             return
 
@@ -1235,7 +1243,7 @@ class NaturalPairing:
         if visits:
             self.submit(matching_heads, (tuple(visits),), lambda matches: self.finish_discovery(focus, visits, matches))
 
-    def submit(self, work, args, apply):
+    def submit(self, work, args, apply=None):
         self.busy = True
         future = self.worker.submit(work, *args)
         future.add_done_callback(lambda done: GLib.idle_add(self.finish, apply, done, time.monotonic()))
@@ -1244,7 +1252,9 @@ class NaturalPairing:
         self.busy = False
         if not self.stopped:
             if time.monotonic() - finished_at < ECHO_SECONDS:
-                apply(future.result())
+                result = future.result()
+                if apply is not None:
+                    apply(result)
 
             self.advance()
 
