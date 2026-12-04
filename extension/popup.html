@@ -49,12 +49,16 @@
           <h2 id="debug-heading">Debug logging</h2>
           <span id="debug-status" class="badge" role="status">Checking…</span>
         </div>
-        <p class="hint">Records event types and times, not URLs, names, IDs, raw errors, page or terminal content, or keystrokes. The log stays in memory, clears when you disable logging, and is never sent.</p>
+        <p class="hint">Keeps the latest 50 events in memory while Firefox is running, even if you close this popup. Records times and event descriptions, not URLs, names, IDs, paths, raw errors, page or terminal content, or keystrokes. Disabling logging clears the log. Nothing is sent.</p>
         <div class="actions">
           <button id="debug-action" type="button" aria-disabled="true">Enable debug logging</button>
           <button id="copy-log" type="button" aria-disabled="true">Copy debug log</button>
         </div>
         <p id="debug-feedback" class="feedback" role="status"></p>
+        <div id="debug-events" hidden>
+          <h3 id="debug-log-heading">Recent events (UTC)</h3>
+          <pre id="debug-log" tabindex="0" aria-labelledby="debug-log-heading"></pre>
+        </div>
       </section>
     </main>
 

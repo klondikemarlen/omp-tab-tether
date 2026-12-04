@@ -20,6 +20,8 @@ const browserSelectionProofMs = 500
 const pairingTimeoutSeconds = 30
 const consentPromptTimeoutMs = 120_000
 const maxDebugEntries = 50
+const waitingForNaturalPairing = "Waiting for the Ptyxis helper to report that natural pairing is ready. If it stays here, check the helper version or pair manually."
+const waitingForTerminalEvidence = "Natural pairing is waiting for matching terminal evidence. Switch to the corresponding Ptyxis terminal, or pair manually if needed."
 
 const pairingStates = {
   ineligible: {
@@ -92,6 +94,7 @@ const disabledTabs = new Set()
 const terminalActivations = new Map()
 const automaticallyActiveTabs = new Map()
 const debugEntries = []
+let debugLog = ""
 let pending = null
 let port = null
 let observationId = null
@@ -122,7 +125,6 @@ Object.assign(globalThis, {
   setNaturalPairingEnabled,
   enableDebugLogging,
   disableDebugLogging,
-  getDebugLog,
 })
 
 browser.tabs.onCreated.addListener(observeCreatedTab)
@@ -141,6 +143,7 @@ browser.permissions.onAdded.addListener((permissions) => {
 })
 browser.permissions.onRemoved.addListener((permissions) => {
   if (includesNaturalPairingPermission(permissions)) {
+    recordDebugEvent("Firefox revoked a permission required for natural pairing.")
     setNaturalPairingEnabled(false).catch(() => {
       // Discovery is already off in memory if saving fails.
     })
@@ -396,6 +399,7 @@ function stopTrackingTab(target) {
   group.views.delete(target)
   cancelTerminalSelection(target)
   if (discovery?.target === target) {
+    recordDebugEvent("Natural pairing stopped because the pull request view closed or changed.")
     clearDiscovery()
   }
   forgetLearning(target)
@@ -488,6 +492,7 @@ function getPopupState(tabId) {
     canToggleTether,
     naturalPairingEnabled,
     debugEnabled,
+    debugLog: getDebugLog(),
   }
 }
 
@@ -578,6 +583,7 @@ function includesNaturalPairingPermission({ origins, data_collection: dataCollec
 
 async function setNaturalPairingEnabled(enabled, permissionRequest) {
   if (enabled && !(await waitForNaturalPairingGrant(permissionRequest))) {
+    recordDebugEvent("Natural pairing was not enabled because Firefox did not grant permission.")
     return false
   }
   await naturalPairingInitialized
@@ -589,12 +595,16 @@ async function setNaturalPairingEnabled(enabled, permissionRequest) {
     // Firefox can revoke the grant independently of the popup.
     naturalPairingEnabled = await browser.permissions.contains(naturalPairingPermission)
     if (naturalPairingEnabled) {
+      recordDebugEvent("Natural pairing enabled. Select a public pull request tab to start an attempt.")
       startObservation()
+    } else {
+      recordDebugEvent("Natural pairing was not enabled because its Firefox permissions are no longer granted.")
     }
   } else {
     pendingNaturalPairingGrant?.(false)
     naturalPairingEnabled = false
     stopDiscovery()
+    recordDebugEvent("Natural pairing disabled.")
     if (observationId) {
       const id = observationId
       observationId = null
@@ -658,10 +668,20 @@ function canDiscoverTarget(target) {
 }
 
 function beginVisit(target) {
-  if (discovery?.target === target || !canDiscoverTarget(target)) {
+  if (discovery?.target === target) return
+
+  if (!canDiscoverTarget(target)) {
+    if (!naturalPairingEnabled || target.isPrivate) return
+
+    if (target.group.blocksDiscovery) {
+      recordDebugEvent("Natural pairing skipped a previously unpaired pull request. Pair manually to link it again.")
+    } else if (pending) {
+      recordDebugEvent("Natural pairing skipped while a manual pairing request was pending.")
+    }
     return
   }
 
+  recordDebugEvent("Natural pairing attempt started for the selected pull request.")
   const token = ++visitSequence
   const controller = new AbortController()
   discovery = {
@@ -677,6 +697,8 @@ function beginVisit(target) {
     clearDiscovery()
   } else if (isLearningReady) {
     lookupVisitHead(discovery)
+  } else {
+    recordDebugEvent(waitingForNaturalPairing)
   }
 }
 
@@ -689,8 +711,12 @@ async function lookupVisitHead(visit) {
     const tab = await browser.tabs.get(target.tabId)
     if (discovery !== visit) return
 
-    if (!head || !tab.active || tab.incognito || !tabMatchesTarget(tab, target) || !canDiscoverTarget(target)) {
-      stopDiscovery()
+    if (!head) {
+      stopDiscovery("Natural pairing could not verify a public pull request head. You can still pair manually.")
+      return
+    }
+    if (!tab.active || tab.incognito || !tabMatchesTarget(tab, target) || !canDiscoverTarget(target)) {
+      stopDiscovery("Natural pairing stopped because the pull request view was no longer eligible.")
       return
     }
 
@@ -703,18 +729,23 @@ async function lookupVisitHead(visit) {
       head,
       visit: visit.token,
     })
+    if (discovery === visit) recordDebugEvent(waitingForTerminalEvidence)
   } catch {
     if (discovery === visit) {
-      stopDiscovery()
+      stopDiscovery("Natural pairing could not check the pull request or its Firefox tab. Try again or pair manually.")
     }
   }
 }
 
 async function confirmVisit(visit, proposedHead) {
-  if (!visit.head || visit.isConfirming || !sameHead(proposedHead, visit.head)) {
+  if (!visit.head || visit.isConfirming) return
+
+  if (!sameHead(proposedHead, visit.head)) {
+    recordDebugEvent("Natural pairing ignored a helper confirmation that did not match the selected pull request head.")
     return
   }
 
+  recordDebugEvent("The Ptyxis helper found matching terminal evidence. Rechecking the pull request head.")
   visit.isConfirming = true
   const { target, head, controller } = visit
   try {
@@ -726,12 +757,17 @@ async function confirmVisit(visit, proposedHead) {
     if (discovery !== visit) return
 
     if (!sameHead(currentHead, head)) {
+      if (currentHead) {
+        recordDebugEvent("Natural pairing stopped because the pull request head changed. Select the pull request again or pair manually.")
+      } else {
+        recordDebugEvent("Natural pairing could no longer verify a public pull request head. You can still pair manually.")
+      }
       clearDiscovery()
       forgetLearning(target)
       return
     }
     if (!tab.active || tab.incognito || !tabMatchesTarget(tab, target) || !canDiscoverTarget(target)) {
-      stopDiscovery()
+      stopDiscovery("Natural pairing stopped because the pull request view was no longer eligible.")
       return
     }
 
@@ -742,9 +778,12 @@ async function confirmVisit(visit, proposedHead) {
       head,
       visit: visit.token,
     })
+    if (discovery === visit) {
+      recordDebugEvent("Firefox confirmed the pull request head. Waiting for the Ptyxis helper to finish natural pairing.")
+    }
   } catch {
     if (discovery === visit) {
-      stopDiscovery()
+      stopDiscovery("Natural pairing could not recheck the pull request or its Firefox tab. Try again or pair manually.")
     }
   }
 }
@@ -763,10 +802,11 @@ function clearDiscovery() {
   controller.abort()
 }
 
-function stopDiscovery() {
+function stopDiscovery(reason = "Natural pairing attempt ended without linking a terminal.") {
   if (!discovery) return
 
   const { target, head, isValidated } = discovery
+  recordDebugEvent(reason)
   clearDiscovery()
   if (isValidated) {
     // Confirmation may already have bound the terminal even before its reply arrives.
@@ -784,16 +824,36 @@ function forgetLearning(target) {
 }
 
 function enableDebugLogging() {
+  if (debugEnabled) return
+
   debugEnabled = true
+  recordDebugEvent("Debug logging enabled.")
+  if (!naturalPairingEnabled) {
+    recordDebugEvent("Natural pairing is off. Enable it in the Tab Tether popup to try automatic pairing.")
+  } else if (isHostUnavailable) {
+    recordDebugEvent("The Ptyxis helper was unavailable. Check the native host installation, then select a pull request again.")
+  } else if (!isLearningReady) {
+    recordDebugEvent(waitingForNaturalPairing)
+  } else if (discovery?.isValidated) {
+    recordDebugEvent("Waiting for the Ptyxis helper to finish natural pairing.")
+  } else if (discovery?.head) {
+    recordDebugEvent(waitingForTerminalEvidence)
+  } else if (discovery) {
+    recordDebugEvent("Natural pairing is checking the selected pull request.")
+  } else {
+    recordDebugEvent("Natural pairing is ready. Select a public pull request tab to start an attempt.")
+  }
 }
 
 function disableDebugLogging() {
   debugEnabled = false
   debugEntries.length = 0
+  debugLog = ""
 }
 
 function getDebugLog() {
-  return debugEntries.join("\n")
+  debugLog ??= debugEntries.join("\n")
+  return debugLog
 }
 
 function recordDebugEvent(event) {
@@ -802,11 +862,13 @@ function recordDebugEvent(event) {
   if (debugEntries.length === maxDebugEntries) {
     debugEntries.shift()
   }
+  // Only fixed diagnostic messages belong here, never browser, helper, or error payloads.
   debugEntries.push(`${new Date().toISOString()} ${event}`)
+  debugLog = undefined
 }
 
 function armTarget(target) {
-  stopDiscovery()
+  stopDiscovery("Natural pairing stopped because manual pairing started.")
   cancelTerminalSelection(target)
   if (!port && !connectHost()) return
   forgetLearning(target)
@@ -876,7 +938,7 @@ function connectHost() {
   try {
     connection = browser.runtime.connectNative(nativeHost)
   } catch {
-    recordDebugEvent("Could not connect to the Ptyxis helper.")
+    recordDebugEvent("Could not connect to the Ptyxis helper. Check the native host installation, then try again.")
     isHostUnavailable = true
     renderAllToolbars()
     return false
@@ -891,7 +953,7 @@ function connectHost() {
   connection.onDisconnect.addListener(() => {
     if (port !== connection) return
 
-    recordDebugEvent("Ptyxis helper disconnected.")
+    recordDebugEvent("Ptyxis helper disconnected. Check that it is installed and running before trying again.")
     resetConnection()
   })
   return true
@@ -969,6 +1031,7 @@ function handleHostMessage(message) {
 
   if (type === "learning-ready" && id === observationId && !isLearningReady) {
     isLearningReady = true
+    recordDebugEvent("The Ptyxis helper is ready for natural pairing.")
     if (discovery) {
       lookupVisitHead(discovery)
     }
@@ -1059,7 +1122,7 @@ async function finishLearnedPair(visit) {
   if (discovery !== visit) return
 
   if (!tab?.active || !canDiscoverTarget(target)) {
-    stopDiscovery()
+    stopDiscovery("Natural pairing could not finish because the pull request view was no longer eligible.")
     return
   }
 
@@ -1086,7 +1149,11 @@ function registerPair(id, target, { reverseReady, isLearned = false, manualOrder
   group.linkRevision += 1
   pairsById.set(id, pair)
 
-  recordDebugEvent("Tab paired with a terminal.")
+  if (isLearned) {
+    recordDebugEvent("Natural pairing linked the pull request to a Ptyxis terminal.")
+  } else {
+    recordDebugEvent("Tab paired with a terminal.")
+  }
   renderGroupToolbars(group)
 }
 
