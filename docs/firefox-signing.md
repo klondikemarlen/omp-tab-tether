@@ -21,7 +21,7 @@ The release command checks the version and does not install anything. It ignores
 
 ## Preflight without submitting
 
-From the project root, use the intended release commit with no staged or unstaged tracked changes. For a future release, bump `extension/manifest.json` to a new `MAJOR.MINOR.PATCH` version and commit the change before preflight. Do not change the Firefox ID.
+Release the Firefox add-on, Ubuntu helper and OMP plugin from the same commit. Set the same new `MAJOR.MINOR.PATCH` in `extension/manifest.json`, `debian/changelog` and `package.json`. OBS source preparation rejects mismatches. Keep the Firefox ID unchanged and the release checkout clean.
 
 ```sh
 python3 scripts/firefox_release.py preflight

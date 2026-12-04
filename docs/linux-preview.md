@@ -4,7 +4,7 @@ Switch between a PR's overview, diff, or commit views and its linked Ptyxis term
 
 ## Install the companion helper
 
-The Firefox add-on and the helper run on the same Linux desktop. Use Firefox 140 or later, Ptyxis installed by your distribution at `/usr/bin/ptyxis`, and a desktop that makes terminal focus available through its accessibility service (AT-SPI). GNOME on Wayland is the tested setup. Manual pairing does not require Oh My Pi, Send Context, or a separate login to Tab Tether.
+The Firefox add-on and the helper run on the same Linux desktop. Use Firefox 142 or later, Ptyxis installed by your distribution at `/usr/bin/ptyxis`, and a desktop that makes terminal focus available through its accessibility service (AT-SPI). GNOME on Wayland is the tested setup. Manual pairing does not require Oh My Pi, Send Context, or a separate login to Tab Tether.
 
 **Ubuntu 26.04 (Resolute).** Follow [Configure APT](obs-apt.md#configure-apt) to add the OBS repository and install `omp-tab-tether`.
 

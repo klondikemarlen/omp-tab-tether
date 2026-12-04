@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import re
 import shutil
 import subprocess
@@ -55,6 +56,11 @@ def prepare_sources(commit, latest_ppa_version, output):
             raise ValueError(f"Expected a Resolute changelog for {PACKAGE}.")
 
         version = fields["Version"]
+        for manifest in ("extension/manifest.json", "package.json"):
+            manifest_version = json.loads((source / manifest).read_text())["version"]
+            if manifest_version != version:
+                raise ValueError(f"{manifest} version {manifest_version} must match Debian version {version}.")
+
         if subprocess.run(["dpkg", "--validate-version", latest_ppa_version]).returncode != 0:
             raise ValueError(f"Invalid PPA version: {latest_ppa_version!r}.")
         if subprocess.run(["dpkg", "--compare-versions", version, "gt", latest_ppa_version]).returncode != 0:
