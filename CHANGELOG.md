@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.7.0
+
+- Natural pairing now uses Tab Tether’s own OMP plugin. Update the helper and Firefox add-on, [install or update the OMP plugin](docs/linux-preview.md#let-matching-tabs-pair-automatically), and start a fresh OMP session. Manual pairing still needs no OMP plugin.
+- Enable debug logging in the Firefox panel to see recent pairing events without copying them out.
+
 ## 0.6.3
 
 - The Firefox add-on, Ubuntu helper and OMP plugin now share one release number. The add-on requires desktop Firefox 142 or later. Firefox for Android is not supported.

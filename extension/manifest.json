@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "OMP Tab Tether",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "default_locale": "en",
   "description": "Switch between linked Firefox pull request tabs and Ptyxis terminals on Linux.",
   "icons": {

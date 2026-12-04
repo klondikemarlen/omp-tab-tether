@@ -3,7 +3,7 @@
     "message": "Natural pairing"
   },
   "naturalPairingHint": {
-    "message": "With the current Tab Tether helper and Send Context 2.10.0 or later, visit a public GitHub pull request tab in a regular Firefox window and manually focus its matching OMP session in Ptyxis. Repeat on a separate visit to link that terminal to the pull request. Tab Tether checks the selected pull request’s repository and number with GitHub’s API, without cookies or credentials. The local helper uses the exact head revision to find the terminal. You can still pair private pull requests and unavailable matches manually."
+    "message": "With the Tab Tether plugin running in OMP, visit a public pull request and select its matching Ptyxis terminal. Return to both on a second visit to link them. Tab Tether looks up the PR on GitHub without credentials and checks the branch and commit locally. For private PRs, use Pair with terminal."
   },
   "naturalPairingChecking": {
     "message": "Checking…"
