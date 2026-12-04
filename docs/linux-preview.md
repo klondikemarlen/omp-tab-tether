@@ -4,7 +4,7 @@ Switch between a PR's overview, diff, or commit views and its linked Ptyxis term
 
 ## Install the companion helper
 
-The Firefox add-on and the helper run on the same Linux desktop. Use Firefox 142 or later, Ptyxis installed by your distribution at `/usr/bin/ptyxis`, and a desktop that makes terminal focus available through its accessibility service (AT-SPI). GNOME on Wayland is the tested setup. Manual pairing does not require Oh My Pi, Send Context, or a separate login to Tab Tether.
+The Firefox add-on and the helper run on the same Linux desktop. Use Firefox 142 or later, Ptyxis installed by your distribution at `/usr/bin/ptyxis`, and a desktop that makes terminal focus available through its accessibility service (AT-SPI). GNOME on Wayland is the tested setup. Manual pairing does not require Oh My Pi or a separate login.
 
 **Ubuntu 26.04 (Resolute).** Follow [Configure APT](obs-apt.md#configure-apt) to add the OBS repository and install `omp-tab-tether`.
 
@@ -34,26 +34,25 @@ Links and preferences belong to the current session, not your Git history. Resta
 
 ### Let matching tabs pair automatically
 
-1. Install the [Send Context plugin for Oh My Pi](https://github.com/klondikemarlen/omp-send-context#1-install-the-omp-plugin) (2.10.0 or later) and leave Linux focus routing enabled. If you launch OMP directly in the PR checkout, no other OMP plugin is needed.
-2. **If you launch on `main` and the agent switches worktrees:** use the Linux helper **0.6.2 or newer**. Install [OMP Worktree Status](https://github.com/klondikemarlen/omp-worktree-status) if you don’t already use it, then install Tab Tether’s OMP plugin:
+1. Use matching versions of the Tab Tether Firefox add-on, Linux helper and OMP plugin (0.7.0 or newer). Install Tab Tether in OMP and start a fresh session:
 
    ```sh
    omp plugin install github:klondikemarlen/omp-tab-tether
    ```
 
-   Start a fresh OMP process. When a successful Bash command selects a PR worktree, the helper can match the checkout shown by Worktree Status. It doesn’t guess from other worktrees in the repository. The Firefox add-on does not need to be reinstalled for this feature; restart Firefox after upgrading the helper so it starts the new version.
+2. If you start OMP in the PR checkout, no other plugin is needed. If you start on `main` and the agent switches worktrees, install [OMP Worktree Status](https://github.com/klondikemarlen/omp-worktree-status). Tab Tether then checks the worktree it reports, not every worktree in the repository.
 3. Choose **Enable natural pairing** in Firefox and approve the optional permission. Visit the public PR and its matching terminal as you work. The first visit moves nothing. Later, return to those same tabs yourself. Two consistent visits can establish a link; you do not need to race between applications.
 4. Other views of that PR can now follow the linked terminal. If two sessions report the same checkout, the branch or commit differs from the published PR head, or the PR is private, pair the terminal explicitly instead.
 
-### Troubleshoot a pair (Firefox extension 0.2.0 or newer)
+### Troubleshoot a pair
 
-Open the toolbar panel, enable debug logging, then repeat the action that failed. Choose **Copy debug log** to put the recent events on your clipboard. Logging is off by default, stays in memory, and clears when disabled or when the extension restarts. It records pairing and helper events, not PR names, URLs, terminal text, or keystrokes. Nothing is sent automatically.
+Open the toolbar panel and choose **Enable debug logging**. Repeat the action, then reopen the panel to see recent events. Use **Copy debug log** if you want to share them. Logging is off by default, stays in memory, and clears when disabled or when the extension restarts. The log does not include PR names, URLs, terminal text, or keystrokes. Nothing is sent automatically.
 
 ## What crosses the boundary
 
 The Firefox extension recognizes GitHub PR URLs and keeps their tab IDs in the browser. The helper uses accessibility metadata to identify the selected terminal. During pairing it listens specifically for Ptyxis clearing its own GTK notification: that message identifies the focused tab by UUID. It does not read notification text. The helper sends that UUID back to the same Ptyxis process to select the terminal. Native messages to Firefox carry pairing IDs, not URLs, terminal output or keystrokes.
 
-With automatic pairing enabled, Firefox asks GitHub's API for the selected PR's head repository, branch and commit without sending login credentials. The native helper compares that metadata with local Git worktrees. It uses private Send Context registrations and fresh terminal-focus events, not terminal input, titles or the last console to receive a keystroke.
+With natural pairing enabled, Firefox asks GitHub for the selected public PR’s head repository, branch and commit without sending login credentials. The helper checks that metadata against the checkout of a focused OMP session running Tab Tether. It doesn’t match by window title or by which terminal last received a keystroke.
 
 ## Update or remove
 

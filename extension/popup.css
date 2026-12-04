@@ -139,6 +139,19 @@ footer {
   margin-block-start: 0.4rem;
 }
 
+#debug-log {
+  max-block-size: 10rem;
+  margin-block: 0.4rem 0;
+  padding: 0.45rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+}
+
 .actions:not(:has(> button:not([hidden]))) {
   display: none;
 }

@@ -29,6 +29,7 @@ from host.tab_tether import (
     CommandDecoder,
     FocusCapture,
     InvalidMessage,
+    NaturalFocus,
     NativeHost,
     Pairing,
     Pairings,
@@ -37,6 +38,7 @@ from host.tab_tether import (
     ReverseTarget,
     Selection,
     UncertainTree,
+    registration_for_focus,
     write_event,
 )
 
@@ -603,6 +605,27 @@ class ReverseSelectionTests(unittest.TestCase):
         ))
 
 
+class FocusRegistrationTests(unittest.TestCase):
+    def test_focus_requires_a_registration_newer_than_observation_start(self):
+        focus = NaturalFocus(FOCUSED, ReverseTarget(OWNER, PTYXIS_A), 10)
+        registration = Registration(OMP_INSTANCE, 700, "421", 10_000_000_000, 1)
+        with patch("host.tab_tether.discovery.snapshot_registrations", return_value={
+            registration.instance: registration,
+        }):
+            self.assertIsNone(registration_for_focus(focus, 10_000_000_000))
+            self.assertEqual(registration_for_focus(focus, 9_999_999_999), registration)
+
+    def test_overlapping_focus_evidence_is_refused_even_when_one_session_is_closer(self):
+        focus = NaturalFocus(FOCUSED, ReverseTarget(OWNER, PTYXIS_A), 10)
+        matching = Registration(OMP_INSTANCE, 700, "421", 10_000_000_000, 1)
+        overlapping = Registration("b" * 32, 701, "422", 10_100_000_000, 1)
+        with patch("host.tab_tether.discovery.snapshot_registrations", return_value={
+            matching.instance: matching,
+            overlapping.instance: overlapping,
+        }):
+            self.assertIsNone(registration_for_focus(focus, 9_000_000_000))
+
+
 class NaturalPairingTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.0
@@ -622,6 +645,7 @@ class NaturalPairingTests(unittest.TestCase):
         mocks.enter_context(patch("host.tab_tether.write_event", side_effect=self.record_event))
         mocks.enter_context(patch("host.tab_tether.discovery.snapshot_registrations", side_effect=self.snapshot))
         mocks.enter_context(patch("host.tab_tether.discovery.matching_registrations", side_effect=self.match_local_heads))
+        self.arm_focus_reporting = mocks.enter_context(patch("host.tab_tether.discovery.arm_focus_reporting"))
         self.accessibility = mocks.enter_context(patch("host.tab_tether.AccessibilitySession")).return_value
         self.accessibility.confirms_owner.return_value = True
         self.accessibility.can_select_tab.return_value = True
@@ -755,6 +779,21 @@ class NaturalPairingTests(unittest.TestCase):
         self.host.handle_command("observe", OBSERVATION)
 
         self.assertEqual(self.events, [("learning-ready", OBSERVATION)])
+
+    def test_eligible_public_visits_rearm_focus_without_crediting_an_observation(self):
+        self.observe_passively()
+        self.visit()
+        self.finish_worker()
+        self.visit()  # Replayed visit must not request another rearm.
+        self.finish_worker()
+        self.arm_focus_reporting.assert_called_once_with()
+
+        self.host.handle_command("unwatch", FIRST)
+        self.visit(SECOND_VISIT)
+        self.finish_worker()
+
+        self.assertEqual(self.arm_focus_reporting.call_count, 2)
+        self.assertEqual(self.events, [])
 
     def test_startup_negotiates_group_selection_without_observing_passively(self):
         self.host.loop = Mock()
@@ -985,6 +1024,7 @@ class NaturalPairingTests(unittest.TestCase):
 
     def test_unwatch_while_matching_cannot_be_reversed_by_the_worker(self):
         self.start_second_visit()
+        self.finish_worker()
         self.now += 1
         self.publish_focus()
         self.show_terminal()

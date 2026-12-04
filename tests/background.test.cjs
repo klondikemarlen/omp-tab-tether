@@ -1369,7 +1369,7 @@ test("when the helper finishes pairing before a stale cancel, the new pair is no
   assert.equal(connection.sent.length, 1)
 })
 
-test("when debugging is enabled, it records subsequent lifecycle events but not earlier ones", async () => {
+test("enabling debug logging immediately offers guidance and makes later events available when the popup is reopened", async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
@@ -1379,11 +1379,18 @@ test("when debugging is enabled, it records subsequent lifecycle events but not 
 
   // Act
   firefox.enableDebugLogging()
+  const enabledState = firefox.getPopupState(1)
   await firefox.act(1, "cancel")
+  const reopenedState = firefox.getPopupState(1)
 
   // Assert
   assert.equal(initialState.debugEnabled, false)
-  assert.match(firefox.getDebugLog(), /^\d{4}-\d\d-\d\dT\S+Z Pairing cancelled\.$/)
+  assert.equal(initialState.debugLog, "")
+  assert.match(enabledState.debugLog, /^\d{4}-\d\d-\d\dT\S+Z Debug logging enabled\./)
+  assert.match(enabledState.debugLog, /Natural pairing is off\. Enable it/)
+  assert.equal(reopenedState.debugEnabled, true)
+  assert.match(reopenedState.debugLog, /Pairing cancelled\.$/)
+  assert.doesNotMatch(reopenedState.debugLog, /Pairing started/)
 })
 
 test("when the native helper fails, debug logging omits URLs, opaque IDs, and error contents", async () => {
@@ -1400,12 +1407,14 @@ test("when the native helper fails, debug logging omits URLs, opaque IDs, and er
   await firefox.act(1, "pair")
 
   // Assert
-  const events = firefox.getDebugLog().split("\n").map((line) => line.slice(25))
+  const { debugLog } = firefox.getPopupState(1)
+  const events = debugLog.split("\n").slice(-3).map((line) => line.slice(25))
   assert.deepEqual(events, [
     "Requested a connection to the Ptyxis helper.",
     "Pairing started. Waiting for a terminal.",
     "Could not send a message to the Ptyxis helper.",
   ])
+  assert.doesNotMatch(debugLog, /private-owner|private-repo|pair-1|secret|private helper error/)
 })
 
 test("when debug activity exceeds its limit, only the newest 50 events are kept", async () => {
@@ -1422,7 +1431,8 @@ test("when debug activity exceeds its limit, only the newest 50 events are kept"
   }
 
   // Assert
-  const events = firefox.getDebugLog().split("\n")
+  const { debugLog } = firefox.getPopupState(1)
+  const events = debugLog.split("\n")
   assert.equal(events.length, 50)
   assert.match(events[0], /Pairing started\./)
   assert.match(events.at(-1), /Pairing cancelled\./)
@@ -1439,14 +1449,15 @@ test("when debugging is disabled, its history clears and stays empty until anoth
   // Act
   firefox.disableDebugLogging()
   const disabledState = await firefox.getPopupState(1)
-  const clearedLog = firefox.getDebugLog()
   await firefox.act(1, "cancel")
   firefox.enableDebugLogging()
+  const reenabledState = firefox.getPopupState(1)
 
   // Assert
   assert.equal(disabledState.debugEnabled, false)
-  assert.equal(clearedLog, "")
-  assert.equal(firefox.getDebugLog(), "")
+  assert.equal(disabledState.debugLog, "")
+  assert.match(reenabledState.debugLog, /Debug logging enabled\./)
+  assert.doesNotMatch(reenabledState.debugLog, /Pairing started|Pairing cancelled/)
 })
 
 test("when the background restarts, it starts with debug logging off and no retained history", async () => {
@@ -1465,7 +1476,7 @@ test("when the background restarts, it starts with debug logging off and no reta
   // Assert
   const state = await restartedFirefox.getPopupState(1)
   assert.equal(state.debugEnabled, false)
-  assert.equal(restartedFirefox.getDebugLog(), "")
+  assert.equal(state.debugLog, "")
 })
 
 test("when natural pairing is off, Firefox does not look up a selected PR", async () => {
@@ -1494,6 +1505,7 @@ test("when the user declines natural pairing consent, Firefox does not look up a
     firstPullRequestTab,
     secondPullRequestTab,
   ])
+  firefox.enableDebugLogging()
 
   // Act
   const applied = await firefox.setNaturalPairingEnabled(true, Promise.resolve(false))
@@ -1505,6 +1517,7 @@ test("when the user declines natural pairing consent, Firefox does not look up a
   assert.equal(firefox.connections.length, 0)
   assert.deepEqual(firefox.requests, [])
   assert.equal(firefox.getPopupState(secondPullRequestTab.id).naturalPairingEnabled, false)
+  assert.match(firefox.getPopupState(secondPullRequestTab.id).debugLog, /Firefox did not grant permission/)
 })
 
 test("when Firefox grants consent after dismissing the popup, the opt-in still takes effect", async () => {
@@ -1593,6 +1606,7 @@ test("two separate browser visits can link an exact public fork head without mov
   ], {
     fetchPullRequest: () => publicPullRequestResponse("owner/project"),
   })
+  firefox.enableDebugLogging()
   await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
   const [connection] = firefox.connections
   firefox.selectTab(2)
@@ -1648,6 +1662,12 @@ test("two separate browser visits can link an exact public fork head without mov
   }
   assert.match(firefox.getPopupState(2).status, /Paired in both directions/)
   assert.deepEqual(firefox.activations, [])
+  const { debugLog } = firefox.getPopupState(2)
+  assert.match(debugLog, /Natural pairing attempt started/)
+  assert.match(debugLog, /waiting for matching terminal evidence/)
+  assert.match(debugLog, /Rechecking the pull request head/)
+  assert.match(debugLog, /Natural pairing linked the pull request to a Ptyxis terminal\.$/)
+  assert.doesNotMatch(debugLog, /github\.com|contributor|Exact-Head|pair-\d|a{40}/i)
 })
 
 test("when the user returns to a naturally paired PR, Firefox selects its terminal", async () => {
@@ -1800,18 +1820,21 @@ test("when a PR head is unavailable, the tab can still be paired explicitly", as
       status: 404,
     }),
   })
+  firefox.enableDebugLogging()
   await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
 
   firefox.selectTab(pullRequestTab.id)
   await setImmediate()
   const [connection] = firefox.connections
   const [{ id: observationId }] = connection.sent
+  const { debugLog } = firefox.getPopupState(pullRequestTab.id)
 
   // Act
   const pairId = await firefox.pair(pullRequestTab.id)
 
   // Assert
   assert.equal(firefox.getPopupState(pullRequestTab.id).action, "add")
+  assert.match(debugLog, /could not verify a public pull request head\. You can still pair manually\.$/)
   assert.deepEqual(connection.sent, [
     {
       type: "observe",
@@ -1835,6 +1858,7 @@ test("when the head changes while watching, the now-stale discovery is discarded
   ], {
     fetchPullRequest: () => publicPullRequestResponse("owner/project", sha),
   })
+  firefox.enableDebugLogging()
   await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
   firefox.selectTab(pullRequestTab.id)
   await setImmediate()
@@ -1848,6 +1872,7 @@ test("when the head changes while watching, the now-stale discovery is discarded
 
   // Assert
   assert.equal(firefox.getPopupState(pullRequestTab.id).action, "pair")
+  assert.match(firefox.getPopupState(pullRequestTab.id).debugLog, /the pull request head changed/)
   assert.deepEqual(connection.sent.at(-1), {
     type: "forget",
     id: visit.id,
@@ -2066,6 +2091,7 @@ test("an older helper never receives natural visits and still supports explicit 
     supportsLearning: false,
   })
   await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  firefox.enableDebugLogging()
   const [connection] = firefox.connections
   const [{ id: observationId }] = connection.sent
 
@@ -2073,10 +2099,13 @@ test("an older helper never receives natural visits and still supports explicit 
   firefox.selectTab(2)
   await setImmediate()
   connection.receive.emit("discovered", observationId)
+  const { debugLog } = firefox.getPopupState(2)
   const pairId = await firefox.pair(2)
 
   // Assert
   assert.equal(firefox.getPopupState(2).action, "add")
+  assert.match(debugLog, /Waiting for the Ptyxis helper to report that natural pairing is ready/)
+  assert.doesNotMatch(debugLog, /linked the pull request/)
   assert.deepEqual(firefox.requests, [])
   assert.deepEqual(connection.sent, [
     {
@@ -2749,7 +2778,6 @@ async function openFirefox(tabList, {
     setTetherEnabled: background.setTetherEnabled,
     enableDebugLogging: background.enableDebugLogging,
     disableDebugLogging: background.disableDebugLogging,
-    getDebugLog: background.getDebugLog,
     selectTab,
     activateTab,
     toggleTether(tabId, enabled) {

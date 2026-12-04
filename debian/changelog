@@ -1,3 +1,10 @@
+omp-tab-tether (0.7.0) resolute; urgency=medium
+
+  * Learn natural pairs using Tab Tether's own OMP plugin.
+  * Show recent pairing events in the Firefox toolbar panel.
+
+ -- Marlen Brunner <klondikemarlen@gmail.com>  Thu, 03 Dec 2026 22:32:08 -0700
+
 omp-tab-tether (0.6.3) resolute; urgency=medium
 
   * Include the matching desktop Firefox 0.6.3 add-on.

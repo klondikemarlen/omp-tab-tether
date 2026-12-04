@@ -21,6 +21,8 @@ const debugStatus = document.getElementById("debug-status")
 const debugAction = document.getElementById("debug-action")
 const copyLog = document.getElementById("copy-log")
 const debugFeedback = document.getElementById("debug-feedback")
+const debugEvents = document.getElementById("debug-events")
+const debugLog = document.getElementById("debug-log")
 
 let backgroundPage
 let tabId
@@ -85,6 +87,7 @@ function scheduleRefresh() {
 function renderPopupState(nextState) {
   popupState = nextState
   renderTerminalLinks(popupState?.links ?? [])
+  renderDebugLog(popupState?.debugLog ?? "")
   updateButtonAvailability()
 
   if (!popupState) {
@@ -127,6 +130,15 @@ function renderPopupState(nextState) {
   }
 }
 
+function renderDebugLog(log) {
+  if (debugLog.textContent === log) return
+
+  const isAtEnd = debugLog.scrollHeight - debugLog.clientHeight - debugLog.scrollTop < 1
+  debugEvents.hidden = !log
+  debugLog.textContent = log
+  if (isAtEnd) debugLog.scrollTop = debugLog.scrollHeight
+}
+
 function renderTerminalLinks(links) {
   terminalLinks.hidden = links.length === 0
 
@@ -166,7 +178,7 @@ function updateButtonAvailability() {
   tetherAction.setAttribute("aria-disabled", String(!canUseControls))
   naturalPairingAction.setAttribute("aria-disabled", String(!canUseControls))
   debugAction.setAttribute("aria-disabled", String(!canUseControls))
-  copyLog.setAttribute("aria-disabled", String(!canUseControls))
+  copyLog.setAttribute("aria-disabled", String(!canUseControls || !popupState.debugLog))
 
   for (const row of terminalRows.values()) {
     row.firstElementChild.setAttribute("aria-disabled", String(!canUseControls))
@@ -287,18 +299,12 @@ function handleDebugAction() {
 }
 
 async function handleCopyLog() {
-  if (isChangingState || !popupState) {
+  if (isChangingState || !popupState?.debugLog) {
     return
   }
 
   try {
-    const log = backgroundPage.getDebugLog()
-    if (!log) {
-      setText(debugFeedback, "No debug events to copy.")
-      return
-    }
-
-    await navigator.clipboard.writeText(log)
+    await navigator.clipboard.writeText(popupState.debugLog)
     setText(debugFeedback, "Debug log copied.")
   } catch {
     setText(debugFeedback, "Couldn’t copy the debug log to the clipboard. Try again.")
