@@ -48,6 +48,8 @@ Links and preferences belong to the current session, not your Git history. Resta
 
 ### Troubleshoot a pair
 
+If OMP started on `main`, its session can [still report `main`](https://github.com/klondikemarlen/omp-tab-tether/issues/33) even after the agent edits the PR worktree. Revisiting the two tabs won’t fix a checkout mismatch. Choose **Pair with terminal** to link them without restarting OMP.
+
 Open the toolbar panel and choose **Enable debug logging**. Repeat the action, then reopen the panel to see recent events. Use **Copy debug log** if you want to share them. Logging is off by default, stays in memory, and clears when disabled or when the extension restarts. The log does not include PR names, URLs, terminal text, or keystrokes. Nothing is sent automatically.
 
 ## What crosses the boundary
