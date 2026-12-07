@@ -6,7 +6,7 @@ Link Firefox tabs to Ptyxis terminals on Linux. Switch between them without movi
 
 ## Description
 
-Pair your localhost preview and pull request with the same terminal, or link a second terminal to just one Firefox tab. Tab Tether keeps a visible linked tab when it can. Otherwise, among the tabs it can show without moving keyboard focus, it prefers the one you last chose manually.
+Pair your localhost preview and pull request with the same terminal, or link a second terminal to just one Firefox tab. Tab Tether keeps an already visible linked tab when it can. If a switch is needed, your last manual choice sets the preference. If the preferred switch would move keyboard focus, Tab Tether leaves things as they are.
 
 **Install the Linux helper first.** The Firefox add-on cannot switch terminals on its own. On Ubuntu 26.04, [install the `omp-tab-tether` companion package](https://github.com/klondikemarlen/omp-tab-tether/blob/main/docs/obs-apt.md#configure-apt) from the project’s Open Build Service (OBS) APT repository. You need desktop Firefox 142 or later and Ptyxis on the same Linux desktop. See the [Linux setup guide](https://github.com/klondikemarlen/omp-tab-tether/blob/main/docs/linux-preview.md) for desktop requirements, installation from source, and the extra setup for Snap or Flatpak Firefox.
 

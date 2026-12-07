@@ -1,6 +1,6 @@
 # Connect Firefox to a Ptyxis terminal on Linux
 
-Link the Firefox tabs and Ptyxis terminals you use together. Tab Tether keeps a visible linked tab when it can. If it needs to switch, it prefers your last manual choice among the tabs it can show without moving keyboard focus. If none qualifies, nothing moves.
+Link the Firefox tabs and Ptyxis terminals you use together. Tab Tether keeps a visible linked tab when it can. Otherwise it tries the preferred link, based on your last manual choice. If the helper can’t safely show that terminal, it leaves Ptyxis alone rather than switching to a different one.
 
 ## Install the companion helper
 
