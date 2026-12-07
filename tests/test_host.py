@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from gi.repository import Gio, GLib
 
-from host.discovery import Registration
+from host.discovery import CheckoutMatches, Registration
 
 from host.tab_tether import (
     ACCESSIBLE_ROOT,
@@ -242,6 +242,18 @@ class FramingTests(unittest.TestCase):
                 "branch": branch,
                 "sha": sha,
             },
+        })
+
+    def test_learning_status_frame_contains_only_visit_correlation_and_reason(self):
+        stream = io.BytesIO()
+
+        write_event(stream, "learning-status", FIRST, visit=FIRST_VISIT, reason="no-matching-checkout")
+
+        self.assertEqual(json.loads(stream.getvalue()[HEADER.size:]), {
+            "type": "learning-status",
+            "id": FIRST,
+            "visit": FIRST_VISIT,
+            "reason": "no-matching-checkout",
         })
 
 
@@ -800,8 +812,8 @@ class FocusRegistrationTests(unittest.TestCase):
         with patch("host.tab_tether.discovery.snapshot_registrations", return_value={
             registration.instance: registration,
         }):
-            self.assertIsNone(registration_for_focus(focus, 10_000_000_000))
-            self.assertEqual(registration_for_focus(focus, 9_999_999_999), registration)
+            self.assertEqual(registration_for_focus(focus, 10_000_000_000), (None, "no-fresh-focus-registration"))
+            self.assertEqual(registration_for_focus(focus, 9_999_999_999), (registration, None))
 
     def test_overlapping_focus_evidence_is_refused_even_when_one_session_is_closer(self):
         focus = NaturalFocus(FOCUSED, ReverseTarget(OWNER, PTYXIS_A), 10)
@@ -811,13 +823,14 @@ class FocusRegistrationTests(unittest.TestCase):
             matching.instance: matching,
             overlapping.instance: overlapping,
         }):
-            self.assertIsNone(registration_for_focus(focus, 9_000_000_000))
+            self.assertEqual(registration_for_focus(focus, 9_000_000_000), (None, "ambiguous-focus-registration"))
 
 
 class NaturalPairingTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.0
         self.events = []
+        self.learning_statuses = []
         self.jobs = []
         self.registrations = {}
         self.live_heads = {
@@ -832,8 +845,11 @@ class NaturalPairingTests(unittest.TestCase):
         mocks.enter_context(patch("host.tab_tether.GLib.source_remove"))
         mocks.enter_context(patch("host.tab_tether.write_event", side_effect=self.record_event))
         mocks.enter_context(patch("host.tab_tether.discovery.snapshot_registrations", side_effect=self.snapshot))
-        mocks.enter_context(patch("host.tab_tether.discovery.matching_registrations", side_effect=self.match_local_heads))
-        self.arm_focus_reporting = mocks.enter_context(patch("host.tab_tether.discovery.arm_focus_reporting"))
+        mocks.enter_context(patch("host.tab_tether.discovery.inspect_checkout_matches", side_effect=self.match_local_heads))
+        self.arm_focus_reporting = mocks.enter_context(patch(
+            "host.tab_tether.discovery.arm_focus_reporting",
+            side_effect=lambda: bool(self.registrations),
+        ))
         self.accessibility = mocks.enter_context(patch("host.tab_tether.AccessibilitySession")).return_value
         self.accessibility.confirms_owner.return_value = True
         self.accessibility.can_select_tab.return_value = True
@@ -853,8 +869,10 @@ class NaturalPairingTests(unittest.TestCase):
     def now_ns(self):
         return int(self.now * 1_000_000_000)
 
-    def record_event(self, _stream, kind, pairing_id, *, visit=None, head=None, existing=None):
-        if existing is not None:
+    def record_event(self, _stream, kind, pairing_id, *, visit=None, head=None, existing=None, reason=None):
+        if kind == "learning-status":
+            self.learning_statuses.append((pairing_id, visit, reason))
+        elif existing is not None:
             self.events.append((kind, pairing_id, existing))
         elif head is not None:
             self.events.append((kind, pairing_id, visit, head))
@@ -867,11 +885,11 @@ class NaturalPairingTests(unittest.TestCase):
         return self.registrations.copy()
 
     def match_local_heads(self, registrations, requested_heads):
-        return {
+        return CheckoutMatches({
             head: registrations[instance]
             for head, instance in self.live_heads.items()
             if head in requested_heads and instance in registrations
-        }
+        })
 
     def submit(self, work, *args):
         future = Future()
@@ -1002,6 +1020,80 @@ class NaturalPairingTests(unittest.TestCase):
 
         self.assertEqual(self.arm_focus_reporting.call_count, 2)
         self.assertEqual(self.events, [])
+
+    def test_missing_focus_registration_is_reported_without_polling(self):
+        self.observe_passively()
+        self.visit()
+
+        self.finish_worker()
+
+        self.assertEqual(self.learning_statuses, [
+            (FIRST, FIRST_VISIT, "waiting-for-focus"),
+            (FIRST, FIRST_VISIT, "no-focus-registration"),
+        ])
+        self.arm_focus_reporting.assert_called_once_with()
+
+    def test_an_arm_result_cannot_report_for_a_replaced_visit(self):
+        self.observe_passively()
+        self.visit()
+        apply_arm = self.complete_evidence()
+        self.visit(SECOND_VISIT)
+        self.learning_statuses.clear()
+
+        apply_arm()
+
+        self.assertEqual(self.learning_statuses, [])
+
+    def test_focus_from_another_registered_session_does_not_count_as_a_checkout_miss(self):
+        self.observe_passively()
+        self.visit()
+        other = Registration("b" * 32, 701, "422", 0, 0)
+        self.registrations[other.instance] = other
+        self.live_heads[HEAD] = other.instance
+
+        self.see_focus()
+
+        self.assertEqual(self.learning_statuses, [
+            (FIRST, FIRST_VISIT, "waiting-for-focus"),
+            (FIRST, FIRST_VISIT, "focused-session-not-matching"),
+        ])
+
+    def test_a_moved_focus_registration_is_not_reported_as_another_session(self):
+        self.observe_passively()
+        self.visit()
+        self.finish_worker()
+        self.now += 1
+        self.publish_focus()
+        self.show_terminal()
+        self.now += 0.2
+        self.host.observe()
+        apply_focus = self.complete_evidence()
+        apply_focus()
+        self.publish_focus()
+
+        self.finish_worker()
+
+        self.assertEqual(self.learning_statuses[-1], (FIRST, FIRST_VISIT, "focus-registration-changed"))
+
+    def test_a_refusal_from_old_discovery_cannot_report_for_the_replacement_visit(self):
+        self.observe_passively()
+        self.visit()
+        self.finish_worker()
+        self.live_heads.clear()
+        self.now += 1
+        self.publish_focus()
+        self.show_terminal()
+        self.now += 0.2
+        self.host.observe()
+        apply_focus = self.complete_evidence()
+        apply_focus()
+        apply_match = self.complete_evidence()
+        self.visit(SECOND_VISIT)
+        self.learning_statuses.clear()
+
+        apply_match()
+
+        self.assertEqual(self.learning_statuses, [])
 
     def test_startup_negotiates_native_selection_and_shared_arming_without_observing_passively(self):
         self.host.loop = Mock()
@@ -1137,6 +1229,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.see_focus()
 
         self.assertEqual(self.events, [])
+        self.assertEqual(self.learning_statuses, [])
         self.ptyxis.select.assert_not_called()
 
     def test_first_visit_does_not_pair_or_move_either_endpoint(self):
@@ -1174,14 +1267,21 @@ class NaturalPairingTests(unittest.TestCase):
         self.confirm()
 
         self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD), ("paired", FIRST, SECOND_VISIT)])
+        self.assertNotIn((FIRST, SECOND_VISIT, "waiting-for-focus"), self.learning_statuses)
 
     def test_repeated_terminal_focus_in_one_browser_visit_does_not_pair(self):
         self.observe_passively()
         self.visit()
         self.see_focus()
         self.see_focus()
+        self.see_focus()
 
         self.assertEqual(self.events, [])
+        self.assertEqual(self.learning_statuses, [
+            (FIRST, FIRST_VISIT, "waiting-for-focus"),
+            (FIRST, FIRST_VISIT, "first-visit-credited"),
+            (FIRST, FIRST_VISIT, "waiting-for-next-visit"),
+        ])
 
     def test_replayed_browser_visit_cannot_reinforce_first_observation(self):
         self.observe_passively()
@@ -1266,6 +1366,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.settle_terminal()
 
         self.assertEqual(self.events, [])
+        self.assertEqual(self.learning_statuses[-1], (FIRST, SECOND_VISIT, "ambiguous-focus-registration"))
 
     def test_no_producer_means_no_automatic_pair_despite_stock_terminal_focus(self):
         self.start_second_visit()
@@ -1275,6 +1376,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.settle_terminal()
 
         self.assertEqual(self.events, [])
+        self.assertEqual(self.learning_statuses[-1], (FIRST, SECOND_VISIT, "no-focus-registration"))
 
     def test_foreign_notification_cannot_credit_genuine_omp_focus(self):
         self.start_second_visit()
@@ -1312,6 +1414,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.finish_worker()
 
         self.assertEqual(self.events, [])
+        self.assertEqual(self.learning_statuses[-1], (FIRST, SECOND_VISIT, "focus-expired"))
 
     def test_overlapping_visits_to_same_head_veto_pending_learning(self):
         self.start_second_visit()
@@ -1319,6 +1422,10 @@ class NaturalPairingTests(unittest.TestCase):
         self.see_focus()
 
         self.assertEqual(self.events, [])
+        self.assertEqual(self.learning_statuses[-2:], [
+            (FIRST, SECOND_VISIT, "ambiguous-browser-visit"),
+            (SECOND, THIRD_VISIT, "ambiguous-browser-visit"),
+        ])
 
     def test_competing_firefox_candidate_does_not_inherit_or_reinforce_evidence(self):
         self.observe_passively()
@@ -1338,6 +1445,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.see_focus(FOCUSED, PTYXIS_B)
 
         self.assertEqual(self.events, [])
+        self.assertEqual(self.learning_statuses[-1], (FIRST, SECOND_VISIT, "evidence-conflict"))
 
     def test_rotated_process_epoch_cannot_supply_a_second_matching_visit(self):
         registration = self.start_second_visit()
@@ -1360,11 +1468,13 @@ class NaturalPairingTests(unittest.TestCase):
         apply_focus = self.complete_evidence()
         apply_focus()
         apply_match = self.complete_evidence()
+        self.learning_statuses.clear()
 
         self.host.handle_command("unwatch", FIRST)
         apply_match()
 
         self.assertEqual(self.events, [])
+        self.assertEqual(self.learning_statuses, [])
 
     def test_stale_firefox_confirmation_does_not_complete_current_visit(self):
         self.start_second_visit()
@@ -1409,6 +1519,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.confirm()
 
         self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD)])
+        self.assertEqual(self.learning_statuses[-1], (FIRST, SECOND_VISIT, "no-matching-checkout"))
 
     def test_opt_out_discards_provisional_evidence(self):
         self.observe_passively()

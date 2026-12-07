@@ -36,13 +36,13 @@ Links and preferences belong to the current session, not your Git history. Resta
 
 ### Let matching tabs pair automatically
 
-1. Use matching versions of the Tab Tether Firefox add-on, Linux helper and OMP plugin (0.7.0 or newer). Install Tab Tether in OMP and start a fresh session:
+1. Use matching versions of the Tab Tether Firefox add-on, Linux helper and OMP plugin. The checkout tracking and diagnostic messages below require 0.8.1 or newer. Install or update Tab Tether in OMP and start a fresh session:
 
    ```sh
    omp plugin install github:klondikemarlen/omp-tab-tether
    ```
 
-2. If you start OMP in the PR checkout, no other plugin is needed. If you start on `main` and the agent switches worktrees, install [OMP Worktree Status](https://github.com/klondikemarlen/omp-worktree-status). Tab Tether then checks the worktree it reports, not every worktree in the repository.
+2. Start OMP in the PR checkout, or have the main agent run a Bash command there, such as `cd /path/to/pr-worktree && git status`. Tab Tether uses the directory OMP reports for that session. Editing a file by absolute path alone does not select its worktree. No separate worktree-status plugin is required.
 3. Choose **Enable natural pairing** in Firefox and approve the optional permission. Visit the public PR and its matching terminal as you work. The first visit moves nothing. Later, return to those same tabs yourself. Two consistent visits can establish a link; you do not need to race between applications.
 4. Other views of that PR can now follow the linked terminal. If two sessions report the same checkout, the branch or commit differs from the published PR head, or the PR is private, pair the terminal explicitly instead.
 

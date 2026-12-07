@@ -39,6 +39,7 @@ const learningStatusMessages = {
   "evidence-conflict": "The two observations disagreed. Return to the same PR and terminal to start again.",
   "confirmation-busy": "Another natural pair is being confirmed. Return to this PR and its terminal afterward.",
   "focus-expired": "The focus observation expired before verification. Select the terminal again.",
+  "focus-registration-changed": "Terminal focus changed while its checkout was being verified. Select the intended terminal again.",
   "matching-session-changed": "The matching session changed during verification. Return to the PR and its terminal.",
 }
 
