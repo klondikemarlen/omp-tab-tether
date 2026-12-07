@@ -14,7 +14,7 @@ Pair your localhost preview and pull request with the same terminal, or link a s
 
 1. Open the Firefox tab you want to link in a regular window. In the **OMP Tab Tether** toolbar panel, choose **Pair with terminal**.
 2. Within 30 seconds, switch to the Ptyxis tab you want to link.
-3. Reopen the panel. **Paired in both directions** means selecting either tab shows its partner without moving keyboard focus. To link a second terminal, choose **Add another terminal**.
+3. Reopen the panel. **Linked in both directions with Ptyxis** means selecting either tab shows its partner without moving keyboard focus. To link a second terminal, choose **Add another terminal**.
 
 Manual pairing works with private pull requests and needs no extra plugin. To learn pairs for public pull requests, [install Tab Tether’s own Oh My Pi plugin](https://github.com/klondikemarlen/omp-tab-tether/blob/main/docs/linux-preview.md#let-matching-tabs-pair-automatically). Start OMP in the pull request’s checkout, or follow the same guide to track worktrees when you start on `main`. Choose **Enable natural pairing** in Firefox and approve the permission. Two separate visits to the same pull request and matching terminal can link them. If two terminals match, pair them manually.
 

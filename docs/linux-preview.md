@@ -24,7 +24,7 @@ The package owns the native host, Firefox system manifest, and `/usr/share/omp-t
 
 2. Open the Firefox tab you want to link, such as your localhost preview. In the Extensions menu (or on the toolbar if pinned), open **OMP Tab Tether** and choose **Pair with terminal**. Use a regular window, not a private one.
 3. Immediately select the intended Ptyxis terminal. The popup closes when Firefox loses focus; that's expected. You have 30 seconds. If Firefox asks to allow the native host, review the prompt and retry pairing if it expires.
-4. Reopen the popup on the same Firefox tab. **Paired in both directions** means either side can select the other. **Terminal-to-Firefox switching only** means the helper could identify the terminal but could not obtain its live selection ID. Check that the updated native host is installed, then unpair and try again.
+4. Reopen the popup on the same Firefox tab. **Linked in both directions with Ptyxis** means either side can select the other. If only terminal-to-Firefox switching is available, check that the matching helper is installed, then unlink and pair again.
 5. To add your test terminal, choose **Add another terminal** and switch to it. To share just the first terminal with another Firefox tab, open that tab and pair it with the first terminal. This does not link it to your test terminal.
 6. Under **Direct links for this Firefox tab**, choose **Unlink** beside a terminal to remove only that connection. **Pause** keeps the connection but stops following it; **Pause this Firefox tab** stops all following for this tab without changing other tabs.
 

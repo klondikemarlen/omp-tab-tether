@@ -41,33 +41,28 @@ test("when the popup opens on an existing PR, reading its status does not connec
   assert.equal(firefox.connections.length, 0)
 })
 
-test("when the popup opens off a PR, pairing is unavailable but debugging is still accessible", async () => {
-  // Arrange
-  const tabs = [
-    prTab(1, firstPr),
-    prTab(2, "https://github.com/owner/project/issues/12"),
-    prTab(3, "https://github.com/owner/project/pulls"),
-    prTab(4, "https://github.com.example/owner/project/pull/12"),
-  ]
-
-  const firefox = await openFirefox(tabs)
-
-  // Act
-  const states = await Promise.all([
-    firefox.getPopupState(2),
-    firefox.getPopupState(3),
-    firefox.getPopupState(4),
-  ])
-  firefox.enableDebugLogging()
-  const debugState = await firefox.getPopupState(4)
-
-  // Assert
-  for (const state of states) {
-    assert.equal(state.action, null)
-    assert.match(state.status, /Open a GitHub pull request/)
+test("regular tabs without URL access can pair, but private tabs cannot start pairing", async () => {
+  const regularTab = prTab(1)
+  const privateTab = {
+    ...prTab(2, firstPr, 20),
+    incognito: true,
   }
-  assert.equal(debugState.debugEnabled, true)
+  const firefox = await openFirefox([regularTab, privateTab])
+
+  const privateState = firefox.openPopup(2)
+  assert.equal(privateState.action, null)
+  assert.deepEqual(linkIds(firefox, 2), [])
+  assert.equal(await firefox.act(2, "pair"), false)
   assert.equal(firefox.connections.length, 0)
+
+  const terminal = await firefox.pair(1)
+  const [connection] = firefox.connections
+  assert.deepEqual(connection.sent, [{
+    type: "arm-shared",
+    id: terminal,
+  }])
+  assert.deepEqual(linkIds(firefox, 1), [terminal])
+  assert.deepEqual(firefox.requests, [])
 })
 
 test("when a user arms a PR in the popup, the native port receives only an opaque ID and the popup offers cancel", async () => {
@@ -83,7 +78,7 @@ test("when a user arms a PR in the popup, the native port receives only an opaqu
   const [connection] = firefox.connections
   assert.equal(connection.name, "org.omp.tab_tether")
   assert.deepEqual(connection.sent, [{
-    type: "arm",
+    type: "arm-shared",
     id: "pair-1",
   }])
   const state = await firefox.getPopupState(1)
@@ -156,15 +151,17 @@ test("when the paired tab is already active, a terminal selection does not updat
   assert.deepEqual(firefox.activations, [])
 })
 
-test("when a preferred view leaves its PR before Firefox reports navigation, a live sibling is restored", async () => {
+test("when a preferred view leaves its natural PR before Firefox reports navigation, a live sibling is restored", async () => {
   // Arrange
   const pairedTab = prTab(1, firstPr)
   const otherTab = prTab(2, firstPr)
   const firefox = await openFirefox([
     pairedTab,
     otherTab,
-  ])
-  const pairId = await firefox.pair(1)
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const pairId = await firefox.learn(1)
   const [connection] = firefox.connections
   firefox.tabs.get(1).url = secondPr
 
@@ -177,7 +174,7 @@ test("when a preferred view leaves its PR before Firefox reports navigation, a l
   assert.equal(firefox.tabs.get(1).url, secondPr)
 })
 
-test("when one view closes, the remaining PR view retains its terminal link until it also closes", async () => {
+test("closing a manually linked PR tab does not transfer its link to an identical PR tab", async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
@@ -193,14 +190,14 @@ test("when one view closes, the remaining PR view retains its terminal link unti
   connection.chooseTerminal(pairId)
   await setImmediate()
   assert.deepEqual(firefox.activations, [])
-  assert.equal(firefox.getPopupState(2).links[0].id, pairId)
+  assert.deepEqual(linkIds(firefox, 2), [])
   firefox.close(2)
 
   // Assert
   assert.deepEqual(firefox.activations, [])
   assert.deepEqual(connection.sent, [
     {
-      type: "arm",
+      type: "arm-shared",
       id: pairId,
     },
     {
@@ -250,7 +247,7 @@ test("when the original tab returns to its PR, it can select the terminal withou
   // Assert
   assert.deepEqual(connection.sent, [
     {
-      type: "arm",
+      type: "arm-shared",
       id: pairId,
     },
     {
@@ -313,7 +310,7 @@ test("a host that has not advertised reverse selection receives no request", asy
 
   // Assert
   assert.deepEqual(connection.sent, [{
-    type: "arm",
+    type: "arm-shared",
     id: pairId,
   }])
 })
@@ -364,7 +361,7 @@ test("activating a paired tab in a Firefox window without keyboard focus sends n
 
   // Assert
   assert.deepEqual(connection.sent, [{
-    type: "arm",
+    type: "arm-shared",
     id: pairId,
   }])
 })
@@ -418,21 +415,24 @@ test("a queued Firefox activation cannot select its terminal after that window l
 
   // Assert
   assert.deepEqual(connection.sent, [{
-    type: "arm",
+    type: "arm-shared",
     id: pairId,
   }])
 })
 
-test("a stale PR URL cannot select its terminal even before Firefox reports navigation", async () => {
+test("a stale PR URL cannot select its natural terminal before Firefox reports navigation", async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
     prTab(2, secondPr),
-  ])
-  const pairId = await firefox.pair(1)
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const pairId = await firefox.learn(1)
   const [connection] = firefox.connections
-  connection.receive.emit("reverse-ready", pairId)
   firefox.selectTab(2)
+  await setImmediate()
+  const beforeSelection = connection.sent.length
   firefox.tabs.get(1).url = secondPr
 
   // Act
@@ -440,13 +440,10 @@ test("a stale PR URL cannot select its terminal even before Firefox reports navi
   await setImmediate()
 
   // Assert
-  assert.deepEqual(connection.sent, [{
-    type: "arm",
-    id: pairId,
-  }])
+  assert.equal(connection.sent.slice(beforeSelection).some(({ id, type }) => id === pairId && type === "select"), false)
 })
 
-test("a queued Firefox activation cannot follow the replacement PR in the same tab", async () => {
+test("a queued Firefox activation follows the tab's direct link, not a replacement PR's links", async () => {
   const firefox = await openFirefox([
     prTab(1, firstPr),
     prTab(2, secondPr),
@@ -466,7 +463,10 @@ test("a queued Firefox activation cannot follow the replacement PR in the same t
   resumeLookup()
   await setImmediate()
 
-  assert.deepEqual(connection.sent.map(({ type }) => type), ["arm", "arm"])
+  assert.deepEqual(connection.sent.at(-1), {
+    type: "select",
+    id: firstTerminal,
+  })
 })
 
 test("a tab's opt-out survives navigation and restores the same pair only when re-enabled", async () => {
@@ -627,7 +627,7 @@ test("when the native helper does not answer within 30 seconds, the browser forg
       id,
     },
     {
-      type: "arm",
+      type: "arm-shared",
       id: "pair-2",
     },
   ])
@@ -655,60 +655,59 @@ test("the popup can pair the same tab again after the host expires the first req
   // Assert
   assert.match(expired.status, /Pairing expired/)
   assert.equal(expired.action, "pair")
-  assert.equal(retry.type, "arm")
+  assert.equal(retry.type, "arm-shared")
   assert.notEqual(retry.id, id)
   assert.equal(firefox.getPopupState(1).action, "add")
 })
 
-test("when an explicit pairing conflicts with an existing link, the original tab remains paired", async () => {
-  // Arrange
-  const originalTab = prTab(1, firstPr)
-  const conflictingTab = prTab(2, firstPr)
+test("a helper reply naming an unknown canonical terminal cannot create a link", async () => {
   const firefox = await openFirefox([
-    originalTab,
-    conflictingTab,
+    prTab(1, firstPr),
+    prTab(2, firstPr),
   ])
   const originalId = await firefox.pair(1)
   const [connection] = firefox.connections
-  await firefox.act(2, "add")
-  const { id: conflictingArmId } = connection.sent.at(-1)
+  await firefox.act(2, "pair")
+  const { id: requestId } = connection.sent.at(-1)
 
-  // Act
-  connection.receive.emit("forgotten", conflictingArmId)
-  connection.chooseTerminal(originalId)
+  connection.receive.emit("paired-existing", requestId, {
+    existing: "unknown-terminal",
+  })
   await setImmediate()
 
-  // Assert
   assert.deepEqual(linkIds(firefox, 1), [originalId])
-  assert.deepEqual(linkIds(firefox, 2), [originalId])
-  assert.deepEqual(firefox.activations, [])
+  assert.deepEqual(linkIds(firefox, 2), [])
+  assert.deepEqual(connection.sent.at(-1), {
+    type: "forget",
+    id: requestId,
+  })
 })
 
-test("one Firefox tab can link each PR separately without retargeting the first link", async () => {
+test("manual links stay on the same Firefox tab across PR and unprivileged navigation", async () => {
   // Arrange
   const pullRequestTab = prTab(1, firstPr)
   const firefox = await openFirefox([pullRequestTab])
   const pairId = await firefox.pair(1)
   const [connection] = firefox.connections
-  firefox.navigate(1, secondPr)
+  firefox.completeNavigationWithoutUrl(1)
 
   // Act
   const newPairId = await firefox.pair(1)
   connection.chooseTerminal(pairId)
   await setImmediate()
-  assert.deepEqual(linkIds(firefox, 1), [newPairId])
+  assert.deepEqual(linkIds(firefox, 1), [pairId, newPairId])
   assert.deepEqual(firefox.activations, [])
-  firefox.navigate(1, firstPr)
+  firefox.navigate(1, secondPr)
 
   // Assert
-  assert.deepEqual(linkIds(firefox, 1), [pairId])
+  assert.deepEqual(linkIds(firefox, 1), [pairId, newPairId])
   assert.deepEqual(connection.sent, [
     {
-      type: "arm",
+      type: "arm-shared",
       id: pairId,
     },
     {
-      type: "arm",
+      type: "arm-shared",
       id: newPairId,
     },
   ])
@@ -718,37 +717,99 @@ function linkIds(firefox, tabId) {
   return Array.from(firefox.getPopupState(tabId).links, (link) => link.id)
 }
 
-test("grouped Firefox views keep the visible PR and restore its last manually chosen view", async () => {
+test("A–X, A–Y, and B–X stay direct, preserve visible links, and forget X only after its last edge", async () => {
   const firefox = await openFirefox([
-    prTab(1, firstPr),
-    prTab(2, `${firstPr}/commits/${firstHeadSha}`),
-    prTab(3, `${firstPr}/changes`),
-    prTab(4, secondPr),
+    prTab(1),
+    prTab(2),
+    prTab(3),
   ])
-  const firstTerminal = await firefox.pair(1)
-  const secondTerminal = await firefox.pair(1)
-  const otherTerminal = await firefox.pair(4)
+  const terminalX = await firefox.pair(1)
+  const terminalY = await firefox.pair(1)
+  assert.equal(await firefox.pair(2, terminalX), terminalX)
   const [connection] = firefox.connections
-  for (const terminal of [firstTerminal, secondTerminal, otherTerminal]) {
-    connection.receive.emit("reverse-ready", terminal)
-  }
+  connection.receive.emit("reverse-ready", terminalX)
+  connection.receive.emit("reverse-ready", terminalY)
 
-  firefox.selectTab(2)
-  await setImmediate()
-  connection.chooseTerminal(secondTerminal)
+  assert.deepEqual(linkIds(firefox, 1), [terminalX, terminalY])
+  assert.deepEqual(linkIds(firefox, 2), [terminalX])
+  assert.deepEqual(linkIds(firefox, 3), [])
+
+  connection.chooseTerminal(terminalX)
   await setImmediate()
   assert.deepEqual(firefox.activations, [])
 
-  connection.chooseTerminal(otherTerminal)
+  connection.chooseTerminal(terminalY)
   await setImmediate()
-  connection.chooseTerminal(firstTerminal)
-  await setImmediate()
+  assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
 
+  connection.chooseTerminal(terminalX)
+  await setImmediate()
+  assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
+
+  firefox.selectTab(3)
+  connection.chooseTerminal(terminalX)
+  await setImmediate()
   assert.deepEqual(firefox.activations, [
-    [4, activateWithoutNavigating],
+    [1, activateWithoutNavigating],
     [2, activateWithoutNavigating],
   ])
-  assert.equal(firefox.tabs.get(2).url, `${firstPr}/commits/${firstHeadSha}`)
+
+  assert.equal(await firefox.unpair(1, terminalX), true)
+  assert.deepEqual(linkIds(firefox, 1), [terminalY])
+  assert.deepEqual(linkIds(firefox, 2), [terminalX])
+  assert.equal(connection.sent.some(({ type, id }) => type === "forget" && id === terminalX), false)
+  firefox.close(2)
+  assert.deepEqual(connection.sent.at(-1), {
+    type: "forget",
+    id: terminalX,
+  })
+  assert.deepEqual(linkIds(firefox, 1), [terminalY])
+})
+
+test("pausing one manual edge excludes it from its tab's candidates without pausing either sibling edge", async () => {
+  const firefox = await openFirefox([prTab(1), prTab(2), prTab(3)])
+  const terminalX = await firefox.pair(1)
+  const terminalY = await firefox.pair(1)
+  await firefox.pair(2, terminalX)
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  connection.receive.emit("reverse-ready", terminalX)
+  connection.receive.emit("reverse-ready", terminalY)
+
+  assert.equal(await firefox.toggleLink(1, terminalX, false), true)
+  assert.equal(firefox.getPopupState(1).links[0].isPaused, true)
+  assert.equal(firefox.getPopupState(2).links[0].isPaused, false)
+
+  firefox.selectTab(3)
+  firefox.selectTab(1)
+  await setImmediate()
+  assert.deepEqual(connection.sent.at(-1), {
+    type: "select-group",
+    id: terminalY,
+    siblings: [],
+  })
+
+  await firefox.toggleTether(1, false)
+  firefox.selectTab(2)
+  await setImmediate()
+  assert.deepEqual(connection.sent.at(-1), {
+    type: "select-group",
+    id: terminalX,
+    siblings: [],
+  })
+
+  await firefox.toggleTether(1, true)
+  firefox.selectTab(1)
+  await setImmediate()
+  connection.chooseTerminal(terminalX)
+  await setImmediate()
+  const proof = connection.sent.at(-1)
+  assert.equal(proof.type, "verify-selection")
+  connection.receive.emit("selection-verified", terminalX, {
+    visit: proof.visit,
+  })
+  await setImmediate()
+  assert.deepEqual(firefox.activations, [[2, activateWithoutNavigating]])
 })
 
 test("group selection sends the last manual terminal and checks siblings without requiring natural discovery", async () => {
@@ -782,7 +843,7 @@ test("group selection sends the last manual terminal and checks siblings without
   assert.equal(await firefox.removeTerminalLink(1, secondTerminal, actionToken), false)
 })
 
-test("manual completion of a second terminal link becomes that PR's terminal preference", async () => {
+test("manual completion of a second terminal link becomes that tab's terminal preference", async () => {
   const firefox = await openFirefox([
     prTab(1, firstPr),
     prTab(2, secondPr),
@@ -820,7 +881,7 @@ test("a legacy helper is not asked to choose between multiple linked terminals",
   firefox.selectTab(1)
   await setImmediate()
 
-  assert.deepEqual(connection.sent.map(({ type }) => type), ["arm", "arm"])
+  assert.deepEqual(connection.sent.map(({ type }) => type), ["arm-shared", "arm-shared"])
 })
 
 test("a stale add or pause control cannot operate on a different PR in the same tab", async () => {
@@ -833,15 +894,17 @@ test("a stale add or pause control cannot operate on a different PR in the same 
   assert.equal(await firefox.runPairingAction(1, "add", firstState.actionToken), false)
   assert.equal(await firefox.setTetherEnabled(1, false, firstState.actionToken), false)
   assert.equal(await firefox.removeTerminalLink(1, firstTerminal, firstState.actionToken), false)
-  assert.deepEqual(linkIds(firefox, 1), [secondTerminal])
+  assert.deepEqual(linkIds(firefox, 1), [firstTerminal, secondTerminal])
 })
 
 test("an immediate standalone commit opening uses its exact PR opener, not a raw SHA or a blank opener", async () => {
   const firefox = await openFirefox([
     prTab(1, firstPr),
     prTab(2, secondPr),
-  ])
-  const terminal = await firefox.pair(1)
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const terminal = await firefox.learn(1)
   const commit = `https://github.com/owner/project/commit/${firstHeadSha}`
   firefox.openTab(prTab(3, commit), 1)
   firefox.openTab(prTab(4, commit))
@@ -853,28 +916,30 @@ test("an immediate standalone commit opening uses its exact PR opener, not a raw
 
   assert.deepEqual(linkIds(firefox, 3), [terminal])
   for (const tabId of [4, 5, 6, 7]) {
-    assert.equal(firefox.getPopupState(tabId).action, null)
+    assert.deepEqual(linkIds(firefox, tabId), [])
   }
 
   firefox.navigate(3, `https://github.com/owner/project/commit/${secondHeadSha}`)
-  assert.equal(firefox.getPopupState(3).action, null)
+  assert.deepEqual(linkIds(firefox, 3), [])
   firefox.navigate(3, commit)
-  assert.equal(firefox.getPopupState(3).action, null)
+  assert.deepEqual(linkIds(firefox, 3), [])
 })
 
 test("standalone commit attribution refuses an opener whose PR changed before verification", async () => {
   const firefox = await openFirefox([
     prTab(1, firstPr),
     prTab(2, secondPr),
-  ])
-  await firefox.pair(1)
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  await firefox.learn(1)
   const resumeLookup = firefox.pauseLookup(1)
   firefox.openTab(prTab(3, `https://github.com/owner/project/commit/${firstHeadSha}`), 1)
   firefox.tabs.get(1).url = secondPr
   resumeLookup()
   await setImmediate()
 
-  assert.equal(firefox.getPopupState(3).action, null)
+  assert.deepEqual(linkIds(firefox, 3), [])
 })
 
 test("last manual PR views can span normal Firefox windows without selecting a different container or private context", async () => {
@@ -905,18 +970,19 @@ test("last manual PR views can span normal Firefox windows without selecting a d
     containerOneOther,
     containerTwo,
     privateView,
-  ])
-  const terminal = await firefox.pair(1)
-  const privateTerminal = await firefox.pair(5)
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const terminal = await firefox.learn(1)
   const [connection] = firefox.connections
   assert.deepEqual(linkIds(firefox, 2), [terminal])
   assert.deepEqual(linkIds(firefox, 4), [])
-  assert.deepEqual(linkIds(firefox, 5), [privateTerminal])
+  assert.deepEqual(linkIds(firefox, 5), [])
 
   firefox.selectTab(2)
   await setImmediate()
   firefox.selectTab(3)
-  connection.chooseTerminal(privateTerminal)
+  connection.chooseTerminal("unlinked-terminal")
   await setImmediate()
   assert.deepEqual(firefox.activations, [])
   connection.chooseTerminal(terminal)
@@ -1031,8 +1097,10 @@ test("verified terminal selection leaves a same-PR view that became visible duri
   const firefox = await openFirefox([
     prTab(1, firstPr),
     prTab(2, secondPr),
-  ])
-  const terminal = await firefox.pair(1)
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const terminal = await firefox.learn(1)
   const [connection] = firefox.connections
   connection.receive.emit("group-select-ready", groupSelectionCapability)
   firefox.selectTab(2)
@@ -1068,7 +1136,7 @@ test("an inaccessible last-used private window does not retarget its remembered 
   await setImmediate()
 
   assert.equal(await firefox.runPairingAction(2, action, actionToken), false)
-  assert.deepEqual(connection.sent.map(({ type }) => type), ["arm"])
+  assert.deepEqual(connection.sent.map(({ type }) => type), ["arm-shared"])
   assert.deepEqual(firefox.activations, [])
   assert.equal(firefox.tabs.get(2).active, true)
 
@@ -1121,6 +1189,7 @@ test("a deferred automatic echo neither cancels newer Firefox intent nor updates
     prTab(4, nonPr),
   ])
   const firstTerminal = await firefox.pair(1)
+  await firefox.pair(2, firstTerminal)
   const secondTerminal = await firefox.pair(3)
   const [connection] = firefox.connections
   connection.receive.emit("reverse-ready", firstTerminal)
@@ -1159,6 +1228,7 @@ test("restoring a fallback Firefox view does not replace the manual preference o
     prTab(3, nonPr),
   ])
   const terminal = await firefox.pair(1)
+  await firefox.pair(2, terminal)
   const [connection] = firefox.connections
   firefox.selectTab(2)
   await setImmediate()
@@ -1243,7 +1313,7 @@ test("when a disconnect invalidates live and pending pairs, the next gesture sta
   // Assert
   assert.deepEqual(firefox.activations, [])
   assert.deepEqual(firefox.connections[1].sent, [{
-    type: "arm",
+    type: "arm-shared",
     id: "pair-3",
   }])
 })
@@ -1660,7 +1730,7 @@ test("two separate browser visits can link an exact public fork head without mov
     assert.equal(options.cache, "no-store")
     assert.equal(options.headers.Authorization, undefined)
   }
-  assert.match(firefox.getPopupState(2).status, /Paired in both directions/)
+  assert.match(firefox.getPopupState(2).status, /Linked in both directions/)
   assert.deepEqual(firefox.activations, [])
   const { debugLog } = firefox.getPopupState(2)
   assert.match(debugLog, /Natural pairing attempt started/)
@@ -1708,8 +1778,10 @@ test("a foreground commit tab keeps the manual selection made before Firefox rep
   const firefox = await openFirefox([
     prTab(1, firstPr),
     prTab(2, nonPr),
-  ])
-  const terminal = await firefox.pair(1)
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const terminal = await firefox.learn(1)
   const [connection] = firefox.connections
   connection.receive.emit("reverse-ready", terminal)
   const commitUrl = `${firstPr}/commits/${firstHeadSha}`
@@ -1841,7 +1913,7 @@ test("when a PR head is unavailable, the tab can still be paired explicitly", as
       id: observationId,
     },
     {
-      type: "arm",
+      type: "arm-shared",
       id: pairId,
     },
   ])
@@ -2066,7 +2138,7 @@ test("when the user unpairs a naturally paired PR, selecting it again cannot red
   await completeNaturalPairing(connection, visit)
 
   // Act
-  await firefox.unpair(pullRequestTab.id, visit.id)
+  await firefox.unpair(pullRequestTab.id, visit.id, "natural")
   firefox.selectTab(issueTab.id)
   firefox.selectTab(pullRequestTab.id)
   await setImmediate()
@@ -2080,7 +2152,53 @@ test("when the user unpairs a naturally paired PR, selecting it again cannot red
   assert.equal(firefox.getPopupState(pullRequestTab.id).action, "pair")
 })
 
-test("an older helper never receives natural visits and still supports explicit pairing", async () => {
+test("manual and natural references to the same terminal remain distinct after its PR head becomes stale", async () => {
+  const firefox = await openFirefox([
+    prTab(1),
+    prTab(2, firstPr),
+    prTab(3, `${firstPr}/changes`),
+  ], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const terminal = await firefox.learn(2)
+  await firefox.pair(2, terminal)
+  const [connection] = firefox.connections
+  const scopes = Array.from(firefox.getPopupState(2).links, (link) => link.kind)
+  assert.deepEqual(scopes, ["manual", "natural"])
+  assert.deepEqual(linkIds(firefox, 3), [terminal])
+
+  assert.equal(await firefox.toggleLink(2, terminal, false, "natural"), true)
+  const paused = Array.from(firefox.getPopupState(2).links, (link) => link.isPaused)
+  assert.deepEqual(paused, [false, true])
+  assert.equal(firefox.getPopupState(3).links[0].isPaused, false)
+
+  connection.receive.emit("natural-forgotten", terminal)
+  assert.deepEqual(linkIds(firefox, 2), [terminal])
+  assert.deepEqual(linkIds(firefox, 3), [])
+  assert.equal(connection.sent.some(({ type, id }) => type === "forget" && id === terminal), false)
+
+  firefox.navigate(2, nonPr)
+  firefox.selectTab(1)
+  connection.chooseTerminal(terminal)
+  await setImmediate()
+  assert.deepEqual(firefox.activations, [[2, activateWithoutNavigating]])
+})
+
+test("when the helper forgets a terminal, every reference to that terminal disappears but other links survive", async () => {
+  const firefox = await openFirefox([prTab(1), prTab(2)])
+  const terminalX = await firefox.pair(1)
+  const terminalY = await firefox.pair(1)
+  await firefox.pair(2, terminalX)
+  const [connection] = firefox.connections
+
+  connection.receive.emit("forgotten", terminalX)
+
+  assert.deepEqual(linkIds(firefox, 1), [terminalY])
+  assert.deepEqual(linkIds(firefox, 2), [])
+  assert.equal(connection.sent.some(({ type, id }) => type === "forget" && id === terminalX), false)
+})
+
+test("an older helper cannot arm shared pairing or receive natural visits without advertising support", async () => {
   // Arrange
   const issueTab = prTab(1, nonPr)
   const pullRequestTab = prTab(2, firstPr)
@@ -2089,6 +2207,7 @@ test("an older helper never receives natural visits and still supports explicit 
     pullRequestTab,
   ], {
     supportsLearning: false,
+    supportsSharedArming: false,
   })
   await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
   firefox.enableDebugLogging()
@@ -2100,10 +2219,13 @@ test("an older helper never receives natural visits and still supports explicit 
   await setImmediate()
   connection.receive.emit("discovered", observationId)
   const { debugLog } = firefox.getPopupState(2)
-  const pairId = await firefox.pair(2)
+  assert.equal(await firefox.act(2, "pair"), true)
+  assert.match(firefox.getPopupState(2).status, /Update the Ptyxis helper/)
+  firefox.advanceTime(30_000)
 
   // Assert
-  assert.equal(firefox.getPopupState(2).action, "add")
+  assert.equal(firefox.getPopupState(2).action, "pair")
+  assert.deepEqual(linkIds(firefox, 2), [])
   assert.match(debugLog, /Waiting for the Ptyxis helper to report that natural pairing is ready/)
   assert.doesNotMatch(debugLog, /linked the pull request/)
   assert.deepEqual(firefox.requests, [])
@@ -2111,10 +2233,6 @@ test("an older helper never receives natural visits and still supports explicit 
     {
       type: "observe",
       id: observationId,
-    },
-    {
-      type: "arm",
-      id: pairId,
     },
   ])
 })
@@ -2434,7 +2552,7 @@ test("switching away aborts an outstanding revalidation before explicit pairing"
       id: visit.id,
     },
     {
-      type: "arm",
+      type: "arm-shared",
       id: pairId,
     },
   ])
@@ -2496,6 +2614,7 @@ async function openFirefox(tabList, {
   storage = {},
   fetchPullRequest,
   supportsLearning = true,
+  supportsSharedArming = true,
 } = {}) {
   const tabs = new Map(tabList.map((tab) => [tab.id, tab]))
   const titles = new Map()
@@ -2557,6 +2676,12 @@ async function openFirefox(tabList, {
             },
           },
         })
+        if (supportsSharedArming) {
+          queueMicrotask(() => onMessage.emit({
+            type: "arm-shared-ready",
+            id: groupSelectionCapability,
+          }))
+        }
         return {
           onMessage,
           onDisconnect,
@@ -2633,7 +2758,7 @@ async function openFirefox(tabList, {
       async query({ url, active, lastFocusedWindow, windowId }) {
         if (url) {
           const prefix = url.slice(0, -1)
-          return tabList.filter((tab) => tab.url.startsWith(prefix))
+          return tabList.filter((tab) => tab.url?.startsWith(prefix))
         }
 
         return [...tabs.values()].filter((tab) => {
@@ -2743,8 +2868,12 @@ async function openFirefox(tabList, {
 
   function act(tabId, expectedAction) {
     selectTab(tabId)
-    const { actionToken } = background.getPopupState(tabId)
+    const { actionToken } = openPopup(tabId)
     return background.runPairingAction(tabId, expectedAction, actionToken)
+  }
+
+  function openPopup(tabId) {
+    return background.refreshPopupTab(tabs.get(tabId))
   }
 
   return {
@@ -2773,6 +2902,7 @@ async function openFirefox(tabList, {
       })
     },
     getPopupState: background.getPopupState,
+    openPopup,
     runPairingAction: background.runPairingAction,
     removeTerminalLink: background.removeTerminalLink,
     setTetherEnabled: background.setTetherEnabled,
@@ -2785,20 +2915,46 @@ async function openFirefox(tabList, {
       const { actionToken } = background.getPopupState(tabId)
       return background.setTetherEnabled(tabId, enabled, actionToken)
     },
+    toggleLink(tabId, id, enabled, kind = "manual") {
+      selectTab(tabId)
+      const { actionToken } = background.getPopupState(tabId)
+      return background.setTerminalLinkEnabled(tabId, id, enabled, actionToken, kind)
+    },
     act,
-    async pair(tabId) {
-      const { action } = background.getPopupState(tabId)
+    async pair(tabId, existing) {
+      const { action } = openPopup(tabId)
       assert.equal(await act(tabId, action), true)
       const connection = connections.at(-1)
       const { id } = connection.sent.at(-1)
-      connection.receive.emit("paired", id)
+      assert.equal(connection.sent.at(-1).type, "arm-shared")
+      if (existing) {
+        connection.receive.emit("paired-existing", id, {
+          existing,
+        })
+      } else {
+        connection.receive.emit("paired", id)
+      }
       await setImmediate()
-      return id
+      return existing ?? id
     },
-    unpair(tabId, id) {
+    async learn(tabId) {
+      await background.setNaturalPairingEnabled(true, Promise.resolve(true))
+      // Select a different tab first so even an initially active PR emits a fresh activation.
+      const otherTab = [...tabs.values()].find((tab) => tab.id !== tabId)
+      selectTab(otherTab.id)
+      await setImmediate()
+      selectTab(tabId)
+      await setImmediate()
+      const connection = connections.at(-1)
+      const visit = connection.sent.at(-1)
+      assert.equal(visit.type, "visit")
+      await completeNaturalPairing(connection, visit)
+      return visit.id
+    },
+    unpair(tabId, id, kind = "manual") {
       selectTab(tabId)
       const { actionToken } = background.getPopupState(tabId)
-      return background.removeTerminalLink(tabId, id, actionToken)
+      return background.removeTerminalLink(tabId, id, actionToken, kind)
     },
     openTab(tab, openerTabId) {
       tab.openerTabId = openerTabId

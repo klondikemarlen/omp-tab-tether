@@ -43,7 +43,7 @@
   }
 
   function firefoxContext(tab) {
-    // Explicit links respect Firefox's cookie-store boundaries, even when the URL is identical.
+    // Natural PR views respect Firefox's cookie-store boundaries.
     return `${Boolean(tab.incognito)}:${tab.cookieStoreId ?? ""}`
   }
 
@@ -61,7 +61,6 @@
           views: new Set(),
           links: new Map(),
           returningTabId: null,
-          nextTerminalNumber: 1,
           linkRevision: 0,
           blocksDiscovery: false,
         }
