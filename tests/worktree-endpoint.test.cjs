@@ -404,16 +404,19 @@ async function makeSession(t) {
     ...contextOverrides,
   })
 
-  function bash(cwd, contextOverrides, resultOverrides) {
-    let command = "git status"
-    if (cwd !== undefined) command = `cd '${cwd}' && git status`
+  function bash(cwd, contextOverrides, { input, ...resultOverrides } = {}) {
+    if (input === undefined) {
+      let command = "git status"
+      if (cwd !== undefined) command = `cd '${cwd}' && git status`
+      input = {
+        command,
+      }
+    }
 
     const call = {
       toolName: "bash",
       toolCallId: "bash-call",
-      input: {
-        command,
-      },
+      input,
     }
     emit("tool_call", contextOverrides, call)
     emit("tool_result", contextOverrides, {
