@@ -42,7 +42,7 @@ Links and preferences belong to the current session, not your Git history. Resta
    omp plugin install github:klondikemarlen/omp-tab-tether
    ```
 
-2. Start OMP in the PR checkout. If you start on `main`, have the main agent run `cd /path/to/pr-worktree && git status` as one Bash command. Tab Tether also recognizes a single `cd` followed by `pwd`, `git rev-parse HEAD`, or `git rev-parse --show-toplevel`. A nested shell, `git -C`, or a longer command chain is not proof of which checkout you selected. Editing a file by absolute path doesn’t select its worktree. No separate worktree-status plugin is required.
+2. Start OMP in the PR checkout. If you start on `main`, have the main agent run `cd /absolute/path/to/pr-worktree && git status` as one Bash command. This also works after resuming a saved session. Instead of `git status`, you can use `pwd`, `git rev-parse HEAD`, or `git rev-parse --show-toplevel`. A nested shell or `git -C` can work in a different checkout, so Tab Tether won’t use either to select one. Editing a file by absolute path doesn’t select its worktree. No separate worktree-status plugin is required.
 3. Choose **Enable natural pairing** in Firefox and approve the optional permission. Visit the public PR and its matching terminal as you work. The first visit moves nothing. Later, return to those same tabs yourself. Two consistent visits can establish a link; you do not need to race between applications.
 4. Other views of that PR can now follow the linked terminal. If two sessions report the same checkout, the branch or commit differs from the published PR head, or the PR is private, pair the terminal explicitly instead.
 

@@ -62,12 +62,7 @@ export function trackSessionCheckout(omp, maxWorktreePathBytes) {
     const command = event.input?.command ?? ""
     if (!LEADING_CD.test(command)) return
 
-    const cwd = event.details?.cwd
-    if (cwd === undefined || !checksSelectedDirectory(command)) {
-      currentSession.directory = null
-      return
-    }
-
+    const cwd = selectedDirectory(command, event.details?.cwd)
     currentSession.directory = captureDirectory(cwd, maxWorktreePathBytes)
   }
 
@@ -103,7 +98,9 @@ export function trackSessionCheckout(omp, maxWorktreePathBytes) {
 }
 
 const LEADING_CD = /^\s*cd(?:\s|$)/
-const CD_WITH_REMAINDER = /^\s*cd[ \t]+(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\[^\n]|[^\s;&|()<>'"\\])+[ \t]*(?:&&|;)[ \t]*(.+)$/s
+const CD_WITH_REMAINDER = /^(?<leadingWhitespace>\s*)cd[ \t]+(?<pathWord>(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\[^\n]|[^\s;&|()<>'"\\])+)[ \t]*(?<separator>&&|;)[ \t]*(?<remainder>.+)$/s
+const LITERAL_PATH_WORD = /^(?:'[^']*'|"[^"$`\\!]*"|\\[^\n]|[^\s;&|()<>'"\\$`*?[\]{}!])+$/u
+const LITERAL_PATH_QUOTING = /'([^']*)'|"([^"]*)"|\\(.)/gs
 const CHECKOUT_PROBES = new Set([
   "pwd",
   "git status",
@@ -114,12 +111,37 @@ const CHECKOUT_PROBES = new Set([
   "git rev-parse --show-toplevel",
 ])
 
-function checksSelectedDirectory(command) {
-  // Native Bash reports where the command started. Do not treat another
-  // command's choice of repository (e.g. git -C or a nested shell) as proof.
-  const remainder = CD_WITH_REMAINDER.exec(command)?.[1]
-  if (remainder === undefined) return false
-  return CHECKOUT_PROBES.has(remainder.trimEnd().replace(/[ \t]+/g, " "))
+function selectedDirectory(command, cwd) {
+  if (typeof cwd !== "string" || !isAbsolute(cwd)) return null
+
+  const outerCd = CD_WITH_REMAINDER.exec(command)?.groups
+  if (!outerCd) return null
+  if (isCheckoutProbe(outerCd.remainder.trimEnd())) return cwd
+
+  // Native Bash can hoist the first cd and report its starting directory.
+  // Only a literal cd on the probe's success path can supersede that proof.
+  if (!absoluteAndThenDirectory(outerCd)) return null
+
+  const innerCd = CD_WITH_REMAINDER.exec(outerCd.remainder)?.groups
+  if (!innerCd || !isCheckoutProbe(innerCd.remainder.replace(/[ \t\n]+$/, ""))) return null
+
+  return absoluteAndThenDirectory(innerCd)
+}
+
+function isCheckoutProbe(command) {
+  return CHECKOUT_PROBES.has(command.replace(/[ \t]+/g, " "))
+}
+
+function absoluteAndThenDirectory({ leadingWhitespace, pathWord, separator }) {
+  if (separator !== "&&" || /[^ \t\n]/.test(leadingWhitespace)) return null
+  if (!LITERAL_PATH_WORD.test(pathWord)) return null
+
+  const path = pathWord.replace(LITERAL_PATH_QUOTING, (_, singleQuoted, doubleQuoted, escaped) => {
+    return singleQuoted ?? doubleQuoted ?? escaped
+  })
+  if (!isAbsolute(path) || path.includes("\0") || /(?:^|\/)\.\.(?:\/|$)/.test(path)) return null
+
+  return path
 }
 
 function captureDirectory(path, maxWorktreePathBytes) {

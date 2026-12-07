@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict")
-const { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync } = require("node:fs")
+const { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync } = require("node:fs")
 const { createConnection, createServer } = require("node:net")
 const { join } = require("node:path")
 const test = require("node:test")
@@ -83,6 +83,14 @@ for (const command of [
   "cd ../linked && bash -c 'cd ../main'",
   "cd -- '/checkout/worktree' && cd ../main && git status",
   'cd "../linked with spaces"; cd ../main; git status',
+  "cd . && cd / && pwd",
+  "cd / && cd . && pwd",
+  "cd /; cd / && pwd",
+  "cd / && cd /; pwd",
+  "cd / && cd /./.. && pwd",
+  "cd / && cd / && git -C / status",
+  "cd / && builtin cd / && pwd",
+  "cd / && cd / && GIT_WORK_TREE=/ git status",
 ]) {
   test(`when Bash runs the ambiguous checkout chain ${command}, the endpoint stays unpaired until a fresh selection`, async (t) => {
     // Arrange
@@ -108,6 +116,24 @@ for (const command of [
     assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
   })
 }
+
+test("when a restored session checks an absolute directory, the endpoint reports the final checkout", async (t) => {
+  // Arrange
+  const { bash, emit, path, runtimeDir } = await makeSession(t)
+  const otherCheckout = join(runtimeDir, "other checkout")
+  mkdirSync(otherCheckout)
+  await emit("session_start")
+
+  // Act / Assert
+  for (const checkout of [runtimeDir, otherCheckout]) {
+    bash(runtimeDir, undefined, {
+      input: {
+        command: `cd '${runtimeDir}' && cd '${checkout}' && git status`,
+      },
+    })
+    assert.equal(await readResponse(path), JSON.stringify(checkout))
+  }
+})
 
 test("when a leading cd chain has no native cwd, the endpoint clears the previous selection", async (t) => {
   // Arrange
@@ -206,16 +232,13 @@ test("when two directories straddle the UTF-8 limit, the tracker reports only th
     })
   })
 
+  // Both names have two characters. The second é adds one UTF-8 byte.
   const atLimit = join(root, "éa")
   const overLimit = join(root, "éé")
   mkdirSync(atLimit)
   mkdirSync(overLimit)
 
   const maxWorktreePathBytes = Buffer.byteLength(atLimit)
-  assert.equal(Buffer.byteLength(overLimit), maxWorktreePathBytes + 1)
-  assert.ok(overLimit.length <= maxWorktreePathBytes)
-  assert.ok(statSync(atLimit).isDirectory())
-  assert.ok(statSync(overLimit).isDirectory())
 
   let cwd = atLimit
   const context = {

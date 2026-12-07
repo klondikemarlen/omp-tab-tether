@@ -846,7 +846,7 @@ class NaturalPairingTests(unittest.TestCase):
         mocks.enter_context(patch("host.tab_tether.write_event", side_effect=self.record_event))
         mocks.enter_context(patch("host.tab_tether.discovery.snapshot_registrations", side_effect=self.snapshot))
         mocks.enter_context(patch("host.tab_tether.discovery.inspect_checkout_matches", side_effect=self.match_local_heads))
-        self.arm_focus_reporting = mocks.enter_context(patch(
+        self.arm_focus_reporting_mock = mocks.enter_context(patch(
             "host.tab_tether.discovery.arm_focus_reporting",
             side_effect=lambda: bool(self.registrations),
         ))
@@ -1012,13 +1012,13 @@ class NaturalPairingTests(unittest.TestCase):
         self.finish_worker()
         self.visit()  # Replayed visit must not request another rearm.
         self.finish_worker()
-        self.arm_focus_reporting.assert_called_once_with()
+        self.arm_focus_reporting_mock.assert_called_once_with()
 
         self.host.handle_command("unwatch", FIRST)
         self.visit(SECOND_VISIT)
         self.finish_worker()
 
-        self.assertEqual(self.arm_focus_reporting.call_count, 2)
+        self.assertEqual(self.arm_focus_reporting_mock.call_count, 2)
         self.assertEqual(self.events, [])
 
     def test_missing_focus_registration_is_reported_without_polling(self):
@@ -1031,7 +1031,7 @@ class NaturalPairingTests(unittest.TestCase):
             (FIRST, FIRST_VISIT, "waiting-for-focus"),
             (FIRST, FIRST_VISIT, "no-focus-registration"),
         ])
-        self.arm_focus_reporting.assert_called_once_with()
+        self.arm_focus_reporting_mock.assert_called_once_with()
 
     def test_an_arm_result_cannot_report_for_a_replaced_visit(self):
         self.observe_passively()
