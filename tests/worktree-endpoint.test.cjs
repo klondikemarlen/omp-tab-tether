@@ -306,9 +306,10 @@ async function makeSession(t) {
   const runtimeDir = mkdtempSync("/tmp/tab-tether-")
   const path = join(runtimeDir, `omp-tab-tether-${process.pid}.sock`)
   const handlers = new Map()
+  const launchCwd = process.cwd()
   const session = {
     id: "initial",
-    cwd: process.cwd(),
+    cwd: launchCwd,
   }
   const context = {
     agent: {
