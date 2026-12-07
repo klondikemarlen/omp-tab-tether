@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict")
-const { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync } = require("node:fs")
+const { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync } = require("node:fs")
 const { createConnection, createServer } = require("node:net")
 const { join } = require("node:path")
 const test = require("node:test")
@@ -78,6 +78,7 @@ test("when Bash only asserts an input cwd or fails or is still running, the endp
 
 for (const command of [
   "cd ../linked && cd ../main && git status",
+  "cd ../linked && builtin cd ../main && git rev-parse --show-toplevel",
   "cd -- '/checkout/worktree' && cd ../main && git status",
   'cd "../linked with spaces"; cd ../main; git status',
 ]) {
@@ -87,7 +88,11 @@ for (const command of [
     await emit("session_start")
 
     // Act / Assert
-    bash(runtimeDir)
+    bash(runtimeDir, undefined, {
+      input: {
+        command: `cd '${runtimeDir}' && git rev-parse --show-toplevel`,
+      },
+    })
     assert.equal(await readResponse(path), JSON.stringify(runtimeDir))
 
     bash(runtimeDir, undefined, {
@@ -188,15 +193,50 @@ test("when a multibyte selection exceeds 4095 UTF-8 bytes, the endpoint reports 
   assert.equal(await readResponse(path), "null")
 })
 
-test("when a path crosses the wire limit, validation uses UTF-8 bytes before checking the filesystem", async () => {
+test("when two directories straddle the UTF-8 limit, the tracker reports only the shorter path", async (t) => {
   // Arrange
-  const { isValidWorktreePath } = await import("../omp/track-session-checkout.js")
-  const lastValid = `/${"é".repeat(2047)}`
-  const firstInvalid = `${lastValid}x`
+  const { trackSessionCheckout } = await import("../omp/track-session-checkout.js")
+  const root = mkdtempSync("/tmp/tab-tether-")
+  t.after(() => {
+    rmSync(root, {
+      recursive: true,
+      force: true,
+    })
+  })
+
+  const atLimit = join(root, "éa")
+  const overLimit = join(root, "éé")
+  mkdirSync(atLimit)
+  mkdirSync(overLimit)
+
+  const maxWorktreePathBytes = Buffer.byteLength(atLimit)
+  assert.equal(Buffer.byteLength(overLimit), maxWorktreePathBytes + 1)
+  assert.ok(overLimit.length <= maxWorktreePathBytes)
+  assert.ok(statSync(atLimit).isDirectory())
+  assert.ok(statSync(overLimit).isDirectory())
+
+  let cwd = atLimit
+  const context = {
+    agent: {
+      kind: "main",
+    },
+    sessionManager: {
+      getCwd: () => cwd,
+      getSessionId: () => "initial",
+    },
+  }
+  const omp = {
+    on() {},
+  }
+  const { resetDirectory, activeDirectory } = trackSessionCheckout(omp, maxWorktreePathBytes)
 
   // Act / Assert
-  assert.equal(isValidWorktreePath(lastValid, 4095), true)
-  assert.equal(isValidWorktreePath(firstInvalid, 4095), false)
+  resetDirectory(undefined, context)
+  assert.equal(activeDirectory(), atLimit)
+
+  cwd = overLimit
+  resetDirectory(undefined, context)
+  assert.equal(activeDirectory(), null)
 })
 
 test("a headless session serves its checkout socket without registering terminal focus", async (t) => {

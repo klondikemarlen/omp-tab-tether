@@ -59,14 +59,14 @@ export function trackSessionCheckout(omp, maxWorktreePathBytes) {
     if (event.isError || event.details?.timedOut || event.details?.async || event.details?.service) return
     if (event.details?.exitCode !== undefined && event.details.exitCode !== 0) return
 
-    if (MULTIPLE_LEADING_DIRECTORIES.test(event.input?.command ?? "")) {
+    const command = event.input?.command ?? ""
+    const cwd = event.details?.cwd
+    if (LEADING_CD.test(command) && (cwd === undefined || !hasSimpleCommandAfterCd(command))) {
       currentSession.directory = null
       return
     }
 
-    // Native Bash stamps the resolved execution directory when it hoists an
-    // explicit leading cd. An unqualified command does not select a checkout.
-    const cwd = event.details?.cwd
+    // An unqualified command does not select a checkout.
     if (cwd === undefined) return
 
     currentSession.directory = captureDirectory(cwd, maxWorktreePathBytes)
@@ -103,9 +103,21 @@ export function trackSessionCheckout(omp, maxWorktreePathBytes) {
   }
 }
 
-// Worktree Status can prepend its restored directory to a second explicit cd.
-// In that case Bash only reports the initial directory, not the second target.
-const MULTIPLE_LEADING_DIRECTORIES = /^\s*cd[ \t]+(?:--[ \t]+)?(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\[^\n]|[^\s;&|()<>'"\\])+\s*(?:&&|;)\s*cd(?:\s|$)/
+const LEADING_CD = /^\s*cd(?:\s|$)/
+const CD_WITH_REMAINDER = /^\s*cd[ \t]+(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\[^\n]|[^\s;&|()<>'"\\])+[ \t]*(?:&&|;)[ \t]*(.+)$/s
+const SIMPLE_COMMAND = /^([\w./-]+)(?:[ \t]+[^;&|()<>\r\n`$\\]*)?$/
+const SHELL_DIRECTORY_COMMANDS = new Set(["cd", "pushd", "popd", "builtin", "command", "eval", "source", "."])
+
+function hasSimpleCommandAfterCd(command) {
+  // Native Bash stamps the hoisted starting directory, not where later shell
+  // commands execute. This includes a prefix injected by Worktree Status on
+  // resume. Accept only one plain command after that cd, not a shell program.
+  const remainder = CD_WITH_REMAINDER.exec(command)?.[1]
+  if (!remainder) return false
+
+  const executable = SIMPLE_COMMAND.exec(remainder.trimEnd())?.[1]
+  return executable !== undefined && !SHELL_DIRECTORY_COMMANDS.has(executable)
+}
 
 function captureDirectory(path, maxWorktreePathBytes) {
   if (!isValidWorktreePath(path, maxWorktreePathBytes)) return null
@@ -131,7 +143,7 @@ function statDirectory(path) {
   }
 }
 
-export function isValidWorktreePath(path, maxWorktreePathBytes) {
+function isValidWorktreePath(path, maxWorktreePathBytes) {
   return typeof path === "string" &&
     path.length <= maxWorktreePathBytes &&
     isAbsolute(path) &&
