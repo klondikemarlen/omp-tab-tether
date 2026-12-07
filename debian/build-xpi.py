@@ -10,6 +10,7 @@ EXTENSION_FILES = (
     "fetch-pull-request-head.js",
     "pull-request-views.js",
     "request-native-terminal-selection.js",
+    "terminal-links.js",
     "background.js",
     "_locales/en/messages.json",
     "icons/tether.svg",

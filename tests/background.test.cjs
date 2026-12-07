@@ -2422,6 +2422,99 @@ test("manual and natural references to the same terminal remain distinct after i
   assert.deepEqual(firefox.activations, [[2, activateWithoutNavigating]])
 })
 
+test("selecting a natural terminal from a sibling PR view does not change another tab's direct fallback", async () => {
+  const directTab = prTab(1, firstPr)
+  const siblingView = prTab(2, `${firstPr}/changes`)
+  const unrelatedTab = prTab(3, nonPr)
+  const firefox = await openFirefox([directTab, siblingView, unrelatedTab], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const naturalTerminal = await firefox.learn(2)
+  firefox.selectTab(1)
+  await setImmediate()
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  await firefox.pair(1, naturalTerminal)
+  const directTerminal = await firefox.pair(1)
+  connection.receive.emit("reverse-ready", directTerminal)
+
+  connection.chooseTerminal(directTerminal)
+  await setImmediate()
+  firefox.selectTab(2)
+  await setImmediate()
+
+  const beforeVisibleSelection = connection.sent.length
+  connection.chooseTerminal(naturalTerminal)
+  await setImmediate()
+  assert.equal(connection.sent.length, beforeVisibleSelection)
+  assert.deepEqual(firefox.activations, [])
+
+  connection.chooseTerminal("unlinked-terminal")
+  firefox.selectTab(3)
+  await setImmediate()
+  const beforeFallback = connection.sent.length
+  firefox.selectTab(1)
+  await setImmediate()
+  assert.deepEqual(connection.sent.slice(beforeFallback), [
+    {
+      type: "select-group",
+      id: directTerminal,
+      siblings: [naturalTerminal],
+    },
+  ])
+
+  assert.equal(await firefox.toggleLink(1, naturalTerminal, false), true)
+  firefox.selectTab(3)
+  await setImmediate()
+  const beforePausedFallback = connection.sent.length
+  firefox.selectTab(1)
+  await setImmediate()
+  assert.deepEqual(connection.sent.slice(beforePausedFallback), [
+    {
+      type: "select-group",
+      id: naturalTerminal,
+      siblings: [directTerminal],
+    },
+  ])
+})
+
+test("a natural Firefox view preserves its own recency while its overlapping direct edge is paused", async () => {
+  const pullRequestTab = prTab(1, firstPr)
+  const directTab = prTab(2, nonPr)
+  const unrelatedTab = prTab(3, secondPr)
+  const firefox = await openFirefox([pullRequestTab, directTab, unrelatedTab], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const terminal = await firefox.learn(1)
+  await firefox.pair(1, terminal)
+  await firefox.pair(2, terminal)
+  const [connection] = firefox.connections
+
+  assert.equal(await firefox.toggleLink(1, terminal, false), true)
+  firefox.selectTab(2)
+  await setImmediate()
+  firefox.selectTab(1)
+  await setImmediate()
+
+  connection.chooseTerminal(terminal)
+  await setImmediate()
+  assert.deepEqual(firefox.activations, [])
+
+  firefox.selectTab(3)
+  connection.chooseTerminal(terminal)
+  await setImmediate()
+  assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
+
+  assert.equal(await firefox.toggleLink(1, terminal, true), true)
+  firefox.selectTab(3)
+  connection.chooseTerminal(terminal)
+  await setImmediate()
+  assert.deepEqual(firefox.activations, [
+    [1, activateWithoutNavigating],
+    [2, activateWithoutNavigating],
+  ])
+})
+
 test("when the helper forgets a terminal, every reference to that terminal disappears but other links survive", async () => {
   const tabA = prTab(1)
   const tabB = prTab(2)
