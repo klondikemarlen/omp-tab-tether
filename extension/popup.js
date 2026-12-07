@@ -332,7 +332,10 @@ function handleTerminalPauseAction(terminalId, kind) {
   const { actionToken } = popupState
   const { isPaused, label } = link
   return changePopupState(async () => {
-    const applied = await backgroundPage.setTerminalLinkEnabled(tabId, terminalId, isPaused, actionToken, kind)
+    const applied = await backgroundPage.setTerminalLinkEnabled(tabId, terminalId, actionToken, {
+      enabled: isPaused,
+      kind,
+    })
     if (!applied) {
       return "Terminal links changed. Check the list and try again."
     }

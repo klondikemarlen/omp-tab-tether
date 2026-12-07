@@ -631,20 +631,35 @@ class ReverseSelectionTests(unittest.TestCase):
 
         self.host.ptyxis.select.assert_not_called()
 
-    def test_group_keeps_a_visible_link_from_the_first_chunk_of_more_than_65_terminals(self):
-        siblings = [f"00000000-0000-4000-8000-{index:012x}" for index in range(100, 166)]
+    def test_group_keeps_a_visible_link_from_the_first_of_two_staged_frames(self):
+        siblings = [f"00000000-0000-4000-8000-{index:012x}" for index in range(100, 230)]
+
         for index, sibling in enumerate(siblings):
             self.bind_sibling(pairing_id=sibling, terminal=(BUS, f"/linked-{index}"))
         self.show_tree((FRAME, (BUS, "/linked-0")))
 
         self.host.handle_command("select-siblings", FIRST, siblings=siblings[:64])
-        self.host.handle_command("select-group", FIRST, siblings=siblings[63:])
+        self.host.handle_command("select-siblings", FIRST, siblings=siblings[64:128])
+        self.host.handle_command("select-group", FIRST, siblings=siblings[127:])
 
         self.host.ptyxis.select.assert_not_called()
 
         self.host.handle_command("select-group", FIRST)
 
         self.host.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
+
+    def test_group_keeps_a_visible_link_only_in_the_second_staged_frame(self):
+        final_sibling_id = "00000000-0000-4000-8000-000000000005"
+        self.bind_sibling(pairing_id=SECOND, terminal=(BUS, "/hidden-first-sibling"))
+        self.bind_sibling(pairing_id=THIRD)
+        self.bind_sibling(pairing_id=final_sibling_id, terminal=(BUS, "/hidden-final-sibling"))
+        self.show_tree((FRAME, OTHER_TERMINAL))
+
+        self.host.handle_command("select-siblings", FIRST, siblings=[SECOND])
+        self.host.handle_command("select-siblings", FIRST, siblings=[THIRD])
+        self.host.handle_command("select-group", FIRST, siblings=[final_sibling_id])
+
+        self.host.ptyxis.select.assert_not_called()
 
     def test_group_chunks_cannot_keep_a_terminal_linked_only_to_another_tab(self):
         self.bind_sibling(reverse=ReverseTarget(OWNER, PTYXIS_B))

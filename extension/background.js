@@ -87,7 +87,6 @@ const pairingStates = {
 const eligibleTabs = new Map()
 const manualTabs = new Map()
 const groups = new PullRequestGroups()
-const terminalsById = new Map()
 const commitOpenings = new Map()
 const newTabLoads = new Map()
 const disabledTabs = new Set()
@@ -95,10 +94,7 @@ const terminalActivations = new Map()
 const automaticallyActiveTabs = new Map()
 const debugEntries = []
 const terminalLinks = new globalThis.TerminalLinks({
-  terminalsById,
-  manualTabs,
-  eligibleTabs,
-  groups,
+  getPullRequestView: (tabId) => eligibleTabs.get(tabId),
   forgetTerminal: (id) => sendToHost("forget", id),
   cancelTerminalSelection,
   recordDebugEvent,
@@ -353,11 +349,10 @@ function observeManualTab(tab, target) {
       windowId: tab.windowId,
       viewId,
       revision: 0,
-      links: new Map(),
-      pausedNaturalLinks: new Set(),
       isDetached: false,
       didExpire: false,
     }
+    terminalLinks.trackManualTab(target)
     manualTabs.set(tab.id, target)
   } else {
     target.windowId = tab.windowId
@@ -403,7 +398,6 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
       manualTab,
       viewId,
       revision: 0,
-      firefoxSelectionOrder: 0,
       isDetached: false,
     }
     group.views.add(target)
@@ -520,26 +514,11 @@ function getPopupState(tabId) {
   const target = manualTabs.get(tabId)
   const { status, action } = getPairingState(tabId, target)
   const isDisabled = disabledTabs.has(tabId)
-  const links = []
+  let links
   if (target && !target.isDetached) {
-    for (const { terminal, isPaused } of target.links.values()) {
-      links.push({
-        id: terminal.id,
-        label: `Terminal ${terminal.number}`,
-        kind: "manual",
-        isPaused,
-      })
-    }
-    const group = eligibleTabs.get(tabId)?.group
-    for (const terminal of group?.links.values() ?? []) {
-      const isPaused = target.pausedNaturalLinks.has(terminal.id)
-      links.push({
-        id: terminal.id,
-        label: `Terminal ${terminal.number}`,
-        kind: "natural",
-        isPaused,
-      })
-    }
+    links = terminalLinks.popupLinks(target)
+  } else {
+    links = []
   }
 
   const canToggleTether = Boolean(links.length || isDisabled)
@@ -605,11 +584,11 @@ async function removeTerminalLink(tabId, id, actionToken, kind = "manual") {
   return terminalLinks.removeLink(target, id, kind)
 }
 
-async function setTerminalLinkEnabled(tabId, id, enabled, actionToken, kind = "manual") {
+async function setTerminalLinkEnabled(tabId, id, actionToken, options) {
   const target = await getPopupActionTarget(tabId, actionToken)
   if (!isPopupActionTarget(target, actionToken)) return false
 
-  return terminalLinks.setLinkEnabled(target, id, enabled, kind)
+  return terminalLinks.setLinkEnabled(target, id, options)
 }
 
 async function setTetherEnabled(tabId, enabled, actionToken) {
@@ -617,7 +596,11 @@ async function setTetherEnabled(tabId, enabled, actionToken) {
   if (!isPopupActionTarget(target, actionToken)) return false
 
   const isEnabled = !disabledTabs.has(tabId)
-  if (isEnabled === enabled || (!enabled && linkedTerminals(target, { includePaused: true }).next().done)) {
+  const naturalGroup = eligibleTabs.get(tabId)?.group
+  if (
+    isEnabled === enabled ||
+    (!enabled && !terminalLinks.hasManualLinks(target) && !terminalLinks.hasNaturalLinks(naturalGroup))
+  ) {
     return false
   }
 
@@ -735,7 +718,7 @@ function canDiscoverTarget(target) {
     eligibleTabs.get(target.tabId) === target &&
     isLiveTarget(target) &&
     !target.group.blocksDiscovery &&
-    !target.group.links.size &&
+    !terminalLinks.hasNaturalLinks(target.group) &&
     !pending
 }
 
@@ -1061,7 +1044,14 @@ function resetConnection() {
   clearDiscovery()
   isHostUnavailable = true
   clearPending()
-  terminalLinks.reset()
+  const manualTargets = manualTabs.values()
+  const pullRequestGroups = groups.values()
+  const pullRequestViews = eligibleTabs.values()
+  terminalLinks.reset({
+    manualTargets,
+    pullRequestGroups,
+    pullRequestViews,
+  })
   for (const group of groups.values()) {
     if (!group.views.size && !group.blocksDiscovery) groups.delete(group)
   }
@@ -1127,7 +1117,7 @@ function handleHostMessage(message) {
     }
 
     if (type === "paired-existing") {
-      const existing = terminalsById.get(message.existing)
+      const existing = terminalLinks.findTerminal(message.existing)
       if (!existing) {
         cancelPending()
         return
@@ -1154,7 +1144,7 @@ function handleHostMessage(message) {
     return
   }
 
-  const terminal = terminalsById.get(id)
+  const terminal = terminalLinks.findTerminal(id)
   if (!terminal) return
 
   if (type === "selected") {
@@ -1162,7 +1152,7 @@ function handleHostMessage(message) {
     showPairedTab(terminal)
   } else if (type === "reverse-ready") {
     terminal.reverseReady = true
-    for (const target of terminal.manualTabs) {
+    for (const target of terminalLinks.manualTargets(terminal)) {
       if (!target.isDetached) renderToolbar(target)
     }
     if (terminal.group) renderGroupToolbars(terminal.group)
@@ -1194,7 +1184,7 @@ async function finishPairing(request, existing) {
     expireTarget(id)
     return
   }
-  if (existing && terminalsById.get(existing.id) !== existing) {
+  if (existing && terminalLinks.findTerminal(existing.id) !== existing) {
     cancelPending()
     return
   }
@@ -1265,22 +1255,6 @@ function cancelTerminalSelection(target = terminalSelectionTarget) {
   if (isGroupSelectionReady) sendToHost("cancel-select", groupSelectionCapability)
 }
 
-function* linkedTerminals(target, {
-  includePaused = false,
-  naturalGroup = eligibleTabs.get(target.tabId)?.group,
-} = {}) {
-  for (const link of target.links.values()) {
-    if (includePaused || !link.isPaused) yield link.terminal
-  }
-  if (!naturalGroup) return
-
-  for (const terminal of naturalGroup.links.values()) {
-    const directLink = target.links.get(terminal.id)
-    if (directLink && (includePaused || !directLink.isPaused)) continue
-    if (includePaused || !target.pausedNaturalLinks.has(terminal.id)) yield terminal
-  }
-}
-
 function selectTerminalForView(target, naturalGroup) {
   let preferred = null
   let preferredOrder = 0
@@ -1288,11 +1262,11 @@ function selectTerminalForView(target, naturalGroup) {
   const options = {
     naturalGroup,
   }
-  for (const terminal of linkedTerminals(target, options)) {
+  for (const terminal of terminalLinks.linkedTerminals(target, options)) {
     candidateCount += 1
     if (!terminal.reverseReady) continue
 
-    const order = terminalSelectionOrder(target, terminal)
+    const order = terminalLinks.terminalSelectionOrder(target, terminal)
     if (!preferred || order > preferredOrder) {
       preferred = terminal
       preferredOrder = order
@@ -1304,7 +1278,7 @@ function selectTerminalForView(target, naturalGroup) {
   const sent = globalThis.requestNativeTerminalSelection(
     preferred.id,
     candidateCount,
-    linkedTerminals(target, options),
+    terminalLinks.linkedTerminals(target, options),
     {
       isGroupSelectionReady,
       isSharedArmingReady,
@@ -1315,37 +1289,28 @@ function selectTerminalForView(target, naturalGroup) {
   if (sent) terminalSelectionTarget = target
 }
 
-function terminalSelectionOrder(target, terminal) {
-  const link = target.links.get(terminal.id)
-  if (link && !link.isPaused) return link.terminalSelectionOrder
-
-  return terminal.naturalTerminalOrder
-}
-
 function followManualFirefoxView(tab, view = eligibleTabs.get(tab.id)) {
   const target = manualTabs.get(tab.id)
   if (!isLiveTarget(target) || !tabMatchesTarget(tab, target)) return
 
-  const naturalGroup = naturalGroupForView(tab, view)
+  const naturalView = matchingPullRequestView(tab, view)
+  const naturalGroup = naturalView?.group ?? null
 
   const order = ++manualSequence
-  for (const link of target.links.values()) {
-    if (!link.isPaused) link.firefoxSelectionOrder = order
-  }
-  if (naturalGroup) view.firefoxSelectionOrder = order
+  terminalLinks.recordFirefoxSelection(target, naturalView, order)
 
-  if (target.links.size || naturalGroup?.links.size) {
+  if (terminalLinks.hasManualLinks(target) || terminalLinks.hasNaturalLinks(naturalGroup)) {
     selectTerminalForView(target, naturalGroup)
   }
-  if (naturalGroup && !naturalGroup.links.size) {
-    beginVisit(view)
+  if (naturalView && !terminalLinks.hasNaturalLinks(naturalGroup)) {
+    beginVisit(naturalView)
   }
 }
 
-function naturalGroupForView(tab, view) {
+function matchingPullRequestView(tab, view) {
   if (!view || !tabMatchesTarget(tab, view)) return null
 
-  return view.group
+  return view
 }
 
 async function retryTerminalSelection(target) {
@@ -1355,7 +1320,8 @@ async function retryTerminalSelection(target) {
   const tab = await readLiveTab(target)
   if (!tab?.active || version !== activationVersion || terminalSelectionTarget) return
 
-  const naturalGroup = naturalGroupForView(tab, eligibleTabs.get(tab.id))
+  const naturalView = matchingPullRequestView(tab, eligibleTabs.get(tab.id))
+  const naturalGroup = naturalView?.group ?? null
   selectTerminalForView(target, naturalGroup)
 }
 
@@ -1417,7 +1383,7 @@ async function handleTabActivation({ tabId, windowId }) {
   cancelTerminalSelection()
   const opening = commitOpenings.get(tabId)
   pendingNewTabSelection = null
-  if (!target?.links.size && !view && !opening) {
+  if (!terminalLinks.hasManualLinks(target) && !view && !opening) {
     const loadingTab = newTabLoads.get(tabId)
     if (loadingTab?.windowId === windowId) {
       pendingNewTabSelection = {
@@ -1436,10 +1402,10 @@ async function handleTabActivation({ tabId, windowId }) {
 
     lastFirefoxWindowId = windowId
     if (manualTabs.get(tabId) !== target) return
-    if (!target?.links.size && (eligibleTabs.get(tabId) !== view || commitOpenings.get(tabId) !== opening)) return
+    if (!terminalLinks.hasManualLinks(target) && (eligibleTabs.get(tabId) !== view || commitOpenings.get(tabId) !== opening)) return
     if (opening && !view) {
       opening.manualVersion = version
-      if (!target?.links.size) return
+      if (!terminalLinks.hasManualLinks(target)) return
     }
     const tab = await browser.tabs.get(tabId)
     if (activationVersion !== version || !tab.active || tab.windowId !== windowId) return
@@ -1457,26 +1423,26 @@ async function showPairedTab(terminal) {
   const version = ++selectionVersion
   pendingBrowserRestore = null
   const order = ++manualSequence
-  if (terminal.group) terminal.naturalTerminalOrder = order
+  terminalLinks.recordNaturalTerminalSelection(terminal, order)
 
   const selectedView = await readLastFocusedFirefoxView()
   if (!selectedView || selectedView.incognito || !isCurrentTerminalSelection(terminal, version)) return
 
-  const visibleLink = visibleDirectLink(selectedView, terminal)
-  if (visibleLink) {
-    visibleLink.terminalSelectionOrder = order
+  const visibleManualTarget = visibleManuallyLinkedTarget(selectedView, terminal)
+  if (visibleManualTarget) {
+    terminalLinks.recordManualTerminalSelection(visibleManualTarget, terminal, order)
     return
   }
   if (hasVisibleNaturalLink(selectedView, terminal)) return
 
   const { windowId } = selectedView
   lastFirefoxWindowId = windowId
-  const preferredViews = [...terminal.manualTabs]
+  const preferredViews = [...terminalLinks.manualTargets(terminal)]
   if (terminal.group && firefoxContext(selectedView) === terminal.group.context) {
     for (const view of terminal.group.views) preferredViews.push(view)
   }
   preferredViews.sort((left, right) =>
-    firefoxSelectionOrder(right, terminal) - firefoxSelectionOrder(left, terminal),
+    terminalLinks.firefoxSelectionOrder(right, terminal) - terminalLinks.firefoxSelectionOrder(left, terminal),
   )
 
   for (const target of preferredViews) {
@@ -1538,39 +1504,26 @@ async function readLastFocusedFirefoxView() {
   }
 }
 
-function firefoxSelectionOrder(target, terminal) {
-  if (!target.group) return target.links.get(terminal.id).firefoxSelectionOrder
-
-  // An overlapping natural view must not outrank its enabled direct link.
-  const directLink = target.manualTab.links.get(terminal.id)
-  if (directLink && !directLink.isPaused) return directLink.firefoxSelectionOrder
-
-  return target.firefoxSelectionOrder
-}
-
 function isLinkedBrowserTarget(target, terminal) {
   if (!isLiveTarget(target) || !isCurrentView(target)) return false
-  if (target.group) {
-    return terminal.group === target.group && !target.manualTab.pausedNaturalLinks.has(terminal.id)
-  }
 
-  const link = target.links.get(terminal.id)
-  return link && !link.isPaused
+  return terminalLinks.hasEnabledBrowserLink(target, terminal)
 }
 
-function visibleDirectLink(tab, terminal) {
+function visibleManuallyLinkedTarget(tab, terminal) {
   const target = manualTabs.get(tab.id)
   if (!target || !isLinkedBrowserTarget(target, terminal) || !tabMatchesTarget(tab, target)) {
     return null
   }
-  return target.links.get(terminal.id)
+  return target
 }
 
 function hasVisibleNaturalLink(tab, terminal) {
   const { group } = terminal
-  if (!group || disabledTabs.has(tab.id) || manualTabs.get(tab.id)?.pausedNaturalLinks.has(terminal.id)) {
+  if (disabledTabs.has(tab.id) || !terminalLinks.hasEnabledNaturalLink(manualTabs.get(tab.id), terminal, group)) {
     return false
   }
+
   return firefoxContext(tab) === group.context && resolvePullRequest(tab) === group.pullRequest
 }
 
@@ -1578,11 +1531,11 @@ function shouldRestoreFirefoxView(tab, terminal, target) {
   if (!tab || tab.incognito) return false
   if (target?.group && firefoxContext(tab) !== target.group.context) return false
 
-  return !visibleDirectLink(tab, terminal) && !hasVisibleNaturalLink(tab, terminal)
+  return !visibleManuallyLinkedTarget(tab, terminal) && !hasVisibleNaturalLink(tab, terminal)
 }
 
 function isCurrentTerminalSelection(terminal, version) {
-  return selectionVersion === version && terminalsById.get(terminal.id) === terminal
+  return selectionVersion === version && terminalLinks.findTerminal(terminal.id) === terminal
 }
 
 function requestVerifiedBrowserRestore(terminal, target, windowId, version, order) {
@@ -1677,7 +1630,7 @@ async function activatePairedView({ terminal, target, version, revision, order }
     target.revision === revision &&
     isLinkedBrowserTarget(target, terminal)
   ) {
-    target.links.get(terminal.id).terminalSelectionOrder = order
+    terminalLinks.recordManualTerminalSelection(target, terminal, order)
   }
 }
 
@@ -1707,7 +1660,7 @@ function getPairingState(tabId, target) {
 
   let linkCount = 0
   let hasReverseSelection = false
-  for (const terminal of linkedTerminals(target, { includePaused: true })) {
+  for (const terminal of terminalLinks.linkedTerminals(target, { includePaused: true })) {
     linkCount += 1
     if (terminal.reverseReady) hasReverseSelection = true
   }

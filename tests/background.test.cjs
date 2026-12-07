@@ -749,7 +749,10 @@ for (const isPaused of [false, true]) {
     })
     const directId = await firefox.pair(1)
     if (isPaused) {
-      await firefox.toggleLink(1, directId, false)
+      await firefox.toggleLink(1, directId, {
+        enabled: false,
+        kind: "manual",
+      })
     }
     firefox.navigate(1, secondPr)
     const naturalId = await firefox.learn(1)
@@ -841,7 +844,10 @@ test("pausing one manual edge excludes it from its tab's candidates without paus
   connection.receive.emit("reverse-ready", terminalX)
   connection.receive.emit("reverse-ready", terminalY)
 
-  assert.equal(await firefox.toggleLink(1, terminalX, false), true)
+  assert.equal(await firefox.toggleLink(1, terminalX, {
+    enabled: false,
+    kind: "manual",
+  }), true)
   assert.equal(firefox.getPopupState(1).links[0].isPaused, true)
   assert.equal(firefox.getPopupState(1).links[1].isPaused, false)
   assert.equal(firefox.getPopupState(2).links[0].isPaused, false)
@@ -900,7 +906,10 @@ test("a verified terminal selection skips a paused edge after its tab is re-enab
   connection.receive.emit("reverse-ready", terminalX)
   connection.receive.emit("reverse-ready", terminalY)
 
-  assert.equal(await firefox.toggleLink(1, terminalX, false), true)
+  assert.equal(await firefox.toggleLink(1, terminalX, {
+    enabled: false,
+    kind: "manual",
+  }), true)
   assert.equal(await firefox.toggleTether(1, false), true)
 
   assert.equal(await firefox.toggleTether(1, true), true)
@@ -2431,7 +2440,10 @@ test("manual and natural references to the same terminal remain distinct after i
   assert.deepEqual(scopes, ["manual", "natural"])
   assert.deepEqual(linkIds(firefox, 3), [terminal])
 
-  assert.equal(await firefox.toggleLink(2, terminal, false, "natural"), true)
+  assert.equal(await firefox.toggleLink(2, terminal, {
+    enabled: false,
+    kind: "natural",
+  }), true)
   const paused = Array.from(firefox.getPopupState(2).links, (link) => link.isPaused)
   assert.deepEqual(paused, [false, true])
   assert.equal(firefox.getPopupState(3).links[0].isPaused, false)
@@ -2489,7 +2501,10 @@ test("selecting a natural terminal from a sibling PR view does not change anothe
     },
   ])
 
-  assert.equal(await firefox.toggleLink(1, naturalTerminal, false), true)
+  assert.equal(await firefox.toggleLink(1, naturalTerminal, {
+    enabled: false,
+    kind: "manual",
+  }), true)
   firefox.selectTab(3)
   await setImmediate()
   const beforePausedFallback = connection.sent.length
@@ -2516,7 +2531,10 @@ test("a natural Firefox view preserves its own recency while its overlapping dir
   await firefox.pair(2, terminal)
   const [connection] = firefox.connections
 
-  assert.equal(await firefox.toggleLink(1, terminal, false), true)
+  assert.equal(await firefox.toggleLink(1, terminal, {
+    enabled: false,
+    kind: "manual",
+  }), true)
   firefox.selectTab(2)
   await setImmediate()
   firefox.selectTab(1)
@@ -2531,7 +2549,10 @@ test("a natural Firefox view preserves its own recency while its overlapping dir
   await setImmediate()
   assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
 
-  assert.equal(await firefox.toggleLink(1, terminal, true), true)
+  assert.equal(await firefox.toggleLink(1, terminal, {
+    enabled: true,
+    kind: "manual",
+  }), true)
   firefox.selectTab(3)
   connection.chooseTerminal(terminal)
   await setImmediate()
@@ -3276,10 +3297,10 @@ async function openFirefox(tabList, {
       const { actionToken } = background.getPopupState(tabId)
       return background.setTetherEnabled(tabId, enabled, actionToken)
     },
-    toggleLink(tabId, id, enabled, kind = "manual") {
+    toggleLink(tabId, id, options) {
       selectTab(tabId)
       const { actionToken } = background.getPopupState(tabId)
-      return background.setTerminalLinkEnabled(tabId, id, enabled, actionToken, kind)
+      return background.setTerminalLinkEnabled(tabId, id, actionToken, options)
     },
     act,
     async pair(tabId, existing) {
