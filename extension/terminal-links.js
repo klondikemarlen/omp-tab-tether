@@ -146,28 +146,26 @@
 
         group.links.clear()
         group.linkRevision += 1
-        if (!group.views.size && !group.blocksDiscovery) this.groups.delete(group)
       }
 
       for (const target of this.manualTabs.values()) {
-        target.didExpire = false
         target.links.clear()
         target.pausedNaturalLinks.clear()
         target.revision += 1
       }
       for (const view of this.eligibleTabs.values()) {
         view.revision += 1
-        view.hasLearning = false
       }
     }
 
     #registerTerminal(id, reverseReady) {
+      const number = ++this.#terminalNumber
       const terminal = {
         id,
         group: null,
         manualTabs: new Set(),
         reverseReady,
-        number: ++this.#terminalNumber,
+        number,
         naturalTerminalOrder: 0,
       }
       this.terminalsById.set(id, terminal)

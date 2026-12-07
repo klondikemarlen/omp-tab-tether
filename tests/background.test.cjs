@@ -847,13 +847,17 @@ test("pausing one manual edge excludes it from its tab's candidates without paus
   assert.equal(firefox.getPopupState(2).links[0].isPaused, false)
 
   firefox.selectTab(3)
+  await setImmediate()
+  const beforeSelection = connection.sent.length
   firefox.selectTab(1)
   await setImmediate()
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "select-group",
-    id: terminalY,
-    siblings: [],
-  })
+  assert.deepEqual(connection.sent.slice(beforeSelection), [
+    {
+      type: "select-group",
+      id: terminalY,
+      siblings: [],
+    },
+  ])
 })
 
 test("pausing a Firefox tab suppresses all its routing without disabling a shared edge on another tab", async () => {

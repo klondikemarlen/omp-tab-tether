@@ -347,10 +347,11 @@ async function confirmCommitOpening(tabId, opening, opener) {
 
 function observeManualTab(tab, target) {
   if (!target) {
+    const viewId = ++viewSequence
     target = {
       tabId: tab.id,
       windowId: tab.windowId,
-      viewId: ++viewSequence,
+      viewId,
       revision: 0,
       links: new Map(),
       pausedNaturalLinks: new Set(),
@@ -393,13 +394,14 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
   if (!target) {
     const group = groups.forView(pullRequest, context)
     group.returningTabId = null
+    const viewId = ++viewSequence
     target = {
       tabId: tab.id,
       windowId: tab.windowId,
       pullRequest,
       group,
       manualTab,
-      viewId: ++viewSequence,
+      viewId,
       revision: 0,
       firefoxSelectionOrder: 0,
       isDetached: false,
@@ -1060,6 +1062,15 @@ function resetConnection() {
   isHostUnavailable = true
   clearPending()
   terminalLinks.reset()
+  for (const group of groups.values()) {
+    if (!group.views.size && !group.blocksDiscovery) groups.delete(group)
+  }
+  for (const target of manualTabs.values()) {
+    target.didExpire = false
+  }
+  for (const view of eligibleTabs.values()) {
+    view.hasLearning = false
+  }
 
   renderAllToolbars()
 }
