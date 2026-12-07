@@ -41,20 +41,26 @@ export function trackSessionCheckout(omp, maxWorktreePathBytes) {
 
   function observeBashCall(event, ctx) {
     if (event.toolName !== "bash" || ctx.agent.kind !== "main") return
-    if (!refreshDirectory() || ctx.sessionManager.getSessionId() !== session.id) return
+
+    const currentSession = refreshDirectory()
+    if (!currentSession) return
+    if (ctx.sessionManager.getSessionId() !== currentSession.id) return
 
     pendingBashCalls.add(event.toolCallId)
   }
 
   function observeBashResult(event, ctx) {
     if (event.toolName !== "bash" || ctx.agent.kind !== "main") return
-    if (!refreshDirectory() || ctx.sessionManager.getSessionId() !== session.id) return
+
+    const currentSession = refreshDirectory()
+    if (!currentSession) return
+    if (ctx.sessionManager.getSessionId() !== currentSession.id) return
     if (!pendingBashCalls.delete(event.toolCallId)) return
     if (event.isError || event.details?.timedOut || event.details?.async || event.details?.service) return
     if (event.details?.exitCode !== undefined && event.details.exitCode !== 0) return
 
     if (MULTIPLE_LEADING_DIRECTORIES.test(event.input?.command ?? "")) {
-      session.directory = null
+      currentSession.directory = null
       return
     }
 
@@ -63,7 +69,7 @@ export function trackSessionCheckout(omp, maxWorktreePathBytes) {
     const cwd = event.details?.cwd
     if (cwd === undefined) return
 
-    session.directory = captureDirectory(cwd, maxWorktreePathBytes)
+    currentSession.directory = captureDirectory(cwd, maxWorktreePathBytes)
   }
 
   function activeDirectory() {
@@ -102,7 +108,7 @@ export function trackSessionCheckout(omp, maxWorktreePathBytes) {
 const MULTIPLE_LEADING_DIRECTORIES = /^\s*cd[ \t]+(?:--[ \t]+)?(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\[^\n]|[^\s;&|()<>'"\\])+\s*(?:&&|;)\s*cd(?:\s|$)/
 
 function captureDirectory(path, maxWorktreePathBytes) {
-  if (!isValidPath(path, maxWorktreePathBytes)) return null
+  if (!isValidWorktreePath(path, maxWorktreePathBytes)) return null
 
   const stat = statDirectory(path)
   if (!stat) return null
@@ -125,7 +131,7 @@ function statDirectory(path) {
   }
 }
 
-function isValidPath(path, maxWorktreePathBytes) {
+export function isValidWorktreePath(path, maxWorktreePathBytes) {
   return typeof path === "string" &&
     path.length <= maxWorktreePathBytes &&
     isAbsolute(path) &&

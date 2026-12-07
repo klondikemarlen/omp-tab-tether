@@ -188,6 +188,17 @@ test("when a multibyte selection exceeds 4095 UTF-8 bytes, the endpoint reports 
   assert.equal(await readResponse(path), "null")
 })
 
+test("when a path crosses the wire limit, validation uses UTF-8 bytes before checking the filesystem", async () => {
+  // Arrange
+  const { isValidWorktreePath } = await import("../omp/track-session-checkout.js")
+  const lastValid = `/${"é".repeat(2047)}`
+  const firstInvalid = `${lastValid}x`
+
+  // Act / Assert
+  assert.equal(isValidWorktreePath(lastValid, 4095), true)
+  assert.equal(isValidWorktreePath(firstInvalid, 4095), false)
+})
+
 test("a headless session serves its checkout socket without registering terminal focus", async (t) => {
   const { emit, path, runtimeDir } = await makeSession(t)
   await emit("session_start", {
