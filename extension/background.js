@@ -732,7 +732,6 @@ function canDiscoverTarget(target) {
   return naturalPairingEnabled &&
     eligibleTabs.get(target.tabId) === target &&
     isLiveTarget(target) &&
-    !target.manualTab.links.size &&
     !target.group.blocksDiscovery &&
     !target.group.links.size &&
     !pending
@@ -1326,7 +1325,8 @@ function followManualFirefoxView(tab, view = eligibleTabs.get(tab.id)) {
 
   if (target.links.size || naturalGroup?.links.size) {
     selectTerminalForView(target, naturalGroup)
-  } else if (naturalGroup) {
+  }
+  if (naturalGroup && !naturalGroup.links.size) {
     beginVisit(view)
   }
 }

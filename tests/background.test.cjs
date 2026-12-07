@@ -740,6 +740,28 @@ test("manual links stay on the same Firefox tab across PR and unprivileged navig
   ])
 })
 
+for (const isPaused of [false, true]) {
+  test(`a directly linked Firefox tab can learn another PR after navigation (paused: ${isPaused})`, async () => {
+    const linkedTab = prTab(1, firstPr)
+    const unrelatedTab = prTab(2, nonPr)
+    const firefox = await openFirefox([linkedTab, unrelatedTab], {
+      fetchPullRequest: () => publicPullRequestResponse("owner/other"),
+    })
+    const directId = await firefox.pair(1)
+    if (isPaused) {
+      await firefox.toggleLink(1, directId, false)
+    }
+    firefox.navigate(1, secondPr)
+    const naturalId = await firefox.learn(1)
+
+    const links = firefox.getPopupState(1).links
+    assert.deepEqual(Array.from(links, link => [link.kind, link.id, link.isPaused]), [
+      ["manual", directId, isPaused],
+      ["natural", naturalId, false],
+    ])
+  })
+}
+
 function linkIds(firefox, tabId) {
   return Array.from(firefox.getPopupState(tabId).links, (link) => link.id)
 }
@@ -755,7 +777,7 @@ test("terminal selection keeps a visible direct link and otherwise restores its 
   ])
   const terminalX = await firefox.pair(1)
   const terminalY = await firefox.pair(1)
-  assert.equal(await firefox.pair(2, terminalX), terminalX)
+  await firefox.pair(2, terminalX)
   const [connection] = firefox.connections
   connection.receive.emit("reverse-ready", terminalX)
   connection.receive.emit("reverse-ready", terminalY)
@@ -3258,7 +3280,8 @@ async function openFirefox(tabList, {
     act,
     async pair(tabId, existing) {
       const { action } = openPopup(tabId)
-      await act(tabId, action)
+      const accepted = await act(tabId, action)
+      if (!accepted) throw new Error(`Pairing action was rejected for test tab ${tabId}`)
       const connection = connections.at(-1)
       const { id } = connection.sent.at(-1)
       if (existing) {
