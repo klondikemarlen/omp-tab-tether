@@ -15,7 +15,7 @@ const naturalPairingPermission = {
 }
 const nativeHost = "org.omp.tab_tether"
 const groupSelectionCapability = "00000000-0000-4000-8000-000000000000"
-const maxTerminalSiblings = 64
+const terminalSiblingsPerFrame = 64
 const browserSelectionProofMs = 500
 const pairingTimeoutSeconds = 30
 const consentPromptTimeoutMs = 120_000
@@ -71,11 +71,6 @@ const pairingStates = {
   legacyGroup: {
     status: "Update the Ptyxis helper to switch among linked terminals.",
     action: "add",
-    badge: "ON",
-  },
-  fullGroup: {
-    status: "This tab has reached its terminal-link limit.",
-    action: null,
     badge: "ON",
   },
   expired: {
@@ -1395,27 +1390,45 @@ function* linkedTerminals(target, {
   }
 }
 
-function selectTerminalForView(target, links) {
+function selectTerminalForView(target, naturalGroup) {
   let preferred = null
-  const siblings = []
-  for (const terminal of links) {
+  let candidateCount = 0
+  const options = {
+    naturalGroup,
+  }
+  for (const terminal of linkedTerminals(target, options)) {
+    candidateCount += 1
     if (terminal.reverseReady && (!preferred || terminal.manualOrder > preferred.manualOrder)) {
-      if (preferred) siblings.push(preferred.id)
       preferred = terminal
-    } else {
-      siblings.push(terminal.id)
     }
   }
 
   if (!preferred) return
-  if (siblings.length > maxTerminalSiblings) return
-  if (!isGroupSelectionReady && siblings.length) return
+  if (!isGroupSelectionReady && candidateCount > 1) return
+  if (!isSharedArmingReady && candidateCount > terminalSiblingsPerFrame + 1) return
 
   terminalSelectionTarget = target
   recordDebugEvent("Requested selection of the paired Ptyxis tab.")
   if (!isGroupSelectionReady) {
     sendToHost("select", preferred.id)
     return
+  }
+
+  let siblings = []
+  for (const terminal of linkedTerminals(target, options)) {
+    if (terminal === preferred) continue
+
+    if (siblings.length === terminalSiblingsPerFrame) {
+      postToHost({
+        type: "select-siblings",
+        id: preferred.id,
+        siblings,
+      })
+      if (!port) return
+
+      siblings = []
+    }
+    siblings.push(terminal.id)
   }
 
   postToHost({
@@ -1433,9 +1446,7 @@ function followManualFirefoxView(tab, view = eligibleTabs.get(tab.id)) {
 
   target.manualOrder = ++manualSequence
   if (target.links.size || naturalGroup?.links.size) {
-    selectTerminalForView(target, linkedTerminals(target, {
-      naturalGroup,
-    }))
+    selectTerminalForView(target, naturalGroup)
   } else if (naturalGroup) {
     beginVisit(view)
   }
@@ -1455,9 +1466,7 @@ async function retryTerminalSelection(target) {
   if (!tab?.active || version !== activationVersion || terminalSelectionTarget) return
 
   const naturalGroup = naturalGroupForView(tab, eligibleTabs.get(tab.id))
-  selectTerminalForView(target, linkedTerminals(target, {
-    naturalGroup,
-  }))
+  selectTerminalForView(target, naturalGroup)
 }
 
 async function handleWindowFocus(windowId) {
@@ -1775,7 +1784,6 @@ function getPairingState(tabId, target) {
     return pairingStates.busy
   }
   if (linkCount) {
-    if (linkCount > maxTerminalSiblings) return pairingStates.fullGroup
     if (linkCount > 1 && !isGroupSelectionReady) return pairingStates.legacyGroup
     if (hasReverseSelection) return pairingStates.twoWay
 

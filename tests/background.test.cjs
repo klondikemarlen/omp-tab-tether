@@ -843,6 +843,48 @@ test("group selection sends the last manual terminal and checks siblings without
   assert.equal(await firefox.removeTerminalLink(1, secondTerminal, actionToken), false)
 })
 
+test("routing more than 64 siblings keeps every linked terminal eligible to remain visible", async () => {
+  const firefox = await openFirefox([prTab(1), prTab(2)])
+  const terminals = []
+  for (let number = 1; number <= 131; number += 1) {
+    terminals.push(await firefox.pair(1))
+  }
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  for (const terminal of terminals) {
+    connection.receive.emit("reverse-ready", terminal)
+  }
+  const [preferred, ...siblings] = terminals
+  connection.chooseTerminal(preferred)
+  await setImmediate()
+
+  assert.equal(firefox.getPopupState(1).action, "add")
+  assert.deepEqual(linkIds(firefox, 1), terminals)
+
+  const beforeSelection = connection.sent.length
+  firefox.selectTab(2)
+  firefox.selectTab(1)
+  await setImmediate()
+
+  assert.deepEqual(connection.sent.slice(beforeSelection), [
+    {
+      type: "select-siblings",
+      id: preferred,
+      siblings: siblings.slice(0, 64),
+    },
+    {
+      type: "select-siblings",
+      id: preferred,
+      siblings: siblings.slice(64, 128),
+    },
+    {
+      type: "select-group",
+      id: preferred,
+      siblings: siblings.slice(128),
+    },
+  ])
+})
+
 test("manual completion of a second terminal link becomes that tab's terminal preference", async () => {
   const firefox = await openFirefox([
     prTab(1, firstPr),

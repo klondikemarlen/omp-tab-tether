@@ -34,7 +34,7 @@ FOCUS_CREDIT_SECONDS = 30
 AUTOMATIC_QUERY_SECONDS = 0.25
 AUTOMATIC_BUS_TIMEOUT_MS = 75
 MAX_LEARNING_CANDIDATES = 64
-MAX_LINKED_SIBLINGS = 64
+MAX_SIBLINGS_PER_COMMAND = 64
 GROUP_SELECT_SECONDS = discovery.MAX_MATCH_SECONDS + ECHO_SECONDS
 VERIFY_SELECTION_SECONDS = discovery.MAX_MATCH_SECONDS + AUTOMATIC_QUERY_SECONDS
 GROUP_SELECT_CAPABILITY_ID = "00000000-0000-4000-8000-000000000000"
@@ -139,9 +139,9 @@ class CommandDecoder:
                 return kind, pairing_id, decode_head(message["head"]), decode_visit_token(message["visit"])
             if kind == "verify-selection" and message.keys() == {"type", "id", "visit"}:
                 return kind, pairing_id, None, decode_visit_token(message["visit"])
-            if kind == "select-group" and message.keys() == {"type", "id", "siblings"}:
+            if kind in ("select-siblings", "select-group") and message.keys() == {"type", "id", "siblings"}:
                 siblings = message["siblings"]
-                if type(siblings) is not list or len(siblings) > MAX_LINKED_SIBLINGS:
+                if type(siblings) is not list or len(siblings) > MAX_SIBLINGS_PER_COMMAND:
                     raise InvalidMessage
                 if any(not isinstance(sibling, str) or not is_uuid(sibling) for sibling in siblings):
                     raise InvalidMessage
@@ -1480,6 +1480,7 @@ class NativeHost:
         self.loop = GLib.MainLoop()
         self.decoder = CommandDecoder()
         self.pairings = Pairings(self.emit)
+        self.staged_group = None
         self.active_frames = set()
         self.focused_terminals = set()
         self.observation_source = None
@@ -1505,6 +1506,7 @@ class NativeHost:
                 self.close_capture()
 
         if kind == "forgotten":
+            self.discard_staged_link(pairing_id)
             self.natural.discard_candidate(pairing_id)
         if kind == "paired-existing" or (kind == "paired" and not fields):
             pair = self.pairings.binding(fields.get("existing", pairing_id))
@@ -1542,6 +1544,13 @@ class NativeHost:
 
     def handle_command(self, kind, pairing_id, head=None, visit_token=None, siblings=()):
         self.pairings.expire()
+        if kind == "select-siblings":
+            self.natural.cancel_motion(direction="terminal")
+            self.stage_group_siblings(pairing_id, siblings)
+            return
+
+        staged_group = self.staged_group
+        self.staged_group = None
         if kind == "observe":
             self.start_observing(pairing_id)
             self.emit("learning-ready", pairing_id)
@@ -1568,7 +1577,13 @@ class NativeHost:
             return
         if kind == "select-group":
             self.natural.cancel_motion()
-            self.select_group(pairing_id, siblings)
+            if staged_group is not None and staged_group[0] == pairing_id:
+                _, sibling_ids = staged_group
+                sibling_ids.update(siblings)
+            else:
+                sibling_ids = set(siblings)
+
+            self.select_group(pairing_id, sibling_ids)
             return
         if kind == "cancel-select":
             self.natural.cancel_motion(direction="terminal")
@@ -1784,12 +1799,36 @@ class NativeHost:
             # A live set that cannot be established is not permission to switch.
             return
 
+    def stage_group_siblings(self, pairing_id, sibling_ids):
+        if self.staged_group is not None and self.staged_group[0] != pairing_id:
+            self.staged_group = None
+        if self.pairings.pending is not None or self.pairings.binding(pairing_id) is None:
+            return
+        if self.staged_group is None:
+            self.staged_group = (pairing_id, set())
+
+        _, staged_ids = self.staged_group
+        requested_ids = set(sibling_ids)
+        staged_ids.update(pair.id for pair in self.pairings.bound.values() if pair.id in requested_ids)
+
+    def discard_staged_link(self, pairing_id):
+        if self.staged_group is None:
+            return
+
+        preferred_id, sibling_ids = self.staged_group
+        if pairing_id == preferred_id:
+            self.staged_group = None
+        else:
+            sibling_ids.discard(pairing_id)
+
     def select_group(self, pairing_id, sibling_ids):
         preferred = self.pairings.binding(pairing_id)
         if self.pairings.pending is not None or preferred is None or preferred.reverse is None:
             return
 
-        siblings = tuple(pair for sibling_id in sibling_ids if (pair := self.pairings.binding(sibling_id)) is not None)
+        siblings = ()
+        if sibling_ids:
+            siblings = tuple(pair for pair in self.pairings.bound.values() if pair.id in sibling_ids)
         if preferred.automatic is not None or any(pair.automatic is not None for pair in siblings):
             self.natural.request_motion(preferred, "terminal", siblings=siblings)
             return

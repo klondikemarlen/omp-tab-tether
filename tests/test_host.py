@@ -106,22 +106,25 @@ class FramingTests(unittest.TestCase):
         ])
 
     def test_group_selection_and_cancellation_use_only_opaque_ids(self):
-        frame = native_frame("select-group", FIRST, siblings=[SECOND, THIRD])
+        frame = native_frame("select-siblings", FIRST, siblings=[SECOND])
+        frame += native_frame("select-group", FIRST, siblings=[THIRD])
         frame += native_frame("cancel-select", GROUP_SELECT_CAPABILITY_ID)
 
         self.assertEqual(list(CommandDecoder().feed(frame)), [
-            ("select-group", FIRST, None, None, (SECOND, THIRD)),
+            ("select-siblings", FIRST, None, None, (SECOND,)),
+            ("select-group", FIRST, None, None, (THIRD,)),
             ("cancel-select", GROUP_SELECT_CAPABILITY_ID),
         ])
 
     def test_malformed_group_selection_is_rejected(self):
         oversized = [f"00000000-0000-4000-8000-{index:012x}" for index in range(100, 165)]
-        for siblings in (None, SECOND, [FIRST], [SECOND, SECOND], ["not-an-id"], [7], oversized):
-            with self.subTest(siblings=siblings), self.assertRaises(InvalidMessage):
-                list(CommandDecoder().feed(native_frame("select-group", FIRST, siblings=siblings)))
+        for kind in ("select-siblings", "select-group"):
+            for siblings in (None, SECOND, [FIRST], [SECOND, SECOND], ["not-an-id"], [7], oversized):
+                with self.subTest(kind=kind, siblings=siblings), self.assertRaises(InvalidMessage):
+                    list(CommandDecoder().feed(native_frame(kind, FIRST, siblings=siblings)))
+            with self.subTest(kind=kind), self.assertRaises(InvalidMessage):
+                list(CommandDecoder().feed(native_frame(kind, FIRST, siblings=[], head="unexpected")))
 
-        with self.assertRaises(InvalidMessage):
-            list(CommandDecoder().feed(native_frame("select-group", FIRST, siblings=[], head="unexpected")))
         with self.assertRaises(InvalidMessage):
             list(CommandDecoder().feed(native_frame("cancel-select", FIRST)))
 
@@ -541,6 +544,7 @@ class ReverseSelectionTests(unittest.TestCase):
     def setUp(self):
         self.events = []
         self.host = NativeHost.__new__(NativeHost)
+        self.host.staged_group = None
         self.host.pairings = Pairings(lambda *event: self.events.append(event), clock=lambda: 0)
         self.host.capture = None
         self.host.passive_capture = None
@@ -603,9 +607,9 @@ class ReverseSelectionTests(unittest.TestCase):
         self.host.accessibility = tree
         self.enterContext(patch("host.tab_tether.is_ptyxis", return_value=True))
 
-    def bind_sibling(self, *, frame=FRAME, reverse=None):
-        self.host.pairings.arm(SECOND, 30, None)
-        self.host.pairings.observe(Selection(frame, OTHER_TERMINAL, True), {frame}, {OTHER_TERMINAL}, lambda _: reverse)
+    def bind_sibling(self, *, pairing_id=SECOND, frame=FRAME, terminal=OTHER_TERMINAL, reverse=None):
+        self.host.pairings.arm(pairing_id, 30, None)
+        self.host.pairings.observe(Selection(frame, terminal, True), {frame}, {terminal}, lambda _: reverse)
         self.events.clear()
 
     def test_group_keeps_the_current_sibling_even_if_the_preferred_was_last_observed(self):
@@ -626,6 +630,46 @@ class ReverseSelectionTests(unittest.TestCase):
         self.host.handle_command("select-group", FIRST, siblings=[SECOND])
 
         self.host.ptyxis.select.assert_not_called()
+
+    def test_group_keeps_a_visible_link_from_the_first_chunk_of_more_than_65_terminals(self):
+        siblings = [f"00000000-0000-4000-8000-{index:012x}" for index in range(100, 166)]
+        for index, sibling in enumerate(siblings):
+            self.bind_sibling(pairing_id=sibling, terminal=(BUS, f"/linked-{index}"))
+        self.show_tree((FRAME, (BUS, "/linked-0")))
+
+        self.host.handle_command("select-siblings", FIRST, siblings=siblings[:64])
+        self.host.handle_command("select-group", FIRST, siblings=siblings[63:])
+
+        self.host.ptyxis.select.assert_not_called()
+
+        self.host.handle_command("select-group", FIRST)
+
+        self.host.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
+
+    def test_group_chunks_cannot_keep_a_terminal_linked_only_to_another_tab(self):
+        self.bind_sibling(reverse=ReverseTarget(OWNER, PTYXIS_B))
+        third_terminal = (BUS, "/third-terminal")
+        self.bind_sibling(pairing_id=THIRD, terminal=third_terminal)
+        self.show_tree((FRAME, third_terminal))
+
+        self.host.handle_command("select-siblings", FIRST, siblings=[THIRD])
+        self.host.handle_command("select-siblings", SECOND, siblings=[FIRST])
+        self.host.handle_command("select-group", SECOND)
+
+        self.host.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_B))
+
+    def test_interleaving_a_cancel_discards_staged_siblings(self):
+        self.bind_sibling()
+        self.show_tree((FRAME, OTHER_TERMINAL))
+
+        self.host.handle_command("select-siblings", FIRST, siblings=[SECOND])
+        self.host.handle_command("cancel-select", GROUP_SELECT_CAPABILITY_ID)
+
+        self.host.ptyxis.select.assert_not_called()
+
+        self.host.handle_command("select-group", FIRST)
+
+        self.host.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
 
     def test_group_selects_only_the_preferred_when_no_live_sibling_shows_the_pr(self):
         unlinked = (BUS, "/unlinked")
