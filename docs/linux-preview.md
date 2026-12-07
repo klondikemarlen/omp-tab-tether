@@ -1,6 +1,6 @@
 # Connect Firefox to a Ptyxis terminal on Linux
 
-Link the Firefox tabs and Ptyxis terminals you use together. When you switch tabs, Tab Tether leaves a linked counterpart on screen. Otherwise it shows the linked tab you last chose manually, without moving keyboard focus. An unlinked tab does nothing.
+Link the Firefox tabs and Ptyxis terminals you use together. Tab Tether keeps a visible linked tab when it can. If it needs to switch, it prefers your last manual choice among the tabs it can show without moving keyboard focus. If none qualifies, nothing moves.
 
 ## Install the companion helper
 
@@ -26,7 +26,7 @@ Check the add-on version in `about:addons` and the helper version with `dpkg-que
 
 2. Open the Firefox tab you want to link, such as your localhost preview. In the Extensions menu (or on the toolbar if pinned), open **OMP Tab Tether** and choose **Pair with terminal**. Use a regular window, not a private one.
 3. Immediately select the intended Ptyxis terminal. The popup closes when Firefox loses focus; that's expected. You have 30 seconds. If Firefox asks to allow the native host, review the prompt and retry pairing if it expires.
-4. Reopen the popup on the same Firefox tab. **Linked in both directions with Ptyxis** means either side can select the other. If only terminal-to-Firefox switching is available, check that the matching helper is installed, then unlink and pair again.
+4. Reopen the popup on the same Firefox tab. **Linked in both directions with Ptyxis** means at least one linked terminal supports switching both ways, not that every link is active. Resume a paused link to follow it. If the popup reports only terminal-to-Firefox switching, check that the matching helper is installed, then unlink and pair again.
 5. To add your test terminal, choose **Add another terminal** and switch to it. To share just the first terminal with another Firefox tab, open that tab and pair it with the first terminal. This does not link it to your test terminal.
 6. Under **Direct links for this Firefox tab**, choose **Unlink** beside a terminal to remove only that connection. **Pause** keeps the connection but stops following it; **Pause this Firefox tab** stops all following for this tab without changing other tabs.
 
