@@ -2484,7 +2484,7 @@ test("removing the natural link leaves the direct link without relearning the PR
   assert.equal(firefox.requests.length, requestsBeforeUnlink)
 })
 
-test("after the helper invalidates a natural link the PR can learn a new terminal", async () => {
+test("after the helper invalidates a natural link the PR can pair naturally again", async () => {
   const home = prTab(1)
   const pullRequest = prTab(2, firstPr)
   const firefox = await openFirefox([home, pullRequest], {
@@ -2493,9 +2493,9 @@ test("after the helper invalidates a natural link the PR can learn a new termina
   const original = await firefox.learn(pullRequest.id)
   const [connection] = firefox.connections
   connection.receive.emit("natural-forgotten", original)
+  assert.deepEqual(linkIds(firefox, pullRequest.id), [])
 
   const replacement = await firefox.learn(pullRequest.id)
-  assert.notEqual(replacement, original)
   assert.deepEqual(linkIds(firefox, pullRequest.id), [replacement])
 })
 
