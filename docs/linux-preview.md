@@ -26,9 +26,9 @@ The package owns the native host, Firefox system manifest, and `/usr/share/omp-t
 3. Immediately select the intended Ptyxis terminal. The popup closes when Firefox loses focus; that's expected. You have 30 seconds. If Firefox asks to allow the native host, review the prompt and retry pairing if it expires.
 4. Reopen the popup on the same Firefox tab. **Paired in both directions** means either side can select the other. **Terminal-to-Firefox switching only** means the helper could identify the terminal but could not obtain its live selection ID. Check that the updated native host is installed, then unpair and try again.
 5. To add your test terminal, choose **Add another terminal** and switch to it. To share just the first terminal with another Firefox tab, open that tab and pair it with the first terminal. This does not link it to your test terminal.
-6. To remove one link, use its numbered **Unpair** button. The other links remain. You can also pause and resume following for just this Firefox tab.
+6. Under **Direct links for this Firefox tab**, choose **Unlink** beside a terminal to remove only that connection. **Pause** keeps the connection but stops following it; **Pause this Firefox tab** stops all following for this tab without changing other tabs.
 
-Use commit links from the PR's **Commits** tab. URLs such as `…/pull/42/commits/<sha>` identify their PR even if opened directly. A standalone `…/commit/<sha>` can follow only if Firefox identifies it as a new tab opened from that PR in the same repository and browsing context. Pasting a commit URL does not establish a link: one commit can belong to several PRs.
+Manual links belong to the individual Firefox tab. To follow a PR automatically across its overview, diff and commit views, use natural pairing below. Open commits from the PR’s **Commits** tab: a standalone `…/commit/<sha>` URL alone cannot tell Tab Tether which PR you meant.
 
 Links and preferences belong to the current session, not your Git history. Restarting the host or reloading the add-on requires pairing again. If testing the unsigned preview, load the temporary add-on again after restarting Firefox.
 

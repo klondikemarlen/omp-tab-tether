@@ -10,9 +10,12 @@ const pairingStatus = document.getElementById("pairing-status")
 const pairingAction = document.getElementById("pairing-action")
 const pairingHint = document.getElementById("pairing-hint")
 const tetherAction = document.getElementById("tether-action")
+const tetherHint = document.getElementById("tether-hint")
 const pairingFeedback = document.getElementById("pairing-feedback")
-const terminalLinks = document.getElementById("terminal-links")
-const linkedTerminals = document.getElementById("linked-terminals")
+const terminalLists = {
+  manual: document.getElementById("manual-terminals"),
+  natural: document.getElementById("natural-terminals"),
+}
 const terminalRows = new Map()
 const naturalPairingStatus = document.getElementById("natural-pairing-status")
 const naturalPairingAction = document.getElementById("natural-pairing-action")
@@ -44,6 +47,7 @@ async function initializePopup() {
   const { getMessage } = browser.i18n
   setText(document.getElementById("natural-pairing-heading"), getMessage("naturalPairingHeading"))
   setText(document.getElementById("natural-pairing-hint"), getMessage("naturalPairingHint"))
+  setText(document.getElementById("natural-pairing-privacy"), getMessage("naturalPairingPrivacy"))
   setText(naturalPairingStatus, getMessage("naturalPairingChecking"))
   setText(naturalPairingAction, getMessage("naturalPairingEnable"))
 
@@ -52,27 +56,36 @@ async function initializePopup() {
       active: true,
       currentWindow: true,
     })
+    if (tab?.incognito) {
+      setText(pairingStatus, "Linking is unavailable in private windows.")
+      document.getElementById("natural-pairing-panel").hidden = true
+      document.getElementById("debug-panel").hidden = true
+      return
+    }
+
     tabId = tab?.id
     backgroundPage = await browser.runtime.getBackgroundPage()
+    refreshPopup(tab)
   } catch {
     renderPopupState(null)
-    return
   }
-
-  refreshPopup()
 }
 
-function refreshPopup() {
-  currentRefresh = loadPopupState().finally(() => {
+function refreshPopup(tab) {
+  currentRefresh = loadPopupState(tab).finally(() => {
     if (!isChangingState) scheduleRefresh()
   })
   return currentRefresh
 }
 
-async function loadPopupState() {
+async function loadPopupState(tab) {
   let nextState = null
   try {
-    nextState = await backgroundPage.getPopupState(tabId)
+    if (tab) {
+      nextState = await backgroundPage.refreshPopupTab(tab)
+    } else {
+      nextState = await backgroundPage.getPopupState(tabId)
+    }
   } catch {
     // The panel has no usable state until the background page responds.
   }
@@ -99,17 +112,13 @@ function renderPopupState(nextState) {
 
   setText(pairingStatus, popupState.status)
   if (popupState.action) {
-    const label = pairingActionLabels[popupState.action]
-    setText(pairingAction, label)
-    if (popupState.action !== "cancel") {
-      setText(pairingHint, `Choose ${label} and switch to that terminal within 30 seconds.`)
-    }
+    setText(pairingAction, pairingActionLabels[popupState.action])
   }
 
   if (popupState.tetherEnabled) {
-    setText(tetherAction, "Pause this Firefox view")
+    setText(tetherAction, "Pause this Firefox tab")
   } else {
-    setText(tetherAction, "Resume this Firefox view")
+    setText(tetherAction, "Resume this Firefox tab")
   }
 
   const { getMessage } = browser.i18n
@@ -140,53 +149,120 @@ function renderDebugLog(log) {
 }
 
 function renderTerminalLinks(links) {
-  terminalLinks.hidden = links.length === 0
-
-  for (const { id, label } of links) {
-    let row = terminalRows.get(id)
+  for (const { id, label, kind, isPaused } of links) {
+    const rowKey = `${kind}:${id}`
+    let row = terminalRows.get(rowKey)
     if (!row) {
-      row = document.createElement("li")
-      const button = document.createElement("button")
-      button.type = "button"
-      button.addEventListener("click", () => handleRemoveTerminalLink(id))
-      row.append(button)
-      linkedTerminals.append(row)
-      terminalRows.set(id, row)
+      row = createTerminalRow(id, kind)
+      terminalRows.set(rowKey, row)
     }
 
-    setText(row.firstElementChild, `Unpair ${label}`)
+    let pauseAction = "Pause"
+    let terminalLabel = label
+    if (isPaused) {
+      pauseAction = "Resume"
+      terminalLabel = `${label} (paused)`
+    }
+
+    let linkLabel = `direct link to ${label}`
+    let unlinkScope = "from this Firefox tab"
+    if (kind === "natural") {
+      linkLabel = `automatic link to ${label}`
+      unlinkScope = "from all Firefox views of this pull request"
+    }
+
+    setText(row.label, terminalLabel)
+    setText(row.pauseButton, pauseAction)
+    setAttribute(row.pauseButton, "aria-label", `${pauseAction} ${linkLabel} in this Firefox tab`)
+    setAttribute(row.unlinkButton, "aria-label", `Unlink ${label} ${unlinkScope}`)
   }
 
-  if (terminalRows.size === links.length) return
+  if (terminalRows.size !== links.length) {
+    const liveRowKeys = new Set(links.map(({ id, kind }) => `${kind}:${id}`))
 
-  const liveTerminalIds = new Set(links.map(({ id }) => id))
+    for (const [rowKey, { item }] of terminalRows) {
+      if (liveRowKeys.has(rowKey)) continue
 
-  for (const [id, row] of terminalRows) {
-    if (!liveTerminalIds.has(id)) {
-      row.remove()
-      terminalRows.delete(id)
+      if (item.contains(document.activeElement)) pairingStatus.focus()
+      item.remove()
+      terminalRows.delete(rowKey)
     }
+  }
+
+  terminalLists.manual.parentElement.hidden = !terminalLists.manual.childElementCount
+  terminalLists.natural.parentElement.hidden = !terminalLists.natural.childElementCount
+}
+
+function createTerminalRow(id, kind) {
+  const item = document.createElement("li")
+  const label = document.createElement("span")
+  const actions = document.createElement("div")
+  actions.className = "link-actions"
+
+  const pauseButton = document.createElement("button")
+  pauseButton.type = "button"
+  pauseButton.addEventListener("click", () => handleTerminalPauseAction(id, kind))
+
+  const unlinkButton = document.createElement("button")
+  unlinkButton.type = "button"
+  unlinkButton.textContent = "Unlink"
+  unlinkButton.addEventListener("click", () => handleRemoveTerminalLink(id, kind))
+  if (kind === "natural") {
+    unlinkButton.setAttribute("aria-describedby", "natural-links-hint")
+  }
+
+  actions.append(pauseButton, unlinkButton)
+  item.append(label, actions)
+  terminalLists[kind].append(item)
+  return {
+    item,
+    label,
+    pauseButton,
+    unlinkButton,
   }
 }
 
 function updateButtonAvailability() {
   const canUseControls = Boolean(popupState) && !isChangingState
-  pairingAction.hidden = !popupState?.action
-  pairingHint.hidden = popupState?.action !== "pair" && popupState?.action !== "add"
-  tetherAction.hidden = !popupState?.canToggleTether
+  const hasPairingAction = Boolean(popupState?.action)
+  const hasTetherAction = Boolean(popupState?.canToggleTether)
+  const canStartPairing = popupState?.action === "pair" || popupState?.action === "add"
+
+  if (
+    (document.activeElement === pairingAction && !hasPairingAction) ||
+    (document.activeElement === tetherAction && !hasTetherAction)
+  ) {
+    pairingStatus.focus()
+  }
+
+  pairingAction.hidden = !hasPairingAction
+  pairingHint.hidden = !canStartPairing
+  tetherAction.hidden = !hasTetherAction
+  tetherHint.hidden = !hasTetherAction
+  if (canStartPairing) {
+    setAttribute(pairingAction, "aria-describedby", "pairing-hint")
+  } else {
+    pairingAction.removeAttribute("aria-describedby")
+  }
+
   pairingAction.setAttribute("aria-disabled", String(!canUseControls))
   tetherAction.setAttribute("aria-disabled", String(!canUseControls))
   naturalPairingAction.setAttribute("aria-disabled", String(!canUseControls))
   debugAction.setAttribute("aria-disabled", String(!canUseControls))
   copyLog.setAttribute("aria-disabled", String(!canUseControls || !popupState.debugLog))
 
-  for (const row of terminalRows.values()) {
-    row.firstElementChild.setAttribute("aria-disabled", String(!canUseControls))
+  for (const { pauseButton, unlinkButton } of terminalRows.values()) {
+    setAttribute(pauseButton, "aria-disabled", String(!canUseControls))
+    setAttribute(unlinkButton, "aria-disabled", String(!canUseControls))
   }
 }
 
 function setText(element, text) {
   if (element.textContent !== text) element.textContent = text
+}
+
+function setAttribute(element, name, value) {
+  if (element.getAttribute(name) !== value) element.setAttribute(name, value)
 }
 
 async function changePopupState(operation, feedback, failureMessage) {
@@ -224,20 +300,47 @@ function handlePairingAction() {
   }, pairingFeedback, "Couldn’t change pairing. Try again.")
 }
 
-function handleRemoveTerminalLink(terminalId) {
-  if (isChangingState || !popupState?.links.some(({ id }) => id === terminalId)) {
-    return
-  }
+function handleRemoveTerminalLink(terminalId, kind) {
+  if (isChangingState) return
+
+  const link = popupState?.links.find(({ id, kind: linkKind }) => id === terminalId && linkKind === kind)
+  if (!link) return
 
   const { actionToken } = popupState
   return changePopupState(async () => {
-    const applied = await backgroundPage.removeTerminalLink(tabId, terminalId, actionToken)
+    const applied = await backgroundPage.removeTerminalLink(tabId, terminalId, actionToken, kind)
     if (!applied) {
       return "Terminal links changed. Check the list and try again."
     }
 
-    return ""
-  }, pairingFeedback, "Couldn’t unpair the terminal. Try again.")
+    if (kind === "natural") {
+      return `${link.label} unlinked from this pull request.`
+    }
+
+    return `${link.label} unlinked from this Firefox tab.`
+  }, pairingFeedback, "Couldn’t unlink the terminal. Try again.")
+}
+
+function handleTerminalPauseAction(terminalId, kind) {
+  if (isChangingState) return
+
+  const link = popupState?.links.find(({ id, kind: linkKind }) => id === terminalId && linkKind === kind)
+  if (!link) return
+
+  const { actionToken } = popupState
+  const { isPaused, label } = link
+  return changePopupState(async () => {
+    const applied = await backgroundPage.setTerminalLinkEnabled(tabId, terminalId, isPaused, actionToken, kind)
+    if (!applied) {
+      return "Terminal links changed. Check the list and try again."
+    }
+
+    if (isPaused) {
+      return `Resumed the link to ${label} for this Firefox tab.`
+    }
+
+    return `Paused the link to ${label} for this Firefox tab.`
+  }, pairingFeedback, "Couldn’t change the terminal link. Try again.")
 }
 
 function handleTetherAction() {
