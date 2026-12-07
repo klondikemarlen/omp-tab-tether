@@ -106,12 +106,13 @@ class FramingTests(unittest.TestCase):
         ])
 
     def test_group_selection_and_cancellation_use_only_opaque_ids(self):
-        frame = native_frame("select-siblings", FIRST, siblings=[SECOND])
+        additional_sibling = "00000000-0000-4000-8000-000000000005"
+        frame = native_frame("select-siblings", FIRST, siblings=[additional_sibling, SECOND])
         frame += native_frame("select-group", FIRST, siblings=[THIRD])
         frame += native_frame("cancel-select", GROUP_SELECT_CAPABILITY_ID)
 
         self.assertEqual(list(CommandDecoder().feed(frame)), [
-            ("select-siblings", FIRST, None, None, (SECOND,)),
+            ("select-siblings", FIRST, None, None, (additional_sibling, SECOND)),
             ("select-group", FIRST, None, None, (THIRD,)),
             ("cancel-select", GROUP_SELECT_CAPABILITY_ID),
         ])
@@ -640,8 +641,16 @@ class ReverseSelectionTests(unittest.TestCase):
 
         self.host.handle_command("select-siblings", FIRST, siblings=siblings[:64])
         self.host.handle_command("select-siblings", FIRST, siblings=siblings[64:128])
-        self.host.handle_command("select-group", FIRST, siblings=siblings[127:])
+        self.host.handle_command("select-group", FIRST, siblings=siblings[128:])
 
+        self.host.ptyxis.select.assert_not_called()
+
+    def test_overlapping_staged_and_final_links_do_not_carry_into_the_next_selection(self):
+        self.bind_sibling(pairing_id=SECOND)
+        self.show_tree((FRAME, OTHER_TERMINAL))
+
+        self.host.handle_command("select-siblings", FIRST, siblings=[SECOND])
+        self.host.handle_command("select-group", FIRST, siblings=[SECOND])
         self.host.ptyxis.select.assert_not_called()
 
         self.host.handle_command("select-group", FIRST)
@@ -1024,7 +1033,8 @@ class NaturalPairingTests(unittest.TestCase):
         ])
 
     def test_shared_frame_activation_closes_the_repeat_capture_without_replacing_its_binding(self):
-        self.capture_shared_selection(self.arm_shared(FIRST))
+        initial_capture = self.arm_shared(FIRST)
+        self.capture_shared_selection(initial_capture)
         capture = self.arm_shared(SECOND)
         capture_bus = capture.bus
         self.accessibility.selection.return_value = FOCUSED
@@ -1043,7 +1053,8 @@ class NaturalPairingTests(unittest.TestCase):
         ])
 
     def test_cancelled_shared_request_closes_capture_and_leaves_the_canonical_route(self):
-        self.capture_shared_selection(self.arm_shared(FIRST))
+        initial_capture = self.arm_shared(FIRST)
+        self.capture_shared_selection(initial_capture)
         capture = self.arm_shared(SECOND)
         capture_bus = capture.bus
 
@@ -1063,7 +1074,8 @@ class NaturalPairingTests(unittest.TestCase):
 
     def test_explicit_capture_preserves_learned_validation_and_keeps_the_id_when_the_head_changes(self):
         self.learn_pair()
-        self.capture_shared_selection(self.arm_shared(SECOND))
+        explicit_capture = self.arm_shared(SECOND)
+        self.capture_shared_selection(explicit_capture)
         self.host.handle_command("select-group", FIRST)
         self.finish_worker()
 
@@ -1086,7 +1098,8 @@ class NaturalPairingTests(unittest.TestCase):
 
     def test_stale_learned_proof_does_not_verify_a_browser_restore_on_a_shared_terminal(self):
         self.learn_pair()
-        self.capture_shared_selection(self.arm_shared(SECOND))
+        explicit_capture = self.arm_shared(SECOND)
+        self.capture_shared_selection(explicit_capture)
         self.accessibility.role.return_value = Atspi.Role.TERMINAL
         self.accessibility.focused_terminal_frame.return_value = FRAME
         self.live_heads.clear()

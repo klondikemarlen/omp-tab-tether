@@ -180,7 +180,8 @@ function renderTerminalLinks(links) {
   }
 
   if (terminalRows.size !== links.length) {
-    const liveRowKeys = new Set(links.map(({ id, kind }) => `${kind}:${id}`))
+    const rowKeys = links.map(({ id, kind }) => `${kind}:${id}`)
+    const liveRowKeys = new Set(rowKeys)
 
     for (const [rowKey, { item }] of terminalRows) {
       if (liveRowKeys.has(rowKey)) continue
