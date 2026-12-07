@@ -1,6 +1,6 @@
 {
   "name": "omp-tab-tether",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "OMP session worktree discovery for Tab Tether natural pairing.",
   "type": "module",
   "license": "MIT",

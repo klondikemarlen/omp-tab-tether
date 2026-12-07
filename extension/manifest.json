@@ -1,9 +1,9 @@
 {
   "manifest_version": 2,
   "name": "OMP Tab Tether",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "default_locale": "en",
-  "description": "Switch between linked Firefox pull request tabs and Ptyxis terminals on Linux.",
+  "description": "Switch between linked Firefox tabs and Ptyxis terminals on Linux without moving keyboard focus.",
   "icons": {
     "32": "icons/tether.svg",
     "64": "icons/tether.svg",
@@ -35,6 +35,8 @@
     "scripts": [
       "fetch-pull-request-head.js",
       "pull-request-views.js",
+      "request-native-terminal-selection.js",
+      "terminal-links.js",
       "background.js"
     ],
     "persistent": true

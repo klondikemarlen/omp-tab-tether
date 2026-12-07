@@ -14,37 +14,44 @@
     </header>
 
     <main>
-      <p class="intro">Switching to a linked Ptyxis terminal shows its pull request in Firefox. When the helper can switch both ways, Firefox also follows the pull request to Ptyxis. If the other app already shows that pull request, its selected view stays put.</p>
+      <p class="intro">Link any regular Firefox tab to one or more Ptyxis tabs. Selecting a linked tab keeps an already visible partner in place. Otherwise, Tab Tether shows the linked tab you last selected without moving keyboard focus.</p>
 
       <section aria-labelledby="pairing-heading">
         <h2 id="pairing-heading">This tab</h2>
-        <p id="pairing-status" class="pairing-status" role="status">Checking this tab…</p>
-        <p id="pairing-hint" class="hint" hidden></p>
+        <p id="pairing-status" class="pairing-status" role="status" tabindex="-1">Checking this tab…</p>
+        <p id="pairing-hint" class="hint" hidden>After choosing to pair, select the Ptyxis tab you want to link within 30 seconds.</p>
         <div class="actions">
           <button id="pairing-action" class="primary" type="button" hidden></button>
-          <button id="tether-action" type="button" hidden></button>
+          <button id="tether-action" type="button" aria-describedby="tether-hint" hidden></button>
         </div>
+        <p id="tether-hint" class="hint" hidden>Pausing this Firefox tab keeps its links and does not pause any other tab.</p>
         <p id="pairing-feedback" class="feedback" role="status"></p>
-        <div id="terminal-links" hidden>
-          <h3 id="linked-terminals-heading">Terminals linked to this pull request</h3>
-          <p class="hint">Terminals are numbered as they are linked. Pausing leaves all links intact. Unpairing removes that terminal’s link to this pull request, not just to this Firefox view.</p>
-          <ul id="linked-terminals" aria-labelledby="linked-terminals-heading"></ul>
+        <div id="manual-links" hidden>
+          <h3 id="manual-links-heading">Direct links for this Firefox tab</h3>
+          <ul id="manual-terminals" class="terminal-list" aria-labelledby="manual-links-heading"></ul>
         </div>
+        <div id="natural-links" hidden>
+          <h3 id="natural-links-heading">Automatic links for this pull request</h3>
+          <p id="natural-links-hint" class="hint">Pausing an automatic link affects only this Firefox tab. Unlinking it removes it from every Firefox view of this pull request.</p>
+          <ul id="natural-terminals" class="terminal-list" aria-labelledby="natural-links-heading" aria-describedby="natural-links-hint"></ul>
+        </div>
+        <p class="hint">Manual linking does not need access to the page. It sends no URLs or page content to the local helper. Private windows cannot be linked.</p>
       </section>
 
-      <section aria-labelledby="natural-pairing-heading">
+      <section id="natural-pairing-panel" aria-labelledby="natural-pairing-heading">
         <div class="section-heading">
           <h2 id="natural-pairing-heading"></h2>
           <span id="natural-pairing-status" class="badge" role="status"></span>
         </div>
         <p id="natural-pairing-hint" class="hint"></p>
+        <p id="natural-pairing-privacy" class="hint"></p>
         <div class="actions">
-          <button id="natural-pairing-action" type="button" aria-disabled="true" aria-describedby="natural-pairing-hint"></button>
+          <button id="natural-pairing-action" type="button" aria-disabled="true" aria-describedby="natural-pairing-hint natural-pairing-privacy"></button>
         </div>
         <p id="natural-pairing-feedback" class="feedback" role="status"></p>
       </section>
 
-      <section aria-labelledby="debug-heading">
+      <section id="debug-panel" aria-labelledby="debug-heading">
         <div class="section-heading">
           <h2 id="debug-heading">Debug logging</h2>
           <span id="debug-status" class="badge" role="status">Checking…</span>

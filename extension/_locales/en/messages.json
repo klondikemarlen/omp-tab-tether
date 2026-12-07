@@ -3,7 +3,10 @@
     "message": "Natural pairing"
   },
   "naturalPairingHint": {
-    "message": "With the Tab Tether plugin running in OMP, visit a public pull request and select its matching Ptyxis terminal. Return to both on a second visit to link them. Tab Tether looks up the PR on GitHub without credentials and checks the branch and commit locally. For private PRs, use Pair with terminal."
+    "message": "Optional. Natural pairing sends the repository name and pull request number to GitHub without credentials. With the Tab Tether plugin running in OMP, visit a public pull request and select its matching Ptyxis tab. Return to both on a second visit to link them. The helper checks the branch and commit locally. Use manual links for private pull requests or other pages."
+  },
+  "naturalPairingPrivacy": {
+    "message": "Disabling natural pairing stops new lookups without removing existing links. To revoke the optional permission, use Firefox’s add-on settings."
   },
   "naturalPairingChecking": {
     "message": "Checking…"

@@ -1,3 +1,9 @@
+omp-tab-tether (0.8.0) resolute; urgency=medium
+
+  * Share Ptyxis terminals between manually paired Firefox tabs.
+
+ -- Marlen Brunner <klondikemarlen@gmail.com>  Mon, 07 Dec 2026 11:35:51 -0700
+
 omp-tab-tether (0.7.0) resolute; urgency=medium
 
   * Learn natural pairs using Tab Tether's own OMP plugin.

@@ -1,6 +1,6 @@
 # OMP Tab Tether
 
-Switch to a linked Ptyxis terminal tab on Linux and Firefox shows its GitHub pull request. If you’re already reviewing a commit from that pull request, Firefox leaves it on screen. Your keyboard focus stays where you put it.
+Keep Firefox and Ptyxis on the same pull request without moving keyboard focus. Selecting a linked terminal can show its PR in Firefox. When the link supports both directions, selecting the PR can also show its terminal.
 
 ## Get started
 
@@ -8,7 +8,7 @@ You need desktop Firefox 142 or later and Ptyxis on the same Linux desktop. GNOM
 
 1. **Install the Linux helper.** On Ubuntu 26.04 (Intel/AMD 64-bit), follow the [APT setup instructions](docs/obs-apt.md#configure-apt) for the [`omp-tab-tether` package on Open Build Service](https://build.opensuse.org/package/show/home:klondikemarlen:omp-tab-tether/omp-tab-tether).
 2. **Add Tab Tether to Firefox.** Open [OMP Tab Tether on Firefox Add-ons](https://addons.mozilla.org/firefox/addon/omp-tab-tether/). If the listing is unavailable, [load the temporary preview included with the helper](docs/linux-preview.md#pair-tabs-in-firefox). Snap and Flatpak Firefox need [an extra setup step](docs/linux-preview.md#install-the-companion-helper).
-3. **Link your first terminal.** Open a GitHub pull request, choose **OMP Tab Tether → Pair with terminal** from the Firefox Extensions menu, then select the matching Ptyxis tab within 30 seconds. Reopen the panel: **Paired in both directions** means selecting either tab shows its partner.
+3. **Link your first terminal.** Open a GitHub pull request, choose **OMP Tab Tether → Pair with terminal** from the Firefox Extensions menu, then select the matching Ptyxis tab within 30 seconds. Reopen the panel to see whether the link supports both directions or only terminal-to-Firefox switching.
 
 See the [Linux guide](docs/linux-preview.md) to install from source, link more terminals, or remove a link. If you start Oh My Pi on `main` and move into a PR worktree, [set up natural pairing for that workflow](docs/linux-preview.md#let-matching-tabs-pair-automatically).
 

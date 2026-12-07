@@ -78,13 +78,24 @@ h3 {
   font-size: 0.8125rem;
 }
 
-#linked-terminals {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem;
+.terminal-list {
+  display: grid;
+  gap: 0.35rem;
   margin-block: 0.45rem 0;
   padding-inline-start: 0;
   list-style: none;
+}
+
+.terminal-list li,
+.link-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.terminal-list li {
+  justify-content: space-between;
 }
 
 .intro {
