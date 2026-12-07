@@ -36,21 +36,25 @@ Links and preferences belong to the current session, not your Git history. Resta
 
 ### Let matching tabs pair automatically
 
-1. Use matching versions of the Tab Tether Firefox add-on, Linux helper and OMP plugin (0.7.0 or newer). Install Tab Tether in OMP and start a fresh session:
+1. Use matching versions of the Tab Tether Firefox add-on, Linux helper and OMP plugin. The checkout tracking and diagnostic messages below require 0.8.1 or newer. Install or update Tab Tether in OMP and start a fresh session:
 
    ```sh
    omp plugin install github:klondikemarlen/omp-tab-tether
    ```
 
-2. If you start OMP in the PR checkout, no other plugin is needed. If you start on `main` and the agent switches worktrees, install [OMP Worktree Status](https://github.com/klondikemarlen/omp-worktree-status). Tab Tether then checks the worktree it reports, not every worktree in the repository.
+2. Start OMP in the PR checkout. If you start on `main`, have the main agent run `cd /absolute/path/to/pr-worktree && git status` as one Bash command. This also works after resuming a saved session. Instead of `git status`, you can use `pwd`, `git rev-parse HEAD`, or `git rev-parse --show-toplevel`. A nested shell or `git -C` can work in a different checkout, so Tab Tether won’t use either to select one. Editing a file by absolute path doesn’t select its worktree. No separate worktree-status plugin is required.
 3. Choose **Enable natural pairing** in Firefox and approve the optional permission. Visit the public PR and its matching terminal as you work. The first visit moves nothing. Later, return to those same tabs yourself. Two consistent visits can establish a link; you do not need to race between applications.
 4. Other views of that PR can now follow the linked terminal. If two sessions report the same checkout, the branch or commit differs from the published PR head, or the PR is private, pair the terminal explicitly instead.
 
 ### Troubleshoot a pair
 
-If OMP started on `main`, its session can [still report `main`](https://github.com/klondikemarlen/omp-tab-tether/issues/33) even after the agent edits the PR worktree. Revisiting the two tabs won’t fix a checkout mismatch. Choose **Pair with terminal** to link them without restarting OMP.
+Open **OMP Tab Tether → Enable debug logging** before trying the pair. Select the public PR, select its Ptyxis terminal, then reopen the panel. With the 0.8.1 add-on and helper, read the latest natural-pairing message for that attempt:
 
-Open the toolbar panel and choose **Enable debug logging**. Repeat the action, then reopen the panel to see recent events. Use **Copy debug log** if you want to share them. Logging is off by default, stays in memory, and clears when disabled or when the extension restarts. The log does not include PR names, URLs, terminal text, or keystrokes. Nothing is sent automatically.
+- **No OMP session reported terminal focus:** check that Tab Tether’s OMP plugin is installed, start a fresh OMP session in Ptyxis, then switch away from and back to it.
+- **No reported checkout matches:** check the session’s worktree, branch and pushed commit against the PR head. Repeating visits won’t fix a checkout mismatch. If several sessions match, use **Pair with terminal** instead.
+- **First matching visit recorded:** the first visit deliberately moves nothing. Return to the same PR and terminal on a separate visit.
+
+Use **Copy debug log** to share it if needed. Logging is off by default, stays in memory, and clears when disabled or when the extension restarts. It contains no PR names, paths, URLs, terminal text or keystrokes. Nothing is sent automatically.
 
 ## What crosses the boundary
 

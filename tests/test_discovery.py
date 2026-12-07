@@ -282,7 +282,10 @@ class DiscoveryTests(unittest.TestCase):
         head = (HEAD_REPO, HEAD_REF, self.git(checkout, "rev-parse", "HEAD"))
         snapshot = discovery.snapshot_registrations()
 
-        self.assertEqual(discovery.matching_registrations(snapshot, (head,)), {})
+        matches = discovery.inspect_checkout_matches(snapshot, (head,))
+
+        self.assertEqual(matches.registrations, {})
+        self.assertEqual(matches.no_match_reason(head), "incomplete-checkout-inspection")
 
     def test_sessions_launched_from_main_match_their_distinct_active_worktrees(self):
         main = self.make_checkout()
@@ -334,7 +337,10 @@ class DiscoveryTests(unittest.TestCase):
         head = (HEAD_REPO, HEAD_REF, self.git(linked, "rev-parse", "HEAD"))
         snapshot = discovery.snapshot_registrations()
 
-        self.assertEqual(discovery.matching_registrations(snapshot, (head,)), {})
+        matches = discovery.inspect_checkout_matches(snapshot, (head,))
+
+        self.assertEqual(matches.registrations, {})
+        self.assertEqual(matches.no_match_reason(head), "duplicate-matching-checkouts")
 
     def test_worktree_change_during_the_batch_can_invalidate_an_apparently_unique_match(self):
         checkout = self.make_checkout()
@@ -357,7 +363,10 @@ class DiscoveryTests(unittest.TestCase):
             return branch_repository(config, branch)
 
         with patch.object(discovery, "_branch_repository", side_effect=move_first_session_to_the_checkout):
-            self.assertEqual(discovery.matching_registrations(registrations, (head,)), {})
+            matches = discovery.inspect_checkout_matches(registrations, (head,))
+
+        self.assertEqual(matches.registrations, {})
+        self.assertEqual(matches.no_match_reason(head), "incomplete-checkout-inspection")
 
     def test_null_endpoint_does_not_fall_back_to_a_matching_launch_checkout(self):
         checkout = self.make_checkout()
@@ -365,7 +374,10 @@ class DiscoveryTests(unittest.TestCase):
         head = (HEAD_REPO, HEAD_REF, self.git(checkout, "rev-parse", "HEAD"))
         snapshot = discovery.snapshot_registrations()
 
-        self.assertEqual(discovery.matching_registrations(snapshot, (head,)), {})
+        matches = discovery.inspect_checkout_matches(snapshot, (head,))
+
+        self.assertEqual(matches.registrations, {})
+        self.assertEqual(matches.no_match_reason(head), "no-matching-checkout")
 
     def test_invalid_endpoint_replies_do_not_fall_back_to_a_matching_launch_checkout(self):
         checkout = self.make_checkout()

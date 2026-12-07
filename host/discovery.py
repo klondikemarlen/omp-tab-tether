@@ -63,6 +63,21 @@ class Registration:
 Head = tuple[str, str, str]
 
 
+@dataclass(frozen=True)
+class CheckoutMatches:
+    registrations: dict[Head, Registration]
+    duplicate_heads: tuple[Head, ...] = ()
+    inspection_failure: str | None = None
+
+    def no_match_reason(self, head):
+        if self.inspection_failure is not None:
+            return self.inspection_failure
+        if head in self.duplicate_heads:
+            return "duplicate-matching-checkouts"
+
+        return "no-matching-checkout"
+
+
 class IncompleteWorktreeInspection(Exception):
     pass
 
@@ -84,12 +99,12 @@ def snapshot_registrations() -> dict[str, Registration]:
         return {}
 
 
-def arm_focus_reporting():
-    """Reassert focus reporting once per live session. Run off the UI loop."""
+def arm_focus_reporting() -> bool:
+    """Reassert focus reporting off the UI loop; return whether live registrations were found."""
     deadline = time.monotonic() + MAX_FOCUS_ARM_SECONDS
     registrations = snapshot_registrations()
     if not registrations:
-        return
+        return False
 
     uid = os.getuid()
     try:
@@ -106,7 +121,9 @@ def arm_focus_reporting():
                 endpoint_deadline = min(deadline, now + MAX_SINGLE_FOCUS_ARM_SECONDS)
                 _arm_session(runtime_fd, registration, uid, endpoint_deadline)
     except (OSError, IncompleteWorktreeInspection):
-        return
+        pass
+
+    return True
 
 
 def _arm_session(runtime_fd, registration, uid, deadline):
@@ -127,6 +144,12 @@ def matching_registrations(
     registrations: Mapping[str, Registration], heads: Iterable[Head]
 ) -> dict[Head, Registration]:
     """Match exact (owner/repo, short branch, full SHA) tuples locally. Run off the UI loop."""
+    return inspect_checkout_matches(registrations, heads).registrations
+
+
+def inspect_checkout_matches(
+    registrations: Mapping[str, Registration], heads: Iterable[Head]
+) -> CheckoutMatches:
     requested_heads = {}
     requested_revisions = {}
     for repo, branch, sha in heads:
@@ -143,8 +166,10 @@ def matching_registrations(
         requested_heads.setdefault(normalized_head, []).append((repo, branch, sha))
         requested_revisions.setdefault(branch_ref, set()).add(sha_bytes)
 
-    if not requested_heads or not registrations:
-        return {}
+    if not registrations:
+        return CheckoutMatches({}, inspection_failure="no-focus-registration")
+    if not requested_heads:
+        return CheckoutMatches({})
 
     deadline = time.monotonic() + MAX_MATCH_SECONDS
     uid = os.getuid()
@@ -154,17 +179,21 @@ def matching_registrations(
                 registrations.values(), requested_heads, requested_revisions, runtime_fd, uid, deadline
             )
 
-        if not matches or snapshot_registrations() != registrations or time.monotonic() >= deadline:
-            return {}
+        if (matches and snapshot_registrations() != registrations) or time.monotonic() >= deadline:
+            return CheckoutMatches({}, inspection_failure="incomplete-checkout-inspection")
     except (OSError, IncompleteWorktreeInspection):
-        return {}
+        return CheckoutMatches({}, inspection_failure="incomplete-checkout-inspection")
 
-    return {
-        head: registration
-        for normalized_head, registration in matches.items()
-        if registration is not None
-        for head in requested_heads[normalized_head]
-    }
+    registrations_by_head = {}
+    duplicate_heads = []
+    for normalized_head, registration in matches.items():
+        for head in requested_heads[normalized_head]:
+            if registration is None:
+                duplicate_heads.append(head)
+            else:
+                registrations_by_head[head] = registration
+
+    return CheckoutMatches(registrations_by_head, tuple(duplicate_heads))
 
 
 def _match_checkouts(registrations, requested_heads, requested_revisions, runtime_fd, uid, deadline):

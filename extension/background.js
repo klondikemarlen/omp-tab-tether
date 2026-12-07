@@ -21,6 +21,27 @@ const consentPromptTimeoutMs = 120_000
 const maxDebugEntries = 50
 const waitingForNaturalPairing = "Waiting for the Ptyxis helper to report that natural pairing is ready. If it stays here, check the helper version or pair manually."
 const waitingForTerminalEvidence = "Natural pairing is waiting for matching terminal evidence. Switch to the corresponding Ptyxis terminal, or pair manually if needed."
+const learningStatusMessages = {
+  "waiting-for-focus": "PR checked. Select its Ptyxis tab so Tab Tether can identify the focused session.",
+  "no-focus-registration": "No OMP session reported terminal focus. Check that the Tab Tether OMP plugin is installed and start a fresh session.",
+  "no-fresh-focus-registration": "No new OMP focus report matched this terminal selection. Switch away from the terminal, then back.",
+  "ambiguous-focus-registration": "More than one OMP session reported focus. Select the intended terminal again.",
+  "no-matching-checkout": "No reported checkout matches the public PR’s repository, branch and commit. Check the session’s worktree and whether its latest commit is pushed.",
+  "duplicate-matching-checkouts": "Multiple OMP sessions match the same PR head. Pair the intended terminal manually.",
+  "incomplete-checkout-inspection": "Tab Tether could not verify all reported checkouts. Check for an unavailable worktree or restart the affected OMP session.",
+  "focused-session-not-matching": "A checkout matches the PR, but not in the session that reported focus. Select the PR’s terminal.",
+  "first-visit-credited": "First matching visit recorded. Later, return to the PR and its terminal to confirm the link.",
+  "waiting-for-next-visit": "This visit has already counted. Return to the PR for a separate visit.",
+  "ambiguous-browser-visit": "More than one browser candidate matches this PR head. Use manual pairing to choose the tab.",
+  "learning-capacity-reached": "The helper is tracking its maximum number of natural pairing candidates. Pair manually.",
+  "pairing-conflict": "An existing link prevents this natural pairing. Review the links in the toolbar panel.",
+  "terminal-unconfirmed": "The helper could not verify the visible Ptyxis terminal. Select it again.",
+  "evidence-conflict": "The two observations disagreed. Return to the same PR and terminal to start again.",
+  "confirmation-busy": "Another natural pair is being confirmed. Return to this PR and its terminal afterward.",
+  "focus-expired": "The focus observation expired before verification. Select the terminal again.",
+  "focus-registration-changed": "Terminal focus changed while its checkout was being verified. Select the intended terminal again.",
+  "matching-session-changed": "The matching session changed during verification. Return to the PR and its terminal.",
+}
 
 const pairingStates = {
   ineligible: {
@@ -1118,7 +1139,11 @@ function handleHostMessage(message) {
 
   const visit = discovery
   if (visit && id === visit.target.learningId && message.visit === visit.token) {
-    if (type === "confirm") {
+    if (type === "learning-status") {
+      if (debugEnabled && typeof message.reason === "string" && Object.hasOwn(learningStatusMessages, message.reason)) {
+        recordDebugEvent(learningStatusMessages[message.reason])
+      }
+    } else if (type === "confirm") {
       confirmVisit(visit, message.head)
     } else if (type === "paired" && visit.isValidated) {
       finishLearnedPair(visit)
