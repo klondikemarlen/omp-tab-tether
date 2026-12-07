@@ -98,8 +98,7 @@ const terminalLinks = new globalThis.TerminalLinks({
   forgetTerminal: (id) => sendToHost("forget", id),
   cancelTerminalSelection,
   recordDebugEvent,
-  renderToolbar,
-  renderGroupToolbars,
+  onLinkRemoved: renderAfterLinkRemoval,
 })
 let debugLog = ""
 let pending = null
@@ -516,7 +515,13 @@ function getPopupState(tabId) {
   const isDisabled = disabledTabs.has(tabId)
   let links
   if (target && !target.isDetached) {
-    links = terminalLinks.popupLinks(target)
+    links = Array.from(terminalLinks.linkSnapshots(target), ({ id, number, kind, isPaused }) => Object.freeze({
+      id,
+      label: `Terminal ${number}`,
+      kind,
+      isPaused,
+    }))
+    Object.freeze(links)
   } else {
     links = []
   }
@@ -588,7 +593,10 @@ async function setTerminalLinkEnabled(tabId, id, actionToken, options) {
   const target = await getPopupActionTarget(tabId, actionToken)
   if (!isPopupActionTarget(target, actionToken)) return false
 
-  return terminalLinks.setLinkEnabled(target, id, options)
+  if (!terminalLinks.setLinkEnabled(target, id, options)) return false
+
+  renderToolbar(target)
+  return true
 }
 
 async function setTetherEnabled(tabId, enabled, actionToken) {
@@ -1212,6 +1220,7 @@ async function finishLearnedPair(visit) {
   target.hasLearning = false
   const { group, learningId } = target
   terminalLinks.pairPullRequest(group, learningId)
+  renderGroupToolbars(group)
 }
 
 function tabMatchesTarget(tab, target) {
@@ -1636,6 +1645,14 @@ async function activatePairedView({ terminal, target, version, revision, order }
     isLinkedBrowserTarget(target, terminal)
   ) {
     terminalLinks.recordManualTerminalSelection(target, terminal, order)
+  }
+}
+
+function renderAfterLinkRemoval({ kind, target, group }) {
+  if (kind === "natural") {
+    renderGroupToolbars(group)
+  } else if (!target.isDetached) {
+    renderToolbar(target)
   }
 }
 

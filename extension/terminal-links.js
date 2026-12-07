@@ -8,21 +8,21 @@
     #tabEdges = new WeakMap()
     #naturalViewOrders = new WeakMap()
     #getPullRequestView
+    #onLinkRemoved
 
     constructor({
       getPullRequestView,
       forgetTerminal,
       cancelTerminalSelection,
       recordDebugEvent,
-      renderToolbar,
-      renderGroupToolbars,
+      onLinkRemoved,
     }) {
       this.#getPullRequestView = getPullRequestView
       this.forgetTerminal = forgetTerminal
       this.cancelTerminalSelection = cancelTerminalSelection
       this.recordDebugEvent = recordDebugEvent
-      this.renderToolbar = renderToolbar
-      this.renderGroupToolbars = renderGroupToolbars
+      // Notify before a last-reference forget can synchronously reset the graph.
+      this.#onLinkRemoved = onLinkRemoved
     }
 
     trackManualTab(target) {
@@ -77,21 +77,19 @@
       }
     }
 
-    popupLinks(target) {
-      const links = []
+    *linkSnapshots(target) {
       const { manualLinks, pausedNaturalLinks } = this.#tabEdges.get(target)
       const group = this.#getPullRequestView(target.tabId)?.group
 
-      // The popup shows both edges even when terminal selection deduplicates them.
+      // Report both edges even when terminal selection deduplicates them.
       for (const { terminal, isPaused } of manualLinks.values()) {
-        links.push(this.#popupLink(terminal, "manual", isPaused))
+        yield this.#linkSnapshot(terminal, "manual", isPaused)
       }
       if (group) {
         for (const terminal of group.links.values()) {
-          links.push(this.#popupLink(terminal, "natural", pausedNaturalLinks.has(terminal.id)))
+          yield this.#linkSnapshot(terminal, "natural", pausedNaturalLinks.has(terminal.id))
         }
       }
-      return Object.freeze(links)
     }
 
     terminalSelectionOrder(target, terminal) {
@@ -150,7 +148,6 @@
       group.links.set(id, terminal)
       group.linkRevision += 1
       this.recordDebugEvent("Natural pairing linked the pull request to a Ptyxis terminal.")
-      this.renderGroupToolbars(group)
     }
 
     removeLink(target, id, kind) {
@@ -200,7 +197,6 @@
       target.revision += 1
       if (view) view.revision += 1
       this.cancelTerminalSelection(target)
-      this.renderToolbar(target)
       return true
     }
 
@@ -242,7 +238,10 @@
         this.cancelTerminalSelection(view.manualTab)
       }
       this.recordDebugEvent("Pull request unpaired.")
-      this.renderGroupToolbars(group)
+      this.#onLinkRemoved({
+        kind: "natural",
+        group,
+      })
       this.#forgetUnreferencedTerminal(terminal)
     }
 
@@ -277,10 +276,10 @@
       return Boolean(target && this.#tabEdges.get(target).pausedNaturalLinks.has(id))
     }
 
-    #popupLink(terminal, kind, isPaused) {
+    #linkSnapshot(terminal, kind, isPaused) {
       return Object.freeze({
         id: terminal.id,
-        label: `Terminal ${terminal.number}`,
+        number: terminal.number,
         kind,
         isPaused,
       })
@@ -309,7 +308,10 @@
       target.revision += 1
       this.cancelTerminalSelection(target)
       this.recordDebugEvent("Tab unpaired.")
-      if (!target.isDetached) this.renderToolbar(target)
+      this.#onLinkRemoved({
+        kind: "manual",
+        target,
+      })
       this.#forgetUnreferencedTerminal(terminal)
     }
 

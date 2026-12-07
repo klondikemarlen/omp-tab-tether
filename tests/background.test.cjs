@@ -442,9 +442,10 @@ test("a stale PR URL cannot select its natural terminal before Firefox reports n
   const [connection] = firefox.connections
   firefox.selectTab(2)
   await setImmediate()
+  const beforeCurrentSelection = connection.sent.length
   firefox.selectTab(1)
   await setImmediate()
-  const selectionWithCurrentUrl = connection.sent.at(-1)
+  const currentSelections = connection.sent.slice(beforeCurrentSelection).filter(({ type }) => type.startsWith("select"))
   firefox.selectTab(2)
   await setImmediate()
   const beforeSelection = connection.sent.length
@@ -455,14 +456,14 @@ test("a stale PR URL cannot select its natural terminal before Firefox reports n
   await setImmediate()
 
   // Assert
-  assert.deepEqual(selectionWithCurrentUrl, {
-    type: "select",
-    id: pairId,
-  })
-  const staleSelection = connection.sent.slice(beforeSelection).some(({ id, type }) => {
-    return id === pairId && type === "select"
-  })
-  assert.equal(staleSelection, false)
+  assert.deepEqual(currentSelections, [
+    {
+      type: "select",
+      id: pairId,
+    },
+  ])
+  const staleSelections = connection.sent.slice(beforeSelection).filter(({ type }) => type.startsWith("select"))
+  assert.deepEqual(staleSelections, [])
 })
 
 test("a queued Firefox activation follows the tab's direct link, not a replacement PR's links", async () => {
@@ -481,6 +482,7 @@ test("a queued Firefox activation follows the tab's direct link, not a replaceme
   connection.receive.emit("reverse-ready", secondTerminal)
   firefox.selectTab(3)
   const resumeLookup = firefox.pauseLookup(1)
+  const beforeSelection = connection.sent.length
   firefox.selectTab(1)
   await setImmediate()
 
@@ -488,10 +490,12 @@ test("a queued Firefox activation follows the tab's direct link, not a replaceme
   resumeLookup()
   await setImmediate()
 
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "select",
-    id: firstTerminal,
-  })
+  assert.deepEqual(connection.sent.slice(beforeSelection), [
+    {
+      type: "select",
+      id: firstTerminal,
+    },
+  ])
 })
 
 test("a tab's opt-out survives navigation and restores the same pair only when re-enabled", async () => {
@@ -894,13 +898,16 @@ test("pausing a Firefox tab suppresses all its routing without disabling a share
   connection.receive.emit("reverse-ready", terminalY)
 
   assert.equal(await firefox.toggleTether(1, false), true)
+  const beforeSharedSelection = connection.sent.length
   firefox.selectTab(2)
   await setImmediate()
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "select-group",
-    id: terminalX,
-    siblings: [],
-  })
+  assert.deepEqual(connection.sent.slice(beforeSharedSelection), [
+    {
+      type: "select-group",
+      id: terminalX,
+      siblings: [],
+    },
+  ])
 
   const beforeSelection = connection.sent.length
   firefox.selectTab(1)
@@ -930,9 +937,12 @@ test("a verified terminal selection skips a paused edge after its tab is re-enab
   assert.equal(await firefox.toggleTether(1, true), true)
   assert.equal(firefox.getPopupState(1).links[0].isPaused, true)
 
+  const beforeVerification = connection.sent.length
   connection.chooseTerminal(terminalX)
   await setImmediate()
-  const proof = connection.sent.at(-1)
+  const verificationFrames = connection.sent.slice(beforeVerification)
+  assert.equal(verificationFrames.length, 1)
+  const [proof] = verificationFrames
   assert.equal(proof.type, "verify-selection")
   assert.equal(proof.id, terminalX)
   assert.deepEqual(firefox.activations, [])
@@ -954,10 +964,13 @@ test("a verified terminal restore remembers that terminal for the restored tab",
   connection.receive.emit("reverse-ready", terminalX)
   connection.receive.emit("reverse-ready", terminalY)
 
+  const beforeVerification = connection.sent.length
   firefox.selectTab(2)
   connection.chooseTerminal(terminalX)
   await setImmediate()
-  const proof = connection.sent.at(-1)
+  const verificationFrames = connection.sent.slice(beforeVerification)
+  assert.equal(verificationFrames.length, 1)
+  const [proof] = verificationFrames
   assert.equal(proof.type, "verify-selection")
   assert.equal(proof.id, terminalX)
   connection.receive.emit("selection-verified", terminalX, {
@@ -995,14 +1008,17 @@ test("a later manual terminal selection changes a tab's preference without natur
   connection.chooseTerminal(firstTerminal)
   await setImmediate()
 
+  const beforeSelection = connection.sent.length
   firefox.selectTab(2)
   firefox.selectTab(1)
   await setImmediate()
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "select-group",
-    id: firstTerminal,
-    siblings: [secondTerminal],
-  })
+  assert.deepEqual(connection.sent.slice(beforeSelection), [
+    {
+      type: "select-group",
+      id: firstTerminal,
+      siblings: [secondTerminal],
+    },
+  ])
   assert.equal(connection.sent.some(({ type }) => type === "observe"), false)
 })
 
@@ -1017,6 +1033,7 @@ test("removing one terminal preserves the other link's label and invalidates the
   assert.deepEqual(linkIds(firefox, 1), [secondTerminal])
   assert.equal(firefox.getPopupState(1).links[0].label, links[1].label)
   assert.equal(await firefox.removeTerminalLink(1, secondTerminal, actionToken), false)
+  assert.deepEqual(Array.from(firefox.getPopupState(1).links), [links[1]])
 })
 
 test("routing more than 64 siblings keeps every linked terminal eligible to remain visible", async () => {
@@ -1473,6 +1490,7 @@ test("a deferred automatic echo neither cancels newer Firefox intent nor updates
   await setImmediate()
   firefox.selectTab(4)
 
+  const beforeSelection = connection.sent.length
   const deliverEcho = firefox.pauseAutomaticActivationEvent()
   connection.chooseTerminal(secondTerminal)
   await setImmediate()
@@ -1482,10 +1500,12 @@ test("a deferred automatic echo neither cancels newer Firefox intent nor updates
   deliverEcho()
   resumeLookup()
   await setImmediate()
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "select",
-    id: firstTerminal,
-  })
+  assert.deepEqual(connection.sent.slice(beforeSelection), [
+    {
+      type: "select",
+      id: firstTerminal,
+    },
+  ])
 
   firefox.selectTab(4)
   connection.chooseTerminal(firstTerminal)
@@ -2073,15 +2093,18 @@ test("a foreground commit tab keeps the manual selection made before Firefox rep
   connection.receive.emit("reverse-ready", terminal)
   const commitUrl = `${firstPr}/commits/${firstHeadSha}`
 
+  const beforeSelection = connection.sent.length
   const commitTab = prTab(3, "about:blank")
   firefox.openTab(commitTab, 1)
   firefox.selectTab(3)
   firefox.navigate(3, commitUrl)
   await setImmediate()
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "select",
-    id: terminal,
-  })
+  assert.deepEqual(connection.sent.slice(beforeSelection), [
+    {
+      type: "select",
+      id: terminal,
+    },
+  ])
 
   firefox.selectTab(2)
   connection.chooseTerminal(terminal)
