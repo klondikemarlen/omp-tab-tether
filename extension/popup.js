@@ -12,9 +12,11 @@ const pairingHint = document.getElementById("pairing-hint")
 const tetherAction = document.getElementById("tether-action")
 const tetherHint = document.getElementById("tether-hint")
 const pairingFeedback = document.getElementById("pairing-feedback")
+const manualTerminalList = document.getElementById("manual-terminals")
+const naturalTerminalList = document.getElementById("natural-terminals")
 const terminalLists = {
-  manual: document.getElementById("manual-terminals"),
-  natural: document.getElementById("natural-terminals"),
+  manual: manualTerminalList,
+  natural: naturalTerminalList,
 }
 const terminalRows = new Map()
 const naturalPairingStatus = document.getElementById("natural-pairing-status")

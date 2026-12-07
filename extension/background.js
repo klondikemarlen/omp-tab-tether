@@ -343,7 +343,6 @@ function observeManualTab(tab, target) {
       windowId: tab.windowId,
       viewId: ++viewSequence,
       revision: 0,
-      manualOrder: 0,
       links: new Map(),
       pausedNaturalLinks: new Set(),
       isDetached: false,
@@ -393,6 +392,7 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
       manualTab,
       viewId: ++viewSequence,
       revision: 0,
+      firefoxSelectionOrder: 0,
       isDetached: false,
     }
     group.views.add(target)
@@ -987,7 +987,6 @@ function armTarget(target) {
   const pairingTimeoutMs = pairingTimeoutSeconds * 1000
   const deadline = performance.now() + pairingTimeoutMs
   const timer = setTimeout(() => expireTarget(id), pairingTimeoutMs)
-  target.manualOrder = ++manualSequence
   target.didExpire = false
   pending = {
     id,
@@ -1104,23 +1103,57 @@ function connectHost() {
 }
 
 function sendToHost(type, id) {
-  postToHost({
+  return postToHost({
     type,
     id,
   })
 }
 
 function postToHost(message) {
-  if (!port) return
+  if (!port) return false
 
   const connection = port
   try {
     connection.postMessage(message)
+    return port === connection
   } catch {
     recordDebugEvent("Could not send a message to the Ptyxis helper.")
     resetConnection()
     connection.disconnect()
+    return false
   }
+}
+
+function requestNativeTerminalSelection(id, candidateCount, candidates) {
+  if (!port) return false
+  if (!isGroupSelectionReady && candidateCount > 1) return false
+  if (!isSharedArmingReady && candidateCount > terminalSiblingsPerFrame + 1) return false
+
+  recordDebugEvent("Requested selection of the paired Ptyxis tab.")
+  if (!isGroupSelectionReady) return sendToHost("select", id)
+
+  let siblings = []
+  for (const candidate of candidates) {
+    if (candidate.id === id) continue
+
+    if (siblings.length === terminalSiblingsPerFrame) {
+      const sent = postToHost({
+        type: "select-siblings",
+        id,
+        siblings,
+      })
+      if (!sent) return false
+
+      siblings = []
+    }
+    siblings.push(candidate.id)
+  }
+
+  return postToHost({
+    type: "select-group",
+    id,
+    siblings,
+  })
 }
 
 function resetConnection() {
@@ -1243,7 +1276,6 @@ function handleHostMessage(message) {
 
   if (type === "selected") {
     terminalSelectionTarget = null
-    terminal.manualOrder = ++manualSequence
     showPairedTab(terminal)
   } else if (type === "reverse-ready") {
     terminal.reverseReady = true
@@ -1266,7 +1298,7 @@ async function finishPairing(request, existing) {
   request.isCheckingView = true
   terminalSelectionTarget = null
   selectionVersion += 1
-  const manualOrder = ++manualSequence
+  const pairingOrder = ++manualSequence
   const { id, target } = request
   const tab = await readLiveTab(target)
   if (pending !== request) return
@@ -1286,11 +1318,12 @@ async function finishPairing(request, existing) {
 
   clearPending()
   const terminal = existing ?? registerTerminal(id, Boolean(request.reverseReady))
-  if (terminal.manualOrder < manualOrder) terminal.manualOrder = manualOrder
   if (!target.links.has(terminal.id)) {
     target.links.set(terminal.id, {
       terminal,
       isPaused: false,
+      firefoxSelectionOrder: pairingOrder,
+      terminalSelectionOrder: pairingOrder,
     })
     terminal.manualTabs.add(target)
     target.revision += 1
@@ -1327,7 +1360,7 @@ function registerTerminal(id, reverseReady) {
     manualTabs: new Set(),
     reverseReady,
     number: ++terminalNumber,
-    manualOrder: 0,
+    naturalTerminalOrder: 0,
   }
   terminalsById.set(id, terminal)
   return terminal
@@ -1392,50 +1425,40 @@ function* linkedTerminals(target, {
 
 function selectTerminalForView(target, naturalGroup) {
   let preferred = null
+  let preferredOrder = 0
   let candidateCount = 0
   const options = {
     naturalGroup,
   }
   for (const terminal of linkedTerminals(target, options)) {
     candidateCount += 1
-    if (terminal.reverseReady && (!preferred || terminal.manualOrder > preferred.manualOrder)) {
+    if (!terminal.reverseReady) continue
+
+    const order = terminalSelectionOrder(target, terminal, naturalGroup)
+    if (!preferred || order > preferredOrder) {
       preferred = terminal
+      preferredOrder = order
     }
   }
 
   if (!preferred) return
-  if (!isGroupSelectionReady && candidateCount > 1) return
-  if (!isSharedArmingReady && candidateCount > terminalSiblingsPerFrame + 1) return
 
-  terminalSelectionTarget = target
-  recordDebugEvent("Requested selection of the paired Ptyxis tab.")
-  if (!isGroupSelectionReady) {
-    sendToHost("select", preferred.id)
-    return
+  const sent = requestNativeTerminalSelection(
+    preferred.id,
+    candidateCount,
+    linkedTerminals(target, options),
+  )
+  if (sent) terminalSelectionTarget = target
+}
+
+function terminalSelectionOrder(target, terminal, naturalGroup) {
+  let order = 0
+  const link = target.links.get(terminal.id)
+  if (link && !link.isPaused) order = link.terminalSelectionOrder
+  if (naturalGroup && terminal.group === naturalGroup && !target.pausedNaturalLinks.has(terminal.id)) {
+    order = Math.max(order, terminal.naturalTerminalOrder)
   }
-
-  let siblings = []
-  for (const terminal of linkedTerminals(target, options)) {
-    if (terminal === preferred) continue
-
-    if (siblings.length === terminalSiblingsPerFrame) {
-      postToHost({
-        type: "select-siblings",
-        id: preferred.id,
-        siblings,
-      })
-      if (!port) return
-
-      siblings = []
-    }
-    siblings.push(terminal.id)
-  }
-
-  postToHost({
-    type: "select-group",
-    id: preferred.id,
-    siblings,
-  })
+  return order
 }
 
 function followManualFirefoxView(tab, view = eligibleTabs.get(tab.id)) {
@@ -1444,7 +1467,12 @@ function followManualFirefoxView(tab, view = eligibleTabs.get(tab.id)) {
 
   const naturalGroup = naturalGroupForView(tab, view)
 
-  target.manualOrder = ++manualSequence
+  const order = ++manualSequence
+  for (const link of target.links.values()) {
+    if (!link.isPaused) link.firefoxSelectionOrder = order
+  }
+  if (naturalGroup) view.firefoxSelectionOrder = order
+
   if (target.links.size || naturalGroup?.links.size) {
     selectTerminalForView(target, naturalGroup)
   } else if (naturalGroup) {
@@ -1566,9 +1594,18 @@ async function handleTabActivation({ tabId, windowId }) {
 async function showPairedTab(terminal) {
   const version = ++selectionVersion
   pendingBrowserRestore = null
+  const order = ++manualSequence
+  if (terminal.group) terminal.naturalTerminalOrder = order
+
   const selectedView = await readLastFocusedFirefoxView()
-  if (!isCurrentTerminalSelection(terminal, version)) return
-  if (!shouldRestoreFirefoxView(selectedView, terminal)) return
+  if (!selectedView || selectedView.incognito || !isCurrentTerminalSelection(terminal, version)) return
+
+  const visibleLink = visibleDirectLink(selectedView, terminal)
+  if (visibleLink) {
+    visibleLink.terminalSelectionOrder = order
+    return
+  }
+  if (hasVisibleNaturalLink(selectedView, terminal)) return
 
   const { windowId } = selectedView
   lastFirefoxWindowId = windowId
@@ -1576,7 +1613,9 @@ async function showPairedTab(terminal) {
   if (terminal.group && firefoxContext(selectedView) === terminal.group.context) {
     for (const view of terminal.group.views) preferredViews.push(view)
   }
-  preferredViews.sort((left, right) => manualOrder(right) - manualOrder(left))
+  preferredViews.sort((left, right) =>
+    firefoxSelectionOrder(right, terminal) - firefoxSelectionOrder(left, terminal),
+  )
 
   for (const target of preferredViews) {
     if (!isLinkedBrowserTarget(target, terminal)) continue
@@ -1592,7 +1631,7 @@ async function showPairedTab(terminal) {
     if (tab.active || terminalActivations.has(tab.id)) return
 
     if (isGroupSelectionReady) {
-      requestVerifiedBrowserRestore(terminal, target, windowId, version)
+      requestVerifiedBrowserRestore(terminal, target, windowId, version, order)
       return
     }
 
@@ -1610,7 +1649,13 @@ async function showPairedTab(terminal) {
       isLinkedBrowserTarget(target, terminal) &&
       tabMatchesTarget(tab, target)
     ) {
-      await activatePairedView(target)
+      await activatePairedView({
+        terminal,
+        target,
+        version,
+        revision,
+        order,
+      })
     }
     return
   }
@@ -1631,8 +1676,10 @@ async function readLastFocusedFirefoxView() {
   }
 }
 
-function manualOrder(target) {
-  return (target.manualTab ?? target).manualOrder
+function firefoxSelectionOrder(target, terminal) {
+  if (target.group) return target.firefoxSelectionOrder
+
+  return target.links.get(terminal.id).firefoxSelectionOrder
 }
 
 function isLinkedBrowserTarget(target, terminal) {
@@ -1645,30 +1692,40 @@ function isLinkedBrowserTarget(target, terminal) {
   return link && !link.isPaused
 }
 
+function visibleDirectLink(tab, terminal) {
+  const target = manualTabs.get(tab.id)
+  if (!target || !isLinkedBrowserTarget(target, terminal) || !tabMatchesTarget(tab, target)) {
+    return null
+  }
+  return target.links.get(terminal.id)
+}
+
+function hasVisibleNaturalLink(tab, terminal) {
+  const { group } = terminal
+  if (!group || disabledTabs.has(tab.id) || manualTabs.get(tab.id)?.pausedNaturalLinks.has(terminal.id)) {
+    return false
+  }
+  return firefoxContext(tab) === group.context && resolvePullRequest(tab) === group.pullRequest
+}
+
 function shouldRestoreFirefoxView(tab, terminal, target) {
   if (!tab || tab.incognito) return false
   if (target?.group && firefoxContext(tab) !== target.group.context) return false
 
-  const manualTab = manualTabs.get(tab.id)
-  if (manualTab && isLinkedBrowserTarget(manualTab, terminal) && tabMatchesTarget(tab, manualTab)) {
-    return false
-  }
-  const { group } = terminal
-  if (!group || disabledTabs.has(tab.id) || manualTab?.pausedNaturalLinks.has(terminal.id)) return true
-
-  return firefoxContext(tab) !== group.context || resolvePullRequest(tab) !== group.pullRequest
+  return !visibleDirectLink(tab, terminal) && !hasVisibleNaturalLink(tab, terminal)
 }
 
 function isCurrentTerminalSelection(terminal, version) {
   return selectionVersion === version && terminalsById.get(terminal.id) === terminal
 }
 
-function requestVerifiedBrowserRestore(terminal, target, windowId, version) {
+function requestVerifiedBrowserRestore(terminal, target, windowId, version, order) {
   pendingBrowserRestore = {
     terminal,
     target,
     windowId,
     version,
+    order,
     revision: target.revision,
     deadline: performance.now() + browserSelectionProofMs,
   }
@@ -1710,7 +1767,7 @@ async function finishVerifiedBrowserRestore(id, visit) {
 
   // The helper just confirmed this exact terminal still owns keyboard focus.
   // Firefox's own focus snapshots can disagree with the compositor.
-  await activatePairedView(target)
+  await activatePairedView(restore)
 }
 
 async function isFirefoxWindowFocused(windowId) {
@@ -1723,7 +1780,7 @@ async function isFirefoxWindowFocused(windowId) {
   }
 }
 
-async function activatePairedView(target) {
+async function activatePairedView({ terminal, target, version, revision, order }) {
   const { tabId, windowId } = target
   if (terminalActivations.has(tabId)) return
 
@@ -1745,6 +1802,16 @@ async function activatePairedView(target) {
       }
     }
     recordDebugEvent("Could not select the paired Firefox tab.")
+    return
+  }
+
+  if (
+    !target.group &&
+    isCurrentTerminalSelection(terminal, version) &&
+    target.revision === revision &&
+    isLinkedBrowserTarget(target, terminal)
+  ) {
+    target.links.get(terminal.id).terminalSelectionOrder = order
   }
 }
 

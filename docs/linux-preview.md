@@ -14,6 +14,8 @@ The package owns the native host, Firefox system manifest, and `/usr/share/omp-t
 
 ## Pair tabs in Firefox
 
+Check the add-on version in `about:addons` and the helper version with `dpkg-query -W omp-tab-tether`. With 0.7.0, pair from a GitHub pull request. Pairing a localhost page or sharing a terminal across unrelated Firefox tabs requires 0.8.0 of **both** components. If Mozilla still offers an older version, use the matching preview from the helper as described below.
+
 1. Open [OMP Tab Tether on Firefox Add-ons](https://addons.mozilla.org/firefox/addon/omp-tab-tether/) to install the extension. If it’s already installed, skip to step 2. To use the unsigned preview instead, open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `tab-tether.xpi`. If sandboxed Firefox cannot see the packaged path, copy the XPI to a new directory it can read:
 
    ```sh
