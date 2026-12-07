@@ -48,9 +48,13 @@ Links and preferences belong to the current session, not your Git history. Resta
 
 ### Troubleshoot a pair
 
-If OMP started on `main`, its session can [still report `main`](https://github.com/klondikemarlen/omp-tab-tether/issues/33) even after the agent edits the PR worktree. Revisiting the two tabs won’t fix a checkout mismatch. Choose **Pair with terminal** to link them without restarting OMP.
+Open **OMP Tab Tether → Enable debug logging** before trying the pair. Select the public PR, select its Ptyxis terminal, then reopen the panel. With the 0.8.1 add-on and helper, look for the latest message after **PR checked**:
 
-Open the toolbar panel and choose **Enable debug logging**. Repeat the action, then reopen the panel to see recent events. Use **Copy debug log** if you want to share them. Logging is off by default, stays in memory, and clears when disabled or when the extension restarts. The log does not include PR names, URLs, terminal text, or keystrokes. Nothing is sent automatically.
+- **No OMP session reported terminal focus:** check that Tab Tether’s OMP plugin is installed, start a fresh OMP session in Ptyxis, then switch away from and back to it.
+- **No reported checkout matches:** check the session’s worktree, branch and pushed commit against the PR head. Repeating visits won’t fix a checkout mismatch. If several sessions match, use **Pair with terminal** instead.
+- **First matching visit recorded:** the first visit deliberately moves nothing. Return to the same PR and terminal on a separate visit.
+
+Use **Copy debug log** to share it if needed. Logging is off by default, stays in memory, and clears when disabled or when the extension restarts. It contains no PR names, paths, URLs, terminal text or keystrokes. Nothing is sent automatically.
 
 ## What crosses the boundary
 

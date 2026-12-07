@@ -1964,6 +1964,44 @@ test("when the user opts out of natural pairing, Firefox stays off across a rest
   assert.equal(reopenedAfterOptOut.connections.length, 0)
 })
 
+test("the debug log explains the current natural visit without exposing helper payloads", async () => {
+  const issueTab = prTab(1, nonPr)
+  const pullRequestTab = prTab(2, firstPr)
+  const firefox = await openFirefox([issueTab, pullRequestTab], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  firefox.selectTab(pullRequestTab.id)
+  await setImmediate()
+  const [connection] = firefox.connections
+  const { id, visit } = connection.sent.at(-1)
+
+  connection.receive.emit("learning-status", id, {
+    visit,
+    reason: "first-visit-credited",
+  })
+  firefox.enableDebugLogging()
+  const initialLog = firefox.getPopupState(pullRequestTab.id).debugLog
+  connection.receive.emit("learning-status", id, {
+    visit: visit - 1,
+    reason: "no-matching-checkout",
+  })
+  connection.receive.emit("learning-status", id, {
+    visit,
+    reason: "/private/checkout",
+  })
+  assert.equal(firefox.getPopupState(pullRequestTab.id).debugLog, initialLog)
+
+  connection.receive.emit("learning-status", id, {
+    visit,
+    reason: "no-matching-checkout",
+    path: "/private/checkout",
+  })
+  const log = firefox.getPopupState(pullRequestTab.id).debugLog
+  assert.match(log, /No reported checkout matches the public PR/)
+  assert.doesNotMatch(log, /private|First matching visit recorded|pair-\d/)
+})
+
 test("two separate browser visits can link an exact public fork head without moving either view", async () => {
   // Arrange
   const issueTab = prTab(1, nonPr)

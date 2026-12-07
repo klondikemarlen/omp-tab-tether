@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.8.1
+
+- The opt-in Firefox debug log now explains why a natural pair is waiting or was refused, and when the first matching visit counted.
+
 ## 0.8.0
 
 - Manually link Firefox tabs, including localhost pages, with multiple Ptyxis terminals. Several Firefox tabs can share one terminal without sharing all their links. No PR, new site permission, or OMP plugin is needed for manual pairing.
