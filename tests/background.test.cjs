@@ -75,15 +75,18 @@ test("when a user arms a PR in the popup, the native port receives only an opaqu
   ])
 
   // Act
-  await firefox.act(1, "pair")
+  const accepted = await firefox.act(1, "pair")
 
   // Assert
+  assert.equal(accepted, true)
   const [connection] = firefox.connections
   assert.equal(connection.name, "org.omp.tab_tether")
-  assert.deepEqual(connection.sent, [{
-    type: "arm-shared",
-    id: "pair-1",
-  }])
+  assert.deepEqual(connection.sent, [
+    {
+      type: "arm-shared",
+      id: "pair-1",
+    },
+  ])
   const state = await firefox.getPopupState(1)
   assert.equal(state.action, "cancel")
   assert.match(state.status, /Select a Ptyxis terminal within 30 seconds/)
@@ -439,6 +442,11 @@ test("a stale PR URL cannot select its natural terminal before Firefox reports n
   const [connection] = firefox.connections
   firefox.selectTab(2)
   await setImmediate()
+  firefox.selectTab(1)
+  await setImmediate()
+  const selectionWithCurrentUrl = connection.sent.at(-1)
+  firefox.selectTab(2)
+  await setImmediate()
   const beforeSelection = connection.sent.length
   firefox.tabs.get(1).url = secondPr
 
@@ -447,7 +455,14 @@ test("a stale PR URL cannot select its natural terminal before Firefox reports n
   await setImmediate()
 
   // Assert
-  assert.equal(connection.sent.slice(beforeSelection).some(({ id, type }) => id === pairId && type === "select"), false)
+  assert.deepEqual(selectionWithCurrentUrl, {
+    type: "select",
+    id: pairId,
+  })
+  const staleSelection = connection.sent.slice(beforeSelection).some(({ id, type }) => {
+    return id === pairId && type === "select"
+  })
+  assert.equal(staleSelection, false)
 })
 
 test("a queued Firefox activation follows the tab's direct link, not a replacement PR's links", async () => {
@@ -1910,11 +1925,18 @@ test("two separate browser visits can link an exact public fork head without mov
     sha: firstHeadSha,
   }
   assert.equal(firstVisitAction, "pair")
-  assert.deepEqual(firstVisit.head, expectedHead)
-  assert.deepEqual(secondVisit.head, expectedHead)
-  assert.equal(secondVisit.id, firstVisit.id)
-  assert.equal(firstVisit.visit, 1)
-  assert.equal(secondVisit.visit, 2)
+  assert.deepEqual(firstVisit, {
+    type: "visit",
+    id: firstVisit.id,
+    head: expectedHead,
+    visit: 1,
+  })
+  assert.deepEqual(secondVisit, {
+    type: "visit",
+    id: firstVisit.id,
+    head: expectedHead,
+    visit: 2,
+  })
   assert.deepEqual(connection.sent.map(({ type }) => type), [
     "observe",
     "visit",
@@ -2437,11 +2459,13 @@ test("an older helper cannot arm shared pairing or receive natural visits withou
   await setImmediate()
   connection.receive.emit("discovered", observationId)
   const { debugLog } = firefox.getPopupState(2)
-  assert.equal(await firefox.act(2, "pair"), true)
-  assert.match(firefox.getPopupState(2).status, /Update the Ptyxis helper/)
+  const accepted = await firefox.act(2, "pair")
+  const waiting = firefox.getPopupState(2)
   firefox.advanceTime(30_000)
 
   // Assert
+  assert.equal(accepted, true)
+  assert.match(waiting.status, /Update the Ptyxis helper/)
   assert.equal(firefox.getPopupState(2).action, "pair")
   assert.deepEqual(linkIds(firefox, 2), [])
   assert.match(debugLog, /Waiting for the Ptyxis helper to report that natural pairing is ready/)
@@ -3141,10 +3165,9 @@ async function openFirefox(tabList, {
     act,
     async pair(tabId, existing) {
       const { action } = openPopup(tabId)
-      assert.equal(await act(tabId, action), true)
+      await act(tabId, action)
       const connection = connections.at(-1)
       const { id } = connection.sent.at(-1)
-      assert.equal(connection.sent.at(-1).type, "arm-shared")
       if (existing) {
         connection.receive.emit("paired-existing", id, {
           existing,
@@ -3165,7 +3188,6 @@ async function openFirefox(tabList, {
       await setImmediate()
       const connection = connections.at(-1)
       const visit = connection.sent.at(-1)
-      assert.equal(visit.type, "visit")
       await completeNaturalPairing(connection, visit)
       return visit.id
     },

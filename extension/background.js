@@ -15,7 +15,6 @@ const naturalPairingPermission = {
 }
 const nativeHost = "org.omp.tab_tether"
 const groupSelectionCapability = "00000000-0000-4000-8000-000000000000"
-const terminalSiblingsPerFrame = 64
 const browserSelectionProofMs = 500
 const pairingTimeoutSeconds = 30
 const consentPromptTimeoutMs = 120_000
@@ -538,21 +537,24 @@ function getPopupState(tabId) {
     }
     const group = eligibleTabs.get(tabId)?.group
     for (const terminal of group?.links.values() ?? []) {
+      const isPaused = target.pausedNaturalLinks.has(terminal.id)
       links.push({
         id: terminal.id,
         label: `Terminal ${terminal.number}`,
         kind: "natural",
-        isPaused: target.pausedNaturalLinks.has(terminal.id),
+        isPaused,
       })
     }
   }
+
+  const canToggleTether = Boolean(links.length || isDisabled)
   return {
     status,
     action,
     links,
     actionToken: popupActionToken(target),
     tetherEnabled: !isDisabled,
-    canToggleTether: Boolean(links.length || isDisabled),
+    canToggleTether,
     naturalPairingEnabled,
     debugEnabled,
     debugLog: getDebugLog(),
@@ -568,11 +570,17 @@ async function getPopupActionTarget(tabId, actionToken) {
   if (
     activeTab?.id !== tabId ||
     !isPopupActionTarget(target, actionToken) ||
-    !tabMatchesTarget(activeTab, target) ||
-    (view ? !tabMatchesTarget(activeTab, view) : Boolean(resolvePullRequest(activeTab)))
+    !tabMatchesTarget(activeTab, target)
   ) {
     return null
   }
+
+  if (view) {
+    if (!tabMatchesTarget(activeTab, view)) return null
+  } else if (resolvePullRequest(activeTab)) {
+    return null
+  }
+
   lastFirefoxWindowId = activeTab.windowId
   return target
 }
@@ -1124,38 +1132,6 @@ function postToHost(message) {
   }
 }
 
-function requestNativeTerminalSelection(id, candidateCount, candidates) {
-  if (!port) return false
-  if (!isGroupSelectionReady && candidateCount > 1) return false
-  if (!isSharedArmingReady && candidateCount > terminalSiblingsPerFrame + 1) return false
-
-  recordDebugEvent("Requested selection of the paired Ptyxis tab.")
-  if (!isGroupSelectionReady) return sendToHost("select", id)
-
-  let siblings = []
-  for (const candidate of candidates) {
-    if (candidate.id === id) continue
-
-    if (siblings.length === terminalSiblingsPerFrame) {
-      const sent = postToHost({
-        type: "select-siblings",
-        id,
-        siblings,
-      })
-      if (!sent) return false
-
-      siblings = []
-    }
-    siblings.push(candidate.id)
-  }
-
-  return postToHost({
-    type: "select-group",
-    id,
-    siblings,
-  })
-}
-
 function resetConnection() {
   port = null
   observationId = null
@@ -1441,12 +1417,18 @@ function selectTerminalForView(target, naturalGroup) {
     }
   }
 
-  if (!preferred) return
+  if (!preferred || !port) return
 
-  const sent = requestNativeTerminalSelection(
+  const sent = globalThis.requestNativeTerminalSelection(
     preferred.id,
     candidateCount,
     linkedTerminals(target, options),
+    {
+      isGroupSelectionReady,
+      isSharedArmingReady,
+      postToHost,
+      recordDebugEvent,
+    },
   )
   if (sent) terminalSelectionTarget = target
 }

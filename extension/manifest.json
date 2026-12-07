@@ -35,6 +35,7 @@
     "scripts": [
       "fetch-pull-request-head.js",
       "pull-request-views.js",
+      "request-native-terminal-selection.js",
       "background.js"
     ],
     "persistent": true
