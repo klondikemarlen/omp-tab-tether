@@ -2,17 +2,17 @@
 
 ## Summary
 
-Switch to a linked Ptyxis terminal tab on Linux and Firefox shows its GitHub pull request without taking keyboard focus.
+Link Firefox tabs to Ptyxis terminals on Linux. Switch between them without moving keyboard focus.
 
 ## Description
 
-Keep your place when reviewing a GitHub pull request. If Firefox is showing a commit you’re commenting on, switching to another linked terminal for that pull request leaves the commit on screen. When you return from a different pull request, Tab Tether shows the last view you chose.
+Pair your localhost preview and pull request with the same terminal, or link a second terminal to just one Firefox tab. When you switch tabs, an already visible linked tab stays on screen. Otherwise Tab Tether shows the linked tab you last chose manually.
 
 **Install the Linux helper first.** The Firefox add-on cannot switch terminals on its own. On Ubuntu 26.04, [install the `omp-tab-tether` companion package](https://github.com/klondikemarlen/omp-tab-tether/blob/main/docs/obs-apt.md#configure-apt) from the project’s Open Build Service (OBS) APT repository. You need desktop Firefox 142 or later and Ptyxis on the same Linux desktop. See the [Linux setup guide](https://github.com/klondikemarlen/omp-tab-tether/blob/main/docs/linux-preview.md) for desktop requirements, installation from source, and the extra setup for Snap or Flatpak Firefox.
 
 **Link your first terminal**
 
-1. Open the pull request in Firefox. In the **OMP Tab Tether** toolbar panel, choose **Pair with terminal**.
+1. Open the Firefox tab you want to link in a regular window. In the **OMP Tab Tether** toolbar panel, choose **Pair with terminal**.
 2. Within 30 seconds, switch to the Ptyxis tab you want to link.
 3. Reopen the panel. **Paired in both directions** means selecting either tab shows its partner without moving keyboard focus. To link a second terminal, choose **Add another terminal**.
 

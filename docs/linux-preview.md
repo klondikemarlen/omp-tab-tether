@@ -1,6 +1,6 @@
 # Connect Firefox to a Ptyxis terminal on Linux
 
-Switch between a PR's overview, diff, or commit views and its linked Ptyxis terminals. If the other app already shows that PR, it stays put. Otherwise Tab Tether returns to the last view or linked terminal you selected manually, without moving keyboard focus.
+Link the Firefox tabs and Ptyxis terminals you use together. When you switch tabs, Tab Tether leaves a linked counterpart on screen. Otherwise it shows the linked tab you last chose manually, without moving keyboard focus. An unlinked tab does nothing.
 
 ## Install the companion helper
 
@@ -22,11 +22,11 @@ The package owns the native host, Firefox system manifest, and `/usr/share/omp-t
    printf '%s\n' "$preview/tab-tether.xpi"
    ```
 
-2. Open a GitHub PR in Firefox. In the Extensions menu (or on the toolbar if pinned), open **OMP Tab Tether** and choose **Pair with terminal**.
+2. Open the Firefox tab you want to link, such as your localhost preview. In the Extensions menu (or on the toolbar if pinned), open **OMP Tab Tether** and choose **Pair with terminal**. Use a regular window, not a private one.
 3. Immediately select the intended Ptyxis terminal. The popup closes when Firefox loses focus; that's expected. You have 30 seconds. If Firefox asks to allow the native host, review the prompt and retry pairing if it expires.
-4. Reopen the popup on the same PR. **Paired in both directions** means either side can select the other. **Terminal-to-Firefox switching only** means the helper could identify the terminal but could not obtain its live selection ID. Check that the updated native host is installed, then unpair and try again.
-5. To link your test terminal as well, choose **Add another terminal** on the same PR and switch to it. Select a commit in Firefox, then switch to your test terminal: the commit stays open. If you visit another PR and return, the test terminal is preferred until you manually choose a different linked terminal.
-6. **Pause this Firefox view** excludes just this tab; **Resume this Firefox view** includes it again. To remove a terminal link, use its numbered **Unpair** button. Other terminals stay linked.
+4. Reopen the popup on the same Firefox tab. **Paired in both directions** means either side can select the other. **Terminal-to-Firefox switching only** means the helper could identify the terminal but could not obtain its live selection ID. Check that the updated native host is installed, then unpair and try again.
+5. To add your test terminal, choose **Add another terminal** and switch to it. To share just the first terminal with another Firefox tab, open that tab and pair it with the first terminal. This does not link it to your test terminal.
+6. To remove one link, use its numbered **Unpair** button. The other links remain. You can also pause and resume following for just this Firefox tab.
 
 Use commit links from the PR's **Commits** tab. URLs such as `…/pull/42/commits/<sha>` identify their PR even if opened directly. A standalone `…/commit/<sha>` can follow only if Firefox identifies it as a new tab opened from that PR in the same repository and browsing context. Pasting a commit URL does not establish a link: one commit can belong to several PRs.
 

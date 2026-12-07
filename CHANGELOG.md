@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.8.0
+
+- Manually link Firefox tabs, including localhost pages, with multiple Ptyxis terminals. Several Firefox tabs can share one terminal without sharing all their links. No PR, new site permission, or OMP plugin is needed for manual pairing.
+
 ## 0.7.0
 
 - Natural pairing now uses Tab Tether’s own OMP plugin. Update the helper and Firefox add-on, [install or update the OMP plugin](docs/linux-preview.md#let-matching-tabs-pair-automatically), and start a fresh OMP session. Manual pairing still needs no OMP plugin.
