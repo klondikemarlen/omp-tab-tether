@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict")
-const { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } = require("node:fs")
+const { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync } = require("node:fs")
 const { createConnection, createServer } = require("node:net")
 const { join } = require("node:path")
 const test = require("node:test")
@@ -8,39 +8,132 @@ const manifest = require("../package.json")
 const extension = import(join("..", manifest.omp.extensions[0]))
 const contextKey = Symbol.for("omp-worktree-status.active-worktree-context")
 
-test("the same session socket follows changes to the active worktree and a direct return to main", async (t) => {
-  const { emit, path } = await makeSession(t)
-  const main = "/checkout/main"
-  const firstWorktree = "/checkout/worktrees/clôture"
-  const secondWorktree = '/checkout/worktrees/fix "search"\nresults'
-  globalThis[contextKey] = {
-    worktree: main,
-  }
-  await emit("session_start")
-
-  assert.equal(await readResponse(path), JSON.stringify(main))
-  globalThis[contextKey] = {
-    worktree: firstWorktree,
-  }
-  assert.equal(await readResponse(path), JSON.stringify(firstWorktree))
-  globalThis[contextKey] = {
-    worktree: secondWorktree,
-  }
-  assert.equal(await readResponse(path), JSON.stringify(secondWorktree))
-  globalThis[contextKey] = {
-    worktree: main,
-  }
-  assert.equal(await readResponse(path), JSON.stringify(main))
-})
-
-test("a missing provider preserves launch cwd but a non-Git context reports null", async (t) => {
-  const { emit, path } = await makeSession(t)
+test("the main session follows successful explicit Bash directories, not child activity or unqualified Bash", async (t) => {
+  const { bash, emit, path, runtimeDir } = await makeSession(t)
+  const linked = join(runtimeDir, 'clôture "search"\nresults')
+  const sibling = join(runtimeDir, "sibling")
+  mkdirSync(linked)
+  mkdirSync(sibling)
   await emit("session_start")
 
   assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
-  globalThis[contextKey] = {
-    directory: "/outside/git",
+  bash(linked)
+  assert.equal(await readResponse(path), JSON.stringify(linked))
+
+  const child = {
+    agent: {
+      kind: "sub",
+    },
   }
+  // A child rebind can overwrite Worktree Status's process-global getter.
+  globalThis[contextKey] = {
+    worktree: sibling,
+  }
+  await emit("session_start", child)
+  bash(sibling, child)
+  await emit("session_shutdown", child)
+  bash(undefined)
+  assert.equal(await readResponse(path), JSON.stringify(linked))
+
+  bash(process.cwd())
+  assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
+})
+
+test("the endpoint ignores an asserted input cwd and failed or unfinished results", async (t) => {
+  const { bash, emit, path, runtimeDir } = await makeSession(t)
+  await emit("session_start")
+
+  const call = {
+    toolName: "bash",
+    toolCallId: "cwd-argument",
+    input: {
+      cwd: runtimeDir,
+    },
+  }
+  emit("tool_call", undefined, call)
+  emit("tool_result", undefined, call)
+  bash(runtimeDir, undefined, {
+    isError: true,
+  })
+  bash(runtimeDir, undefined, {
+    details: {
+      cwd: runtimeDir,
+      async: {
+        state: "running",
+      },
+    },
+  })
+  assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
+})
+
+for (const command of [
+  "cd ../linked && cd ../main && git status",
+  "cd -- '/checkout/worktree' && cd ../main && git status",
+  'cd "../linked with spaces"; cd ../main; git status',
+]) {
+  test(`an ambiguous chained checkout selection stays unpaired until fresh proof: ${command}`, async (t) => {
+    const { bash, emit, path, runtimeDir } = await makeSession(t)
+    await emit("session_start")
+    bash(runtimeDir)
+    assert.equal(await readResponse(path), JSON.stringify(runtimeDir))
+
+    bash(runtimeDir, undefined, {
+      input: {
+        command,
+      },
+    })
+    assert.equal(await readResponse(path), "null")
+
+    bash(process.cwd())
+    assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
+  })
+}
+
+test("an ambiguous leading cd chain without a native cwd does not keep an old selection", async (t) => {
+  const { bash, emit, path, runtimeDir } = await makeSession(t)
+  await emit("session_start")
+  bash(runtimeDir)
+
+  bash(undefined, undefined, {
+    input: {
+      command: 'cd "$LINKED" && cd ../main && git status',
+    },
+  })
+  assert.equal(await readResponse(path), "null")
+})
+
+test("a renamed checkout never claims the replacement directory before fresh selection", async (t) => {
+  const { bash, emit, path, runtimeDir } = await makeSession(t)
+  const linked = join(runtimeDir, "linked")
+  const renamed = join(runtimeDir, "renamed")
+  mkdirSync(linked)
+  await emit("session_start")
+  bash(linked)
+
+  renameSync(linked, renamed)
+  mkdirSync(linked)
+  assert.equal(await readResponse(path), "null")
+  bash(renamed)
+  assert.equal(await readResponse(path), JSON.stringify(renamed))
+})
+
+test("a live workspace move resets the selected directory without waiting for another Bash call", async (t) => {
+  const { bash, emit, path, runtimeDir, session } = await makeSession(t)
+  const linked = join(runtimeDir, "linked")
+  mkdirSync(linked)
+  session.cwd = runtimeDir
+  await emit("session_start")
+  bash(linked)
+
+  session.cwd = process.cwd()
+  assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
+})
+
+test("an unsupported or unavailable shell directory cannot be paired", async (t) => {
+  const { bash, emit, path } = await makeSession(t)
+  await emit("session_start")
+  bash("skill://feature")
+
   assert.equal(await readResponse(path), "null")
 })
 
@@ -54,19 +147,31 @@ test("a headless session serves its checkout socket without registering terminal
   assert.deepEqual(readdirSync(runtimeDir), [`omp-tab-tether-${process.pid}.sock`])
 })
 
-test("session switch keeps the listener serving the new context, and shutdown removes it", async (t) => {
-  const { emit, path } = await makeSession(t)
+test("session switch keeps the listener but stops claiming the old checkout and rejects late results", async (t) => {
+  const { bash, emit, path, runtimeDir, session } = await makeSession(t)
+  const oldCheckout = join(runtimeDir, "previous")
+  mkdirSync(oldCheckout)
   await emit("session_start")
   const socketInode = lstatSync(path).ino
-  const switchedWorktree = "/checkout/switched"
-  globalThis[contextKey] = {
-    worktree: switchedWorktree,
+  bash(oldCheckout)
+  const pendingCall = {
+    toolName: "bash",
+    toolCallId: "old-pending-call",
   }
+  emit("tool_call", undefined, pendingCall)
 
+  session.id = "new-session"
+  assert.equal(await readResponse(path), "null")
   await emit("session_switch")
+  emit("tool_result", undefined, {
+    ...pendingCall,
+    details: {
+      cwd: oldCheckout,
+    },
+  })
 
   assert.equal(lstatSync(path).ino, socketInode)
-  assert.equal(await readResponse(path), JSON.stringify(switchedWorktree))
+  assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
 
   await emit("session_shutdown")
 
@@ -140,21 +245,6 @@ test("an overlong Unix socket pathname is not silently truncated", async (t) => 
   assert.deepEqual(readdirSync(longRuntimeDir), [])
 })
 
-test("an overlong worktree path yields no JSON instead of a truncated path", async (t) => {
-  const { emit, path } = await makeSession(t)
-  await emit("session_start")
-  const worktree = `/${"é".repeat(2047)}`
-  globalThis[contextKey] = {
-    worktree,
-  }
-
-  assert.equal(await readResponse(path), JSON.stringify(worktree))
-  globalThis[contextKey] = {
-    worktree: `${worktree}x`,
-  }
-  assert.equal(await readResponse(path), "")
-})
-
 async function makeSession(t) {
   const { default: worktreeEndpoint } = await extension
   const previousRuntimeDir = process.env.XDG_RUNTIME_DIR
@@ -162,7 +252,38 @@ async function makeSession(t) {
   const runtimeDir = mkdtempSync("/tmp/tab-tether-")
   const path = join(runtimeDir, `omp-tab-tether-${process.pid}.sock`)
   const handlers = new Map()
-  const emit = (event, ctx) => handlers.get(event)(undefined, ctx)
+  const session = {
+    id: "initial",
+    cwd: process.cwd(),
+  }
+  const context = {
+    agent: {
+      kind: "main",
+    },
+    sessionManager: {
+      getCwd: () => session.cwd,
+      getSessionId: () => session.id,
+    },
+  }
+  const emit = (event, contextOverrides, payload) => handlers.get(event)(payload, {
+    ...context,
+    ...contextOverrides,
+  })
+
+  function bash(cwd, contextOverrides, resultOverrides) {
+    const call = {
+      toolName: "bash",
+      toolCallId: "bash-call",
+    }
+    emit("tool_call", contextOverrides, call)
+    emit("tool_result", contextOverrides, {
+      ...call,
+      details: {
+        cwd,
+      },
+      ...resultOverrides,
+    })
+  }
 
   process.env.XDG_RUNTIME_DIR = runtimeDir
   delete globalThis[contextKey]
@@ -192,9 +313,11 @@ async function makeSession(t) {
   })
 
   return {
+    bash,
     emit,
     path,
     runtimeDir,
+    session,
   }
 }
 
