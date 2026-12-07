@@ -1964,7 +1964,8 @@ test("when the user opts out of natural pairing, Firefox stays off across a rest
   assert.equal(reopenedAfterOptOut.connections.length, 0)
 })
 
-test("the debug log explains the current natural visit without exposing helper payloads", async () => {
+test("when the helper reports a visit decision, the log shows only safe messages for the current attempt", async () => {
+  // Arrange
   const issueTab = prTab(1, nonPr)
   const pullRequestTab = prTab(2, firstPr)
   const firefox = await openFirefox([issueTab, pullRequestTab], {
@@ -1976,6 +1977,7 @@ test("the debug log explains the current natural visit without exposing helper p
   const [connection] = firefox.connections
   const { id, visit } = connection.sent.at(-1)
 
+  // Act
   connection.receive.emit("learning-status", id, {
     visit,
     reason: "first-visit-credited",
@@ -1990,7 +1992,7 @@ test("the debug log explains the current natural visit without exposing helper p
     visit,
     reason: "/private/checkout",
   })
-  assert.equal(firefox.getPopupState(pullRequestTab.id).debugLog, initialLog)
+  const logAfterIgnoredMessages = firefox.getPopupState(pullRequestTab.id).debugLog
 
   connection.receive.emit("learning-status", id, {
     visit,
@@ -1998,6 +2000,9 @@ test("the debug log explains the current natural visit without exposing helper p
     path: "/private/checkout",
   })
   const log = firefox.getPopupState(pullRequestTab.id).debugLog
+
+  // Assert
+  assert.equal(logAfterIgnoredMessages, initialLog)
   assert.match(log, /No reported checkout matches the public PR/)
   assert.doesNotMatch(log, /private|First matching visit recorded|pair-\d/)
 })

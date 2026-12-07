@@ -8,23 +8,27 @@ const manifest = require("../package.json")
 const extension = import(join("..", manifest.omp.extensions[0]))
 const contextKey = Symbol.for("omp-worktree-status.active-worktree-context")
 
-test("the main session follows successful explicit Bash directories, not child activity or unqualified Bash", async (t) => {
+test("when the main session selects directories with Bash, child and unqualified commands leave the selection intact", async (t) => {
+  // Arrange
   const { bash, emit, path, runtimeDir } = await makeSession(t)
   const linked = join(runtimeDir, 'clôture "search"\nresults')
   const sibling = join(runtimeDir, "sibling")
   mkdirSync(linked)
   mkdirSync(sibling)
-  await emit("session_start")
-
-  assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
-  bash(linked)
-  assert.equal(await readResponse(path), JSON.stringify(linked))
 
   const child = {
     agent: {
       kind: "sub",
     },
   }
+  await emit("session_start")
+
+  // Act / Assert
+  assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
+
+  bash(linked)
+  assert.equal(await readResponse(path), JSON.stringify(linked))
+
   // A child rebind can overwrite Worktree Status's process-global getter.
   globalThis[contextKey] = {
     worktree: sibling,
@@ -39,10 +43,9 @@ test("the main session follows successful explicit Bash directories, not child a
   assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
 })
 
-test("the endpoint ignores an asserted input cwd and failed or unfinished results", async (t) => {
+test("when Bash only asserts an input cwd or fails or is still running, the endpoint keeps the launch directory", async (t) => {
+  // Arrange
   const { bash, emit, path, runtimeDir } = await makeSession(t)
-  await emit("session_start")
-
   const call = {
     toolName: "bash",
     toolCallId: "cwd-argument",
@@ -50,11 +53,18 @@ test("the endpoint ignores an asserted input cwd and failed or unfinished result
       cwd: runtimeDir,
     },
   }
+  await emit("session_start")
+
+  // Act / Assert
   emit("tool_call", undefined, call)
   emit("tool_result", undefined, call)
+  assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
+
   bash(runtimeDir, undefined, {
     isError: true,
   })
+  assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
+
   bash(runtimeDir, undefined, {
     details: {
       cwd: runtimeDir,
@@ -71,9 +81,12 @@ for (const command of [
   "cd -- '/checkout/worktree' && cd ../main && git status",
   'cd "../linked with spaces"; cd ../main; git status',
 ]) {
-  test(`an ambiguous chained checkout selection stays unpaired until fresh proof: ${command}`, async (t) => {
+  test(`when Bash runs the ambiguous checkout chain ${command}, the endpoint stays unpaired until a fresh selection`, async (t) => {
+    // Arrange
     const { bash, emit, path, runtimeDir } = await makeSession(t)
     await emit("session_start")
+
+    // Act / Assert
     bash(runtimeDir)
     assert.equal(await readResponse(path), JSON.stringify(runtimeDir))
 
@@ -89,10 +102,14 @@ for (const command of [
   })
 }
 
-test("an ambiguous leading cd chain without a native cwd does not keep an old selection", async (t) => {
+test("when a leading cd chain has no native cwd, the endpoint clears the previous selection", async (t) => {
+  // Arrange
   const { bash, emit, path, runtimeDir } = await makeSession(t)
   await emit("session_start")
+
+  // Act / Assert
   bash(runtimeDir)
+  assert.equal(await readResponse(path), JSON.stringify(runtimeDir))
 
   bash(undefined, undefined, {
     input: {
@@ -102,38 +119,72 @@ test("an ambiguous leading cd chain without a native cwd does not keep an old se
   assert.equal(await readResponse(path), "null")
 })
 
-test("a renamed checkout never claims the replacement directory before fresh selection", async (t) => {
+test("when a selected checkout is renamed and replaced, the endpoint reports no selection until fresh proof", async (t) => {
+  // Arrange
   const { bash, emit, path, runtimeDir } = await makeSession(t)
   const linked = join(runtimeDir, "linked")
   const renamed = join(runtimeDir, "renamed")
   mkdirSync(linked)
   await emit("session_start")
+
+  // Act / Assert
   bash(linked)
+  assert.equal(await readResponse(path), JSON.stringify(linked))
 
   renameSync(linked, renamed)
   mkdirSync(linked)
   assert.equal(await readResponse(path), "null")
+
   bash(renamed)
   assert.equal(await readResponse(path), JSON.stringify(renamed))
 })
 
-test("a live workspace move resets the selected directory without waiting for another Bash call", async (t) => {
+test("when the live workspace moves, the endpoint reports the new workspace without another Bash call", async (t) => {
+  // Arrange
   const { bash, emit, path, runtimeDir, session } = await makeSession(t)
   const linked = join(runtimeDir, "linked")
   mkdirSync(linked)
   session.cwd = runtimeDir
   await emit("session_start")
+
+  // Act / Assert
   bash(linked)
+  assert.equal(await readResponse(path), JSON.stringify(linked))
 
   session.cwd = process.cwd()
   assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
 })
 
-test("an unsupported or unavailable shell directory cannot be paired", async (t) => {
+test("when Bash selects an unsupported directory, the endpoint reports no selection", async (t) => {
+  // Arrange
   const { bash, emit, path } = await makeSession(t)
   await emit("session_start")
+
+  // Act
   bash("skill://feature")
 
+  // Assert
+  assert.equal(await readResponse(path), "null")
+})
+
+test("when a multibyte selection exceeds 4095 UTF-8 bytes, the endpoint reports null instead of a partial path", async (t) => {
+  // Arrange
+  const { bash, emit, path, runtimeDir } = await makeSession(t)
+  const nestedDirectories = Array(15).fill("é".repeat(127))
+  const parent = join(runtimeDir, ...nestedDirectories)
+  const remainingBytes = 4095 - Buffer.byteLength(parent) - 1
+  const worktree = join(parent, "x".repeat(remainingBytes))
+  mkdirSync(worktree, {
+    recursive: true,
+  })
+  await emit("session_start")
+
+  // Act / Assert
+  bash(worktree)
+  assert.equal(await readResponse(path), JSON.stringify(worktree))
+
+  // A trailing slash names the same directory but adds one byte to the selection.
+  bash(`${worktree}/`)
   assert.equal(await readResponse(path), "null")
 })
 
@@ -147,17 +198,21 @@ test("a headless session serves its checkout socket without registering terminal
   assert.deepEqual(readdirSync(runtimeDir), [`omp-tab-tether-${process.pid}.sock`])
 })
 
-test("session switch keeps the listener but stops claiming the old checkout and rejects late results", async (t) => {
+test("when the session switches, the listener stops claiming the old checkout and ignores late results", async (t) => {
+  // Arrange
   const { bash, emit, path, runtimeDir, session } = await makeSession(t)
   const oldCheckout = join(runtimeDir, "previous")
   mkdirSync(oldCheckout)
-  await emit("session_start")
-  const socketInode = lstatSync(path).ino
-  bash(oldCheckout)
   const pendingCall = {
     toolName: "bash",
     toolCallId: "old-pending-call",
   }
+  await emit("session_start")
+  const socketInode = lstatSync(path).ino
+
+  // Act / Assert
+  bash(oldCheckout)
+  assert.equal(await readResponse(path), JSON.stringify(oldCheckout))
   emit("tool_call", undefined, pendingCall)
 
   session.id = "new-session"
@@ -174,7 +229,6 @@ test("session switch keeps the listener but stops claiming the old checkout and 
   assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
 
   await emit("session_shutdown")
-
   await assert.rejects(readResponse(path), {
     code: "ENOENT",
   })

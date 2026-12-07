@@ -48,7 +48,7 @@ Links and preferences belong to the current session, not your Git history. Resta
 
 ### Troubleshoot a pair
 
-Open **OMP Tab Tether → Enable debug logging** before trying the pair. Select the public PR, select its Ptyxis terminal, then reopen the panel. With the 0.8.1 add-on and helper, look for the latest message after **PR checked**:
+Open **OMP Tab Tether → Enable debug logging** before trying the pair. Select the public PR, select its Ptyxis terminal, then reopen the panel. With the 0.8.1 add-on and helper, read the latest natural-pairing message for that attempt:
 
 - **No OMP session reported terminal focus:** check that Tab Tether’s OMP plugin is installed, start a fresh OMP session in Ptyxis, then switch away from and back to it.
 - **No reported checkout matches:** check the session’s worktree, branch and pushed commit against the PR head. Repeating visits won’t fix a checkout mismatch. If several sessions match, use **Pair with terminal** instead.
