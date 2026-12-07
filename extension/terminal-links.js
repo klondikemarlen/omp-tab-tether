@@ -26,9 +26,11 @@
     }
 
     trackManualTab(target) {
+      const manualLinks = new Map()
+      const pausedNaturalLinks = new Set()
       this.#tabEdges.set(target, {
-        manualLinks: new Map(),
-        pausedNaturalLinks: new Set(),
+        manualLinks,
+        pausedNaturalLinks,
       })
     }
 
@@ -292,8 +294,9 @@
         reverseReady,
         number,
       }
+      const manualTargets = new Set()
       this.#terminalEdges.set(terminal, {
-        manualTargets: new Set(),
+        manualTargets,
         naturalSelectionOrder: 0,
       })
       this.#terminalsById.set(id, terminal)

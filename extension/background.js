@@ -1402,7 +1402,10 @@ async function handleTabActivation({ tabId, windowId }) {
 
     lastFirefoxWindowId = windowId
     if (manualTabs.get(tabId) !== target) return
-    if (!terminalLinks.hasManualLinks(target) && (eligibleTabs.get(tabId) !== view || commitOpenings.get(tabId) !== opening)) return
+    if (!terminalLinks.hasManualLinks(target) &&
+        (eligibleTabs.get(tabId) !== view || commitOpenings.get(tabId) !== opening)) {
+      return
+    }
     if (opening && !view) {
       opening.manualVersion = version
       if (!terminalLinks.hasManualLinks(target)) return
@@ -1454,7 +1457,9 @@ async function showPairedTab(terminal) {
 
     const tab = await readLiveTab(target)
     if (!isCurrentTerminalSelection(terminal, version)) return
-    if (!tab || !isLinkedBrowserTarget(target, terminal) || !tabMatchesTarget(tab, target)) continue
+    if (!tab || !isLinkedBrowserTarget(target, terminal) || !tabMatchesTarget(tab, target)) {
+      continue
+    }
 
     if (tab.active || terminalActivations.has(tab.id)) return
 

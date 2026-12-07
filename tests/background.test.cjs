@@ -740,30 +740,45 @@ test("manual links stay on the same Firefox tab across PR and unprivileged navig
   ])
 })
 
-for (const isPaused of [false, true]) {
-  test(`a directly linked Firefox tab can learn another PR after navigation (paused: ${isPaused})`, async () => {
-    const linkedTab = prTab(1, firstPr)
-    const unrelatedTab = prTab(2, nonPr)
-    const firefox = await openFirefox([linkedTab, unrelatedTab], {
-      fetchPullRequest: () => publicPullRequestResponse("owner/other"),
-    })
-    const directId = await firefox.pair(1)
-    if (isPaused) {
-      await firefox.toggleLink(1, directId, {
-        enabled: false,
-        kind: "manual",
-      })
-    }
-    firefox.navigate(1, secondPr)
-    const naturalId = await firefox.learn(1)
-
-    const links = firefox.getPopupState(1).links
-    assert.deepEqual(Array.from(links, link => [link.kind, link.id, link.isPaused]), [
-      ["manual", directId, isPaused],
-      ["natural", naturalId, false],
-    ])
+test("learning another PR keeps the Firefox tab's enabled direct link", async () => {
+  const linkedTab = prTab(1, firstPr)
+  const unrelatedTab = prTab(2, nonPr)
+  const firefox = await openFirefox([linkedTab, unrelatedTab], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/other"),
   })
-}
+  const directId = await firefox.pair(1)
+
+  firefox.navigate(1, secondPr)
+  const naturalId = await firefox.learn(1)
+
+  const links = firefox.getPopupState(1).links
+  assert.deepEqual(Array.from(links, link => [link.kind, link.id, link.isPaused]), [
+    ["manual", directId, false],
+    ["natural", naturalId, false],
+  ])
+})
+
+test("learning another PR does not resume the Firefox tab's paused direct link", async () => {
+  const linkedTab = prTab(1, firstPr)
+  const unrelatedTab = prTab(2, nonPr)
+  const firefox = await openFirefox([linkedTab, unrelatedTab], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/other"),
+  })
+  const directId = await firefox.pair(1)
+  await firefox.toggleLink(1, directId, {
+    enabled: false,
+    kind: "manual",
+  })
+
+  firefox.navigate(1, secondPr)
+  const naturalId = await firefox.learn(1)
+
+  const links = firefox.getPopupState(1).links
+  assert.deepEqual(Array.from(links, link => [link.kind, link.id, link.isPaused]), [
+    ["manual", directId, true],
+    ["natural", naturalId, false],
+  ])
+})
 
 function linkIds(firefox, tabId) {
   return Array.from(firefox.getPopupState(tabId).links, (link) => link.id)
@@ -1029,21 +1044,24 @@ test("routing more than 64 siblings keeps every linked terminal eligible to rema
   firefox.selectTab(1)
   await setImmediate()
 
+  const firstBatch = siblings.slice(0, 64)
+  const secondBatch = siblings.slice(64, 128)
+  const finalBatch = siblings.slice(128)
   assert.deepEqual(connection.sent.slice(beforeSelection), [
     {
       type: "select-siblings",
       id: preferred,
-      siblings: siblings.slice(0, 64),
+      siblings: firstBatch,
     },
     {
       type: "select-siblings",
       id: preferred,
-      siblings: siblings.slice(64, 128),
+      siblings: secondBatch,
     },
     {
       type: "select-group",
       id: preferred,
-      siblings: siblings.slice(128),
+      siblings: finalBatch,
     },
   ])
 })
