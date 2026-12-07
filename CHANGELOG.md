@@ -5,7 +5,7 @@
 ## 0.8.1
 
 - The opt-in Firefox debug log now explains why a natural pair is waiting or was refused, and when the first matching visit counted.
-- Natural pairing tracks the checkout the main OMP agent enters with Bash, even after a subagent runs. Restart OMP after updating its plugin.
+- A main OMP session started on `main` can select its PR checkout with `cd /path/to/pr-worktree && git status`. Subagent activity no longer makes it report the launch directory instead. Restart OMP after updating its plugin.
 
 ## 0.8.0
 

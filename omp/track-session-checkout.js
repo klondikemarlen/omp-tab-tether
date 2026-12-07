@@ -60,14 +60,13 @@ export function trackSessionCheckout(omp, maxWorktreePathBytes) {
     if (event.details?.exitCode !== undefined && event.details.exitCode !== 0) return
 
     const command = event.input?.command ?? ""
+    if (!LEADING_CD.test(command)) return
+
     const cwd = event.details?.cwd
-    if (LEADING_CD.test(command) && (cwd === undefined || !hasSimpleCommandAfterCd(command))) {
+    if (cwd === undefined || !checksSelectedDirectory(command)) {
       currentSession.directory = null
       return
     }
-
-    // An unqualified command does not select a checkout.
-    if (cwd === undefined) return
 
     currentSession.directory = captureDirectory(cwd, maxWorktreePathBytes)
   }
@@ -105,18 +104,22 @@ export function trackSessionCheckout(omp, maxWorktreePathBytes) {
 
 const LEADING_CD = /^\s*cd(?:\s|$)/
 const CD_WITH_REMAINDER = /^\s*cd[ \t]+(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\[^\n]|[^\s;&|()<>'"\\])+[ \t]*(?:&&|;)[ \t]*(.+)$/s
-const SIMPLE_COMMAND = /^([\w./-]+)(?:[ \t]+[^;&|()<>\r\n`$\\]*)?$/
-const SHELL_DIRECTORY_COMMANDS = new Set(["cd", "pushd", "popd", "builtin", "command", "eval", "source", "."])
+const CHECKOUT_PROBES = new Set([
+  "pwd",
+  "git status",
+  "git status --short",
+  "git status --short --branch",
+  "git status -sb",
+  "git rev-parse HEAD",
+  "git rev-parse --show-toplevel",
+])
 
-function hasSimpleCommandAfterCd(command) {
-  // Native Bash stamps the hoisted starting directory, not where later shell
-  // commands execute. This includes a prefix injected by Worktree Status on
-  // resume. Accept only one plain command after that cd, not a shell program.
+function checksSelectedDirectory(command) {
+  // Native Bash reports where the command started. Do not treat another
+  // command's choice of repository (e.g. git -C or a nested shell) as proof.
   const remainder = CD_WITH_REMAINDER.exec(command)?.[1]
-  if (!remainder) return false
-
-  const executable = SIMPLE_COMMAND.exec(remainder.trimEnd())?.[1]
-  return executable !== undefined && !SHELL_DIRECTORY_COMMANDS.has(executable)
+  if (remainder === undefined) return false
+  return CHECKOUT_PROBES.has(remainder.trimEnd().replace(/[ \t]+/g, " "))
 }
 
 function captureDirectory(path, maxWorktreePathBytes) {

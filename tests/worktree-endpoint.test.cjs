@@ -79,6 +79,8 @@ test("when Bash only asserts an input cwd or fails or is still running, the endp
 for (const command of [
   "cd ../linked && cd ../main && git status",
   "cd ../linked && builtin cd ../main && git rev-parse --show-toplevel",
+  "cd ../linked && git -C ../main status",
+  "cd ../linked && bash -c 'cd ../main'",
   "cd -- '/checkout/worktree' && cd ../main && git status",
   'cd "../linked with spaces"; cd ../main; git status',
 ]) {
@@ -257,6 +259,9 @@ test("when the session switches, the listener stops claiming the old checkout an
   const pendingCall = {
     toolName: "bash",
     toolCallId: "old-pending-call",
+    input: {
+      command: `cd '${oldCheckout}' && git status`,
+    },
   }
   await emit("session_start")
   const socketInode = lstatSync(path).ino
@@ -377,9 +382,15 @@ async function makeSession(t) {
   })
 
   function bash(cwd, contextOverrides, resultOverrides) {
+    let command = "git status"
+    if (cwd !== undefined) command = `cd '${cwd}' && git status`
+
     const call = {
       toolName: "bash",
       toolCallId: "bash-call",
+      input: {
+        command,
+      },
     }
     emit("tool_call", contextOverrides, call)
     emit("tool_result", contextOverrides, {
