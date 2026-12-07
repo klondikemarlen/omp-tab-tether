@@ -29,6 +29,13 @@ initialize({
 })
 const ctx = {
   mode: "tui",
+  agent: {
+    kind: "main",
+  },
+  sessionManager: {
+    getCwd: () => process.cwd(),
+    getSessionId: () => "focus-test",
+  },
 }
 process.stdin.setRawMode(true)
 process.stdin.on("data", async (chunk) => {
@@ -36,7 +43,7 @@ process.stdin.on("data", async (chunk) => {
   if (command === "switch") {
     await handlers.get("session_switch")({}, ctx)
   } else if (command === "stop") {
-    await handlers.get("session_shutdown")()
+    await handlers.get("session_shutdown")({}, ctx)
   } else if (command === "peer-off") {
     process.stdout.write("\\x1b[?1004l")
   } else if (command === "exit") {
