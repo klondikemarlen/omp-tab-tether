@@ -9,7 +9,7 @@ import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import import_module
 from threading import Lock
 
@@ -149,6 +149,8 @@ class CommandDecoder:
                     raise InvalidMessage
 
                 return kind, pairing_id, None, None, tuple(siblings)
+            if kind == "arm-shared" and message.keys() == {"type", "id"} and pairing_id != GROUP_SELECT_CAPABILITY_ID:
+                return kind, pairing_id
             if kind == "cancel-select" and message.keys() == {"type", "id"} and pairing_id == GROUP_SELECT_CAPABILITY_ID:
                 return kind, pairing_id
             if kind not in ("arm", "forget", "select", "observe", "unwatch") or message.keys() != {"type", "id"}:
@@ -159,11 +161,13 @@ class CommandDecoder:
         return kind, pairing_id
 
 
-def write_event(stream, kind, pairing_id, *, visit=None, head=None):
+def write_event(stream, kind, pairing_id, *, visit=None, head=None, existing=None):
     event = {
         "type": kind,
         "id": pairing_id,
     }
+    if existing is not None:
+        event["existing"] = existing
     if visit is not None:
         event["visit"] = visit
     if head is not None:
@@ -192,6 +196,7 @@ class PendingPairing:
     deadline: float
     previous_focus: Selection | None
     needs_focus_baseline: bool
+    share_existing: bool
 
 
 @dataclass(frozen=True)
@@ -219,6 +224,7 @@ class Pairing:
     terminal: tuple[str, str]
     reverse: ReverseTarget | None
     automatic: AutomaticBinding | None = None
+    has_manual_link: bool = False
 
 
 class Pairings:
@@ -230,7 +236,7 @@ class Pairings:
         self.last_terminal = None
         self.reverse_echo = None
 
-    def arm(self, pairing_id, deadline, selection, *, needs_focus_baseline=False):
+    def arm(self, pairing_id, deadline, selection, *, needs_focus_baseline=False, share_existing=False):
         if self.pending is not None:
             self.forget(self.pending.id)
 
@@ -238,7 +244,7 @@ class Pairings:
         if selection is not None and selection.focused:
             previous_focus = selection
 
-        self.pending = PendingPairing(pairing_id, deadline, previous_focus, needs_focus_baseline)
+        self.pending = PendingPairing(pairing_id, deadline, previous_focus, needs_focus_baseline, share_existing)
         self.expire()
 
     def has_id(self, pairing_id):
@@ -365,19 +371,53 @@ class Pairings:
         if self.pending is None:
             return False
 
-        reverse = self.validate_reverse(selection.terminal, reverse)
         pairing_id = self.pending.id
-        self.pending = None
-        replaced = self.bound.get(selection.terminal)
-        if replaced is not None:
-            self.emit("forgotten", replaced.id)
+        existing = self.bound.get(selection.terminal)
+        validated_reverse = self.validate_reverse(selection.terminal, reverse)
+        if self.pending.share_existing:
+            if reverse is not None and validated_reverse is None:
+                self.forget(pairing_id)
+                return True
+            if existing is not None:
+                return self.share_pairing(selection, validated_reverse, existing)
 
-        self.bound[selection.terminal] = Pairing(pairing_id, selection.frame, selection.terminal, reverse)
+        self.pending = None
+        if existing is not None:
+            self.emit("forgotten", existing.id)
+
+        self.bound[selection.terminal] = Pairing(pairing_id, selection.frame, selection.terminal, validated_reverse)
         self.emit("paired", pairing_id)
-        if reverse is not None:
+        if validated_reverse is not None:
             self.emit("reverse-ready", pairing_id)
 
         return True
+
+    def share_pairing(self, selection, reverse, existing):
+        same_frame = selection.frame == existing.frame
+        conflicting_reverse = reverse is not None and existing.reverse is not None and reverse != existing.reverse
+        if not same_frame or conflicting_reverse:
+            self.forget(self.pending.id)
+            return True
+
+        pairing_id = self.pending.id
+        self.pending = None
+        gains_reverse = existing.reverse is None and reverse is not None
+        if gains_reverse:
+            self.bound[selection.terminal] = replace(existing, reverse=reverse)
+        elif existing.automatic is not None and not existing.has_manual_link:
+            self.bound[selection.terminal] = replace(existing, has_manual_link=True)
+
+        self.emit("paired-existing", pairing_id, existing=existing.id)
+        if gains_reverse:
+            self.emit("reverse-ready", existing.id)
+
+        return True
+
+    def discard_automatic_provenance(self, pair):
+        manual = replace(pair, automatic=None)
+        self.bound[pair.terminal] = manual
+        self.emit("natural-forgotten", manual.id)
+        return manual
 
     def permits_automatic(self, pairing_id, selection, reverse, automatic):
         if self.pending is not None or self.binding(pairing_id) is not None:
@@ -1399,13 +1439,23 @@ class NaturalPairing:
 
         eligible_siblings = []
         for pair in candidates:
-            if not self.validates_automatic_motion(pair, motion, matches):
-                self.pairings.forget(pair.id)
-                if pair is motion.pair:
+            automatic = pair.automatic
+            if automatic is not None and not same_registration(matches.get(automatic.head), automatic.registration):
+                if pair.has_manual_link and self.confirms_target(pair.reverse.owner, pair.terminal):
+                    manual = self.pairings.discard_automatic_provenance(pair)
+                    if motion.direction == "browser" and motion.verification_token is None:
+                        self.complete_motion(manual, motion.direction)
+                    # A browser request used the old link set. The browser
+                    # must reevaluate it before moving either endpoint.
                     return
+            elif self.confirms_motion_target(pair, motion):
+                if pair is not motion.pair:
+                    eligible_siblings.append(pair)
                 continue
-            if pair is not motion.pair:
-                eligible_siblings.append(pair)
+
+            self.pairings.forget(pair.id)
+            if pair is motion.pair:
+                return
 
         if motion.siblings is not None:
             self.complete_motion(motion.pair, motion.direction, siblings=eligible_siblings)
@@ -1414,12 +1464,9 @@ class NaturalPairing:
         else:
             self.complete_motion(motion.pair, motion.direction)
 
-    def validates_automatic_motion(self, pair, motion, matches):
-        automatic = pair.automatic
-        if automatic is None:
+    def confirms_motion_target(self, pair, motion):
+        if pair.automatic is None:
             return True
-        if not same_registration(matches.get(automatic.head), automatic.registration):
-            return False
         if motion.siblings is not None:
             # Group completion authenticates the preferred owner before
             # reading its live AT-SPI windows or sending the action.
@@ -1454,13 +1501,13 @@ class NativeHost:
 
     def emit(self, kind, pairing_id, **fields):
         if self.capture is not None and self.capture.pairing_id == pairing_id:
-            if kind in ("paired", "forgotten", "expired"):
+            if kind in ("paired", "paired-existing", "forgotten", "expired"):
                 self.close_capture()
 
         if kind == "forgotten":
             self.natural.discard_candidate(pairing_id)
-        if kind == "paired" and not fields:
-            pair = self.pairings.binding(pairing_id)
+        if kind == "paired-existing" or (kind == "paired" and not fields):
+            pair = self.pairings.binding(fields.get("existing", pairing_id))
             self.natural.discard_evidence(
                 lambda evidence: (
                     evidence.focus.selection.terminal == pair.terminal or evidence.focus.reverse == pair.reverse
@@ -1477,6 +1524,7 @@ class NativeHost:
         watch = GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR
         GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, watch, self.read_input, fd)
         self.emit("group-select-ready", GROUP_SELECT_CAPABILITY_ID)
+        self.emit("arm-shared-ready", GROUP_SELECT_CAPABILITY_ID)
         self.loop.run()
 
     def read_input(self, _source, _condition, fd):
@@ -1547,7 +1595,13 @@ class NativeHost:
             selection = None
             needs_focus_baseline = True
 
-        self.pairings.arm(pairing_id, deadline, selection, needs_focus_baseline=needs_focus_baseline)
+        self.pairings.arm(
+            pairing_id,
+            deadline,
+            selection,
+            needs_focus_baseline=needs_focus_baseline,
+            share_existing=kind == "arm-shared",
+        )
         if self.pairings.pending is not None:
             self.start_capture(pairing_id)
             self.pairings.expire()

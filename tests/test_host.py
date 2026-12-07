@@ -91,6 +91,15 @@ class FramingTests(unittest.TestCase):
         with self.assertRaises(InvalidMessage):
             list(CommandDecoder().feed(header))
 
+    def test_shared_arm_uses_only_an_opaque_request_id(self):
+        self.assertEqual(list(CommandDecoder().feed(native_frame("arm-shared", FIRST))), [
+            ("arm-shared", FIRST),
+        ])
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(native_frame("arm-shared", FIRST, url="https://example.org/")))
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(native_frame("arm-shared", GROUP_SELECT_CAPABILITY_ID)))
+
     def test_select_uses_the_existing_opaque_pairing_id(self):
         self.assertEqual(list(CommandDecoder().feed(native_frame("select", FIRST))), [
             ("select", FIRST),
@@ -203,6 +212,17 @@ class FramingTests(unittest.TestCase):
             "id": FIRST,
         })
 
+    def test_shared_capture_reports_only_the_request_and_canonical_ids(self):
+        stream = io.BytesIO()
+
+        write_event(stream, "paired-existing", SECOND, existing=FIRST)
+
+        self.assertEqual(json.loads(stream.getvalue()[HEADER.size:]), {
+            "type": "paired-existing",
+            "id": SECOND,
+            "existing": FIRST,
+        })
+
     def test_automatic_confirmation_events_include_the_visit_and_head(self):
         repository, branch, sha = HEAD
         stream = io.BytesIO()
@@ -227,8 +247,11 @@ class PairingTests(unittest.TestCase):
         self.now = 0
         self.pairings = Pairings(self.emit, clock=lambda: self.now)
 
-    def emit(self, kind, pairing_id):
-        self.events.append((kind, pairing_id))
+    def emit(self, kind, pairing_id, *, existing=None):
+        if existing is not None:
+            self.events.append((kind, pairing_id, existing))
+        else:
+            self.events.append((kind, pairing_id))
 
     def test_pairing_requires_current_terminal_focus(self):
         self.pairings.arm(FIRST, 30, None)
@@ -294,6 +317,103 @@ class PairingTests(unittest.TestCase):
             ("paired", FIRST),
             ("forgotten", FIRST),
             ("paired", SECOND),
+        ])
+
+    def test_shared_capture_routes_selection_and_cleanup_through_the_canonical_id(self):
+        target = ReverseTarget(OWNER, PTYXIS_A)
+        self.pairings.arm(FIRST, 30, None, share_existing=True)
+        self.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _: target)
+        self.pairings.observe(None, set(), set())
+        self.pairings.arm(SECOND, 30, None, share_existing=True)
+        self.pairings.observe(FOCUSED, {FRAME}, set())
+
+        self.pairings.forget(SECOND)
+        self.pairings.observe(None, set(), set())
+        self.pairings.observe(FOCUSED, {FRAME}, set())
+        self.pairings.remove_accessible(FRAME)
+        self.pairings.forget(FIRST)
+        self.pairings.arm(THIRD, 30, None, share_existing=True)
+        self.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _: target)
+
+        self.assertEqual(self.events, [
+            ("paired", FIRST),
+            ("reverse-ready", FIRST),
+            ("paired-existing", SECOND, FIRST),
+            ("selected", FIRST),
+            ("forgotten", FIRST),
+            ("paired", THIRD),
+            ("reverse-ready", THIRD),
+        ])
+
+    def test_shared_capture_upgrades_only_the_canonical_reverse_target(self):
+        self.pairings.arm(FIRST, 30, None, share_existing=True)
+        self.pairings.observe(FOCUSED, {FRAME}, {TERMINAL})
+        self.pairings.observe(None, set(), set())
+        self.pairings.arm(SECOND, 30, None, share_existing=True)
+        target = ReverseTarget(OWNER, PTYXIS_A)
+
+        self.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _: target)
+        self.pairings.remove_owner(OWNER.name)
+
+        self.assertEqual(self.events, [
+            ("paired", FIRST),
+            ("paired-existing", SECOND, FIRST),
+            ("reverse-ready", FIRST),
+            ("forgotten", FIRST),
+        ])
+
+    def test_shared_capture_rejects_conflicting_terminal_identity(self):
+        target = ReverseTarget(OWNER, PTYXIS_A)
+        for selection, captured in (
+            (FOCUSED, ReverseTarget(OWNER, PTYXIS_B)),
+            (Selection((BUS, "/other-frame"), TERMINAL, True), target),
+        ):
+            with self.subTest(selection=selection, captured=captured):
+                self.pairings.arm(FIRST, 30, None, share_existing=True)
+                self.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _: target)
+                self.pairings.observe(None, set(), set())
+                self.pairings.arm(SECOND, 30, None, share_existing=True)
+
+                self.pairings.observe(selection, {selection.frame}, {TERMINAL}, lambda _: captured)
+                self.pairings.observe(FOCUSED, {FRAME}, {TERMINAL})
+                self.pairings.forget(FIRST)
+
+                self.assertEqual(self.events, [
+                    ("paired", FIRST),
+                    ("reverse-ready", FIRST),
+                    ("forgotten", SECOND),
+                    ("forgotten", FIRST),
+                ])
+                self.events.clear()
+
+    def test_shared_capture_cannot_give_one_stock_tab_uuid_two_canonical_ids(self):
+        target = ReverseTarget(OWNER, PTYXIS_A)
+        self.pairings.arm(FIRST, 30, None, share_existing=True)
+        self.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _: target)
+        self.pairings.arm(SECOND, 30, FOCUSED, share_existing=True)
+
+        self.pairings.observe(OTHER_FOCUSED, set(), {OTHER_TERMINAL}, lambda _: target)
+        self.pairings.observe(FOCUSED, set(), {TERMINAL})
+
+        self.assertEqual(self.events, [
+            ("paired", FIRST),
+            ("reverse-ready", FIRST),
+            ("forgotten", SECOND),
+            ("selected", FIRST),
+        ])
+
+    def test_shared_capture_cannot_reuse_the_selection_that_preceded_its_arm(self):
+        self.pairings.arm(FIRST, 30, None, share_existing=True)
+        self.pairings.observe(FOCUSED, {FRAME}, {TERMINAL})
+        self.pairings.arm(SECOND, 30, FOCUSED, share_existing=True)
+
+        self.pairings.observe(FOCUSED, {FRAME}, {TERMINAL})
+        self.now = 30
+        self.pairings.observe(FOCUSED, {FRAME}, {TERMINAL})
+
+        self.assertEqual(self.events, [
+            ("paired", FIRST),
+            ("expired", SECOND),
         ])
 
     def test_browser_forget_cancels_a_pending_arm(self):
@@ -658,14 +778,17 @@ class NaturalPairingTests(unittest.TestCase):
         self.capture.bus.is_closed.return_value = False
         self.ptyxis.capture_focus.return_value = self.capture
         self.host = NativeHost()
+        self.host.pairings.clock = lambda: self.now
         self.host.natural.worker.submit = self.submit
         self.addCleanup(self.host.stop)
 
     def now_ns(self):
         return int(self.now * 1_000_000_000)
 
-    def record_event(self, _stream, kind, pairing_id, *, visit=None, head=None):
-        if head is not None:
+    def record_event(self, _stream, kind, pairing_id, *, visit=None, head=None, existing=None):
+        if existing is not None:
+            self.events.append((kind, pairing_id, existing))
+        elif head is not None:
             self.events.append((kind, pairing_id, visit, head))
         elif visit is not None:
             self.events.append((kind, pairing_id, visit))
@@ -775,6 +898,23 @@ class NaturalPairingTests(unittest.TestCase):
         self.events.clear()
         return registration
 
+    def arm_shared(self, pairing_id):
+        capture = FocusCapture(pairing_id, OWNER, clock=lambda: self.now)
+        capture.bus = Mock(spec=Gio.DBusConnection)
+        capture.bus.is_closed.return_value = False
+        self.accessibility.selection.return_value = None
+        with patch.object(self.ptyxis, "capture_focus", return_value=capture):
+            self.host.handle_command("arm-shared", pairing_id)
+
+        return capture
+
+    def capture_shared_selection(self, capture):
+        self.accessibility.selection.return_value = FOCUSED
+        self.host.state_changed(TERMINAL, "focused", True)
+        capture.filter_message(None, withdrawal(PTYXIS_A), True)
+        self.now += 0.2
+        self.host.observe()
+
     def test_observe_advertises_learning_protocol(self):
         self.host.handle_command("observe", OBSERVATION)
 
@@ -795,14 +935,129 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.arm_focus_reporting.call_count, 2)
         self.assertEqual(self.events, [])
 
-    def test_startup_negotiates_group_selection_without_observing_passively(self):
+    def test_startup_negotiates_native_selection_and_shared_arming_without_observing_passively(self):
         self.host.loop = Mock()
         with patch("host.tab_tether.GLib.io_add_watch"):
             self.host.run()
 
-        self.assertEqual(self.events, [("group-select-ready", GROUP_SELECT_CAPABILITY_ID)])
+        self.assertEqual(self.events, [
+            ("group-select-ready", GROUP_SELECT_CAPABILITY_ID),
+            ("arm-shared-ready", GROUP_SELECT_CAPABILITY_ID),
+        ])
         self.assertIsNone(self.host.natural.observed_after)
         self.ptyxis.capture_focus.assert_not_called()
+
+    def test_replayed_shared_request_cannot_restart_capture_or_occupy_another_terminal(self):
+        capture = self.arm_shared(FIRST)
+        self.accessibility.selection.return_value = FOCUSED
+
+        self.host.handle_command("arm-shared", FIRST)
+        self.capture_shared_selection(capture)
+        self.host.handle_command("arm-shared", FIRST)
+        self.show_terminal(OTHER_FOCUSED, PTYXIS_B)
+        self.settle_terminal()
+
+        self.ptyxis.capture_focus.assert_not_called()
+        self.assertEqual(self.events, [
+            ("paired", FIRST),
+            ("reverse-ready", FIRST),
+            ("selection-cleared", GROUP_SELECT_CAPABILITY_ID),
+        ])
+
+    def test_shared_frame_activation_closes_the_repeat_capture_without_replacing_its_binding(self):
+        self.capture_shared_selection(self.arm_shared(FIRST))
+        capture = self.arm_shared(SECOND)
+        capture_bus = capture.bus
+        self.accessibility.selection.return_value = FOCUSED
+
+        self.host.state_changed(FRAME, "active", True)
+        self.host.observe()
+        self.host.handle_command("forget", SECOND)
+        self.host.handle_command("select", FIRST)
+
+        capture_bus.close_sync.assert_called_once_with(None)
+        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
+        self.assertEqual(self.events, [
+            ("paired", FIRST),
+            ("reverse-ready", FIRST),
+            ("paired-existing", SECOND, FIRST),
+        ])
+
+    def test_cancelled_shared_request_closes_capture_and_leaves_the_canonical_route(self):
+        self.capture_shared_selection(self.arm_shared(FIRST))
+        capture = self.arm_shared(SECOND)
+        capture_bus = capture.bus
+
+        self.host.handle_command("forget", SECOND)
+        self.accessibility.selection.return_value = FOCUSED
+        self.host.state_changed(FRAME, "active", True)
+        self.host.observe()
+        self.host.handle_command("select", FIRST)
+
+        capture_bus.close_sync.assert_called_once_with(None)
+        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
+        self.assertEqual(self.events, [
+            ("paired", FIRST),
+            ("reverse-ready", FIRST),
+            ("forgotten", SECOND),
+        ])
+
+    def test_explicit_capture_preserves_learned_validation_and_keeps_the_id_when_the_head_changes(self):
+        self.learn_pair()
+        self.capture_shared_selection(self.arm_shared(SECOND))
+        self.host.handle_command("select-group", FIRST)
+        self.finish_worker()
+
+        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
+        self.ptyxis.select.reset_mock()
+        self.live_heads.clear()
+        self.host.handle_command("select-group", FIRST)
+        self.finish_worker()
+
+        self.ptyxis.select.assert_not_called()
+        self.assertEqual(self.events, [
+            ("paired-existing", SECOND, FIRST),
+            ("natural-forgotten", FIRST),
+        ])
+
+        self.host.handle_command("select-group", FIRST)
+        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
+        self.host.handle_command("forget", FIRST)
+        self.assertEqual(self.events[-1], ("forgotten", FIRST))
+
+    def test_stale_learned_proof_does_not_verify_a_browser_restore_on_a_shared_terminal(self):
+        self.learn_pair()
+        self.capture_shared_selection(self.arm_shared(SECOND))
+        self.accessibility.role.return_value = Atspi.Role.TERMINAL
+        self.accessibility.focused_terminal_frame.return_value = FRAME
+        self.live_heads.clear()
+
+        self.host.handle_command("verify-selection", FIRST, visit_token=17)
+        self.finish_worker()
+        self.host.handle_command("verify-selection", FIRST, visit_token=18)
+
+        self.assertEqual(self.events, [
+            ("paired-existing", SECOND, FIRST),
+            ("natural-forgotten", FIRST),
+            ("selection-verified", FIRST, 18),
+        ])
+
+    def test_natural_discovery_cannot_replace_an_explicit_binding_with_matching_evidence(self):
+        self.capture_shared_selection(self.arm_shared(FIRST))
+        self.observe_passively()
+        self.visit(FIRST_VISIT, SECOND)
+        self.see_focus()
+        self.host.handle_command("unwatch", SECOND)
+        self.visit(SECOND_VISIT, SECOND)
+        self.see_focus()
+        self.host.handle_command("confirm", SECOND, HEAD, SECOND_VISIT)
+        self.finish_worker()
+
+        self.host.handle_command("select", SECOND)
+        self.ptyxis.select.assert_not_called()
+        self.host.handle_command("select", FIRST)
+        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
+        self.assertEqual(self.events, [])
 
     def test_legacy_watch_can_never_establish_automatic_pair(self):
         self.observe_passively()
