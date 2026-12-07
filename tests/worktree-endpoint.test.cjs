@@ -26,7 +26,7 @@ test("when the main session selects directories with Bash, child and unqualified
   // Act / Assert
   assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
 
-  bash(linked)
+  bash(`cd '${linked}' && git status`, linked)
   assert.equal(await readResponse(path), JSON.stringify(linked))
 
   // A child rebind can overwrite Worktree Status's process-global getter.
@@ -34,12 +34,12 @@ test("when the main session selects directories with Bash, child and unqualified
     worktree: sibling,
   }
   await emit("session_start", child)
-  bash(sibling, child)
+  bash(`cd '${sibling}' && git status`, sibling, child)
   await emit("session_shutdown", child)
-  bash(undefined)
+  bash("git status", undefined)
   assert.equal(await readResponse(path), JSON.stringify(linked))
 
-  bash(process.cwd())
+  bash("cd . && git status", process.cwd())
   assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
 })
 
@@ -60,12 +60,12 @@ test("when Bash only asserts an input cwd or fails or is still running, the endp
   emit("tool_result", undefined, call)
   assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
 
-  bash(runtimeDir, undefined, {
+  bash(`cd '${runtimeDir}' && git status`, runtimeDir, undefined, {
     isError: true,
   })
   assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
 
-  bash(runtimeDir, undefined, {
+  bash(`cd '${runtimeDir}' && git status`, runtimeDir, undefined, {
     details: {
       cwd: runtimeDir,
       async: {
@@ -98,21 +98,13 @@ for (const command of [
     await emit("session_start")
 
     // Act / Assert
-    bash(runtimeDir, undefined, {
-      input: {
-        command: `cd '${runtimeDir}' && git rev-parse --show-toplevel`,
-      },
-    })
+    bash(`cd '${runtimeDir}' && git rev-parse --show-toplevel`, runtimeDir)
     assert.equal(await readResponse(path), JSON.stringify(runtimeDir))
 
-    bash(runtimeDir, undefined, {
-      input: {
-        command,
-      },
-    })
+    bash(command, runtimeDir)
     assert.equal(await readResponse(path), "null")
 
-    bash(process.cwd())
+    bash("cd . && git status", process.cwd())
     assert.equal(await readResponse(path), JSON.stringify(process.cwd()))
   })
 }
@@ -126,11 +118,7 @@ test("when a restored session checks an absolute directory, the endpoint reports
 
   // Act / Assert
   for (const checkout of [runtimeDir, otherCheckout]) {
-    bash(runtimeDir, undefined, {
-      input: {
-        command: `cd '${runtimeDir}' && cd '${checkout}' && git status`,
-      },
-    })
+    bash(`cd '${runtimeDir}' && cd '${checkout}' && git status`, runtimeDir)
     assert.equal(await readResponse(path), JSON.stringify(checkout))
   }
 })
@@ -141,14 +129,10 @@ test("when a leading cd chain has no native cwd, the endpoint clears the previou
   await emit("session_start")
 
   // Act / Assert
-  bash(runtimeDir)
+  bash(`cd '${runtimeDir}' && git status`, runtimeDir)
   assert.equal(await readResponse(path), JSON.stringify(runtimeDir))
 
-  bash(undefined, undefined, {
-    input: {
-      command: 'cd "$LINKED" && cd ../main && git status',
-    },
-  })
+  bash('cd "$LINKED" && cd ../main && git status', undefined)
   assert.equal(await readResponse(path), "null")
 })
 
@@ -161,14 +145,14 @@ test("when a selected checkout is renamed and replaced, the endpoint reports no 
   await emit("session_start")
 
   // Act / Assert
-  bash(linked)
+  bash(`cd '${linked}' && git status`, linked)
   assert.equal(await readResponse(path), JSON.stringify(linked))
 
   renameSync(linked, renamed)
   mkdirSync(linked)
   assert.equal(await readResponse(path), "null")
 
-  bash(renamed)
+  bash(`cd '${renamed}' && git status`, renamed)
   assert.equal(await readResponse(path), JSON.stringify(renamed))
 })
 
@@ -181,7 +165,7 @@ test("when the live workspace moves, the endpoint reports the new workspace with
   await emit("session_start")
 
   // Act / Assert
-  bash(linked)
+  bash(`cd '${linked}' && git status`, linked)
   assert.equal(await readResponse(path), JSON.stringify(linked))
 
   session.cwd = process.cwd()
@@ -194,7 +178,7 @@ test("when Bash selects an unsupported directory, the endpoint reports no select
   await emit("session_start")
 
   // Act
-  bash("skill://feature")
+  bash("cd skill://feature && pwd", "skill://feature")
 
   // Assert
   assert.equal(await readResponse(path), "null")
@@ -213,11 +197,11 @@ test("when a multibyte selection exceeds 4095 UTF-8 bytes, the endpoint reports 
   await emit("session_start")
 
   // Act / Assert
-  bash(worktree)
+  bash(`cd '${worktree}' && pwd`, worktree)
   assert.equal(await readResponse(path), JSON.stringify(worktree))
 
   // A trailing slash names the same directory but adds one byte to the selection.
-  bash(`${worktree}/`)
+  bash(`cd '${worktree}/' && pwd`, `${worktree}/`)
   assert.equal(await readResponse(path), "null")
 })
 
@@ -290,7 +274,7 @@ test("when the session switches, the listener stops claiming the old checkout an
   const socketInode = lstatSync(path).ino
 
   // Act / Assert
-  bash(oldCheckout)
+  bash(`cd '${oldCheckout}' && git status`, oldCheckout)
   assert.equal(await readResponse(path), JSON.stringify(oldCheckout))
   emit("tool_call", undefined, pendingCall)
 
@@ -404,19 +388,13 @@ async function makeSession(t) {
     ...contextOverrides,
   })
 
-  function bash(cwd, contextOverrides, { input, ...resultOverrides } = {}) {
-    if (input === undefined) {
-      let command = "git status"
-      if (cwd !== undefined) command = `cd '${cwd}' && git status`
-      input = {
-        command,
-      }
-    }
-
+  function bash(command, cwd, contextOverrides, resultOverrides) {
     const call = {
       toolName: "bash",
       toolCallId: "bash-call",
-      input,
+      input: {
+        command,
+      },
     }
     emit("tool_call", contextOverrides, call)
     emit("tool_result", contextOverrides, {
