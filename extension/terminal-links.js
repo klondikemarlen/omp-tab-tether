@@ -150,22 +150,11 @@
       this.recordDebugEvent("Natural pairing linked the pull request to a Ptyxis terminal.")
     }
 
-    removeLink(target, id, kind) {
-      if (kind === "manual") {
-        const link = this.#tabEdges.get(target).manualLinks.get(id)
-        if (!link) return false
+    removeManualLink(target, id) {
+      const link = this.#tabEdges.get(target).manualLinks.get(id)
+      if (!link) return false
 
-        this.#removeManualLink(target, link.terminal)
-        return true
-      }
-      if (kind !== "natural") return false
-
-      const group = this.#getPullRequestView(target.tabId)?.group
-      const terminal = group?.links.get(id)
-      if (!terminal) return false
-
-      group.blocksDiscovery = true
-      this.removeNaturalLink(terminal)
+      this.#removeManualLink(target, link.terminal)
       return true
     }
 

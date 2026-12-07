@@ -2463,6 +2463,42 @@ test("when the user unpairs a naturally paired PR, selecting it again cannot red
   assert.equal(firefox.getPopupState(pullRequestTab.id).action, "pair")
 })
 
+test("removing the natural link leaves the direct link without relearning the PR", async () => {
+  const home = prTab(1)
+  const pullRequest = prTab(2, firstPr)
+  const firefox = await openFirefox([home, pullRequest], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const terminal = await firefox.learn(pullRequest.id)
+  await firefox.pair(pullRequest.id, terminal)
+  const requestsBeforeUnlink = firefox.requests.length
+
+  assert.equal(await firefox.unpair(pullRequest.id, terminal, "natural"), true)
+  firefox.selectTab(home.id)
+  await setImmediate()
+  firefox.selectTab(pullRequest.id)
+  await setImmediate()
+
+  const links = firefox.getPopupState(pullRequest.id).links
+  assert.deepEqual(Array.from(links, (link) => [link.kind, link.id]), [["manual", terminal]])
+  assert.equal(firefox.requests.length, requestsBeforeUnlink)
+})
+
+test("after the helper invalidates a natural link the PR can learn a new terminal", async () => {
+  const home = prTab(1)
+  const pullRequest = prTab(2, firstPr)
+  const firefox = await openFirefox([home, pullRequest], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const original = await firefox.learn(pullRequest.id)
+  const [connection] = firefox.connections
+  connection.receive.emit("natural-forgotten", original)
+
+  const replacement = await firefox.learn(pullRequest.id)
+  assert.notEqual(replacement, original)
+  assert.deepEqual(linkIds(firefox, pullRequest.id), [replacement])
+})
+
 test("manual and natural references to the same terminal remain distinct after its PR head becomes stale", async () => {
   const unlinkedTab = prTab(1)
   const pullRequestTab = prTab(2, firstPr)

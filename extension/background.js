@@ -586,7 +586,16 @@ async function removeTerminalLink(tabId, id, actionToken, kind = "manual") {
   const target = await getPopupActionTarget(tabId, actionToken)
   if (!isPopupActionTarget(target, actionToken)) return false
 
-  return terminalLinks.removeLink(target, id, kind)
+  if (kind === "manual") return terminalLinks.removeManualLink(target, id)
+  if (kind !== "natural") return false
+
+  const group = eligibleTabs.get(tabId)?.group
+  const terminal = terminalLinks.findTerminal(id)
+  if (!group || terminal?.group !== group) return false
+
+  group.blocksDiscovery = true
+  terminalLinks.removeNaturalLink(terminal)
+  return true
 }
 
 async function setTerminalLinkEnabled(tabId, id, actionToken, options) {
@@ -1438,7 +1447,9 @@ async function showPairedTab(terminal) {
   terminalLinks.recordNaturalTerminalSelection(terminal, order)
 
   const selectedView = await readLastFocusedFirefoxView()
-  if (!selectedView || selectedView.incognito || !isCurrentTerminalSelection(terminal, version)) return
+  if (!selectedView || selectedView.incognito || !isCurrentTerminalSelection(terminal, version)) {
+    return
+  }
 
   const visibleManualTarget = visibleManuallyLinkedTarget(selectedView, terminal)
   if (visibleManualTarget) {
@@ -1449,15 +1460,15 @@ async function showPairedTab(terminal) {
 
   const { windowId } = selectedView
   lastFirefoxWindowId = windowId
-  const preferredViews = [...terminalLinks.manualTargets(terminal)]
+  const candidateTargets = [...terminalLinks.manualTargets(terminal)]
   if (terminal.group && firefoxContext(selectedView) === terminal.group.context) {
-    for (const view of terminal.group.views) preferredViews.push(view)
+    for (const view of terminal.group.views) candidateTargets.push(view)
   }
-  preferredViews.sort((left, right) =>
+  candidateTargets.sort((left, right) =>
     terminalLinks.firefoxSelectionOrder(right, terminal) - terminalLinks.firefoxSelectionOrder(left, terminal),
   )
 
-  for (const target of preferredViews) {
+  for (const target of candidateTargets) {
     if (!isLinkedBrowserTarget(target, terminal)) continue
 
     const revision = target.revision
