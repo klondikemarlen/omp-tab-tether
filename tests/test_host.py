@@ -868,14 +868,14 @@ class RestorationTests(unittest.TestCase):
         self.accessibility.confirms_restored_endpoint.return_value = True
         self.ptyxis = self.enterContext(patch("host.tab_tether.PtyxisSession")).return_value
         self.ptyxis.verified_owner.return_value = OWNER
-        self.events = self.enterContext(patch("host.tab_tether.write_event"))
+        self.mock_write_event = self.enterContext(patch("host.tab_tether.write_event"))
         self.idle_callbacks = []
         self.enterContext(patch("host.tab_tether.GLib.idle_add", side_effect=self.queue_idle))
         self.registration = Registration(OMP_INSTANCE, 918, "2401", 900, 2)
         self.live_inspection = CheckoutMatches({
             HEAD: self.registration,
         })
-        self.inspect_live_heads = self.enterContext(patch("host.tab_tether.inspect_heads", return_value=self.live_inspection))
+        self.mock_inspect_heads = self.enterContext(patch("host.tab_tether.inspect_heads", return_value=self.live_inspection))
 
     def queue_idle(self, callback, *args):
         self.idle_callbacks.append((callback, args))
@@ -899,7 +899,7 @@ class RestorationTests(unittest.TestCase):
         host.pairings.arm(FIRST, float("inf"), None)
         host.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _selection: reverse_target)
         host.stop()
-        self.events.reset_mock()
+        self.mock_write_event.reset_mock()
 
     def save_automatic_pair(self):
         host = self.connect()
@@ -908,7 +908,7 @@ class RestorationTests(unittest.TestCase):
         host.pairings.bind_automatically(FIRST, FOCUSED, reverse, automatic, FIRST_VISIT)
 
         host.stop()
-        self.events.reset_mock()
+        self.mock_write_event.reset_mock()
 
     def request_automatic_restore(self, host):
         future = Future()
@@ -926,9 +926,9 @@ class RestorationTests(unittest.TestCase):
         host.handle_command("restore", FIRST)
         host.pairings.observe(FOCUSED, set(), set())
 
-        self.events.assert_called_once()
-        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
-        self.assertEqual(self.events.call_args.kwargs, {
+        self.mock_write_event.assert_called_once()
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.kwargs, {
             "head": None,
             "reverse": True,
         })
@@ -936,7 +936,7 @@ class RestorationTests(unittest.TestCase):
         self.accessibility.selection.assert_not_called()
 
         host.pairings.observe(FOCUSED, set(), {TERMINAL})
-        self.assertEqual(self.events.call_args.args[1:], ("selected", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("selected", FIRST))
 
     def test_fresh_host_restores_forward_only_pair_without_inventing_reverse(self):
         self.save_manual_pair(reverse=False)
@@ -944,8 +944,8 @@ class RestorationTests(unittest.TestCase):
 
         host.handle_command("restore", FIRST)
 
-        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
-        self.assertFalse(self.events.call_args.kwargs["reverse"])
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertFalse(self.mock_write_event.call_args.kwargs["reverse"])
 
     def test_record_from_another_desktop_session_is_not_a_capability(self):
         self.save_manual_pair()
@@ -954,7 +954,7 @@ class RestorationTests(unittest.TestCase):
 
         host.handle_command("restore", FIRST)
 
-        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
         self.assertIsNone(host.pairings.binding(FIRST))
 
     def test_replaced_ptyxis_owner_expires_old_pair_even_with_same_pid(self):
@@ -964,7 +964,7 @@ class RestorationTests(unittest.TestCase):
 
         host.handle_command("restore", FIRST)
 
-        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
         self.assertIsNone(host.pairings.binding(FIRST))
         self.assertIsNone(host.pairing_store.get(FIRST))
 
@@ -975,7 +975,7 @@ class RestorationTests(unittest.TestCase):
         host.handle_command("forget", FIRST)
         host.handle_command("restore", FIRST)
 
-        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
         self.assertIsNone(host.pairings.binding(FIRST))
 
     def test_endpoint_removal_deletes_unloaded_record(self):
@@ -985,13 +985,13 @@ class RestorationTests(unittest.TestCase):
         host.terminal_removed(TERMINAL)
         host.handle_command("restore", FIRST)
 
-        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
         self.assertIsNone(host.pairings.binding(FIRST))
 
     def test_automatic_restore_rechecks_local_checkout_and_retains_motion_guards(self):
         self.save_automatic_pair()
         refreshed_registration = replace(self.registration, sequence=7, focus_ns=1100)
-        self.inspect_live_heads.return_value = CheckoutMatches({
+        self.mock_inspect_heads.return_value = CheckoutMatches({
             HEAD: refreshed_registration,
         })
         host = self.connect()
@@ -999,9 +999,9 @@ class RestorationTests(unittest.TestCase):
         self.request_automatic_restore(host)
         self.finish_idle()
 
-        self.inspect_live_heads.assert_called_once_with({HEAD})
-        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
-        self.assertEqual(self.events.call_args.kwargs["head"], HEAD)
+        self.mock_inspect_heads.assert_called_once_with({HEAD})
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.kwargs["head"], HEAD)
 
         future = Future()
         with patch("host.tab_tether.matching_heads", return_value={}):
@@ -1011,7 +1011,7 @@ class RestorationTests(unittest.TestCase):
         work, heads = submit.call_args.args
         future.set_result(work(heads))
         self.finish_idle()
-        self.assertEqual(self.events.call_args.args[1:], ("forgotten", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("forgotten", FIRST))
         self.ptyxis.select.assert_not_called()
 
     def test_automatic_restore_with_replaced_registration_keeps_shared_manual_pair_only(self):
@@ -1022,10 +1022,10 @@ class RestorationTests(unittest.TestCase):
         original.pairings.arm(SECOND, float("inf"), None, share_existing=True)
         original.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _selection: reverse)
         original.stop()
-        self.events.reset_mock()
+        self.mock_write_event.reset_mock()
 
         replacement_registration = replace(self.registration, start_ticks="2402")
-        self.inspect_live_heads.return_value = CheckoutMatches({
+        self.mock_inspect_heads.return_value = CheckoutMatches({
             HEAD: replacement_registration,
         })
         host = self.connect()
@@ -1033,8 +1033,8 @@ class RestorationTests(unittest.TestCase):
         self.request_automatic_restore(host)
         self.finish_idle()
 
-        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
-        self.assertEqual(self.events.call_args.kwargs, {
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.kwargs, {
             "head": None,
             "reverse": True,
         })
@@ -1053,14 +1053,14 @@ class RestorationTests(unittest.TestCase):
             with patch("host.tab_tether.time.monotonic", return_value=float("inf")):
                 self.finish_idle()
 
-            self.events.assert_not_called()
+            self.mock_write_event.assert_not_called()
             with patch("host.tab_tether.time.monotonic", return_value=10):
                 fresh_check.set_result(self.live_inspection)
                 self.finish_idle()
 
-        self.events.assert_called_once()
-        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
-        self.assertEqual(self.events.call_args.kwargs["head"], HEAD)
+        self.mock_write_event.assert_called_once()
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.kwargs["head"], HEAD)
 
     def test_two_delayed_automatic_checks_leave_evidence_for_a_fresh_host(self):
         self.save_automatic_pair()
@@ -1076,16 +1076,16 @@ class RestorationTests(unittest.TestCase):
                 with patch("host.tab_tether.time.monotonic", return_value=float("inf")):
                     self.finish_idle()
 
-        self.events.assert_not_called()
+        self.mock_write_event.assert_not_called()
         host.stop()
         replacement = self.connect()
         with patch("host.tab_tether.time.monotonic", return_value=10):
             self.request_automatic_restore(replacement)
             self.finish_idle()
 
-        self.events.assert_called_once()
-        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
-        self.assertEqual(self.events.call_args.kwargs["head"], HEAD)
+        self.mock_write_event.assert_called_once()
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.kwargs["head"], HEAD)
 
     def test_incomplete_checkout_inspection_does_not_expire_a_learned_link(self):
         self.save_automatic_pair()
@@ -1100,14 +1100,14 @@ class RestorationTests(unittest.TestCase):
             first.set_result(incomplete)
             self.finish_idle()
 
-            self.events.assert_not_called()
+            self.mock_write_event.assert_not_called()
             self.assertIsNone(host.pairings.binding(FIRST))
             retry.set_result(self.live_inspection)
             self.finish_idle()
 
-        self.events.assert_called_once()
-        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
-        self.assertEqual(self.events.call_args.kwargs["head"], HEAD)
+        self.mock_write_event.assert_called_once()
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.kwargs["head"], HEAD)
 
     def test_forget_while_automatic_recheck_is_in_flight_cannot_revive_record(self):
         self.save_automatic_pair()
@@ -1117,7 +1117,7 @@ class RestorationTests(unittest.TestCase):
         host.handle_command("forget", FIRST)
         self.finish_idle()
 
-        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
         self.assertIsNone(host.pairings.binding(FIRST))
         self.assertIsNone(host.pairing_store.get(FIRST))
 
@@ -1128,7 +1128,7 @@ class RestorationTests(unittest.TestCase):
 
         host.handle_command("restore", FIRST)
 
-        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
         self.assertIsNone(host.pairings.binding(FIRST))
         self.ptyxis.select.assert_not_called()
 
@@ -1156,11 +1156,11 @@ class RestorationTests(unittest.TestCase):
         directory = self.runtime / STORE_DIRECTORY
         persisted_ids = {record.stem for record in directory.glob("*.json")}
         self.assertEqual(persisted_ids, set(pairing_ids))
-        self.events.reset_mock()
+        self.mock_write_event.reset_mock()
         closed_id = pairing_ids[-1]
         live_terminals.remove((BUS, "/terminal128"))
         self.accessibility.confirms_restored_endpoint.side_effect = lambda pair: pair.terminal in live_terminals
-        self.inspect_live_heads.return_value = CheckoutMatches(live_heads)
+        self.mock_inspect_heads.return_value = CheckoutMatches(live_heads)
         host = self.connect()
         future = Future()
 
@@ -1182,7 +1182,7 @@ class RestorationTests(unittest.TestCase):
             ("expired", closed_id),
             ("restored", oldest_id),
         ])
-        self.assertEqual([event.args[1:] for event in self.events.call_args_list], expected_events)
+        self.assertEqual([event.args[1:] for event in self.mock_write_event.call_args_list], expected_events)
         self.assertFalse((self.runtime / STORE_DIRECTORY / f"{closed_id}.json").exists())
 
     def test_runtime_directory_and_records_are_private(self):
@@ -1198,7 +1198,7 @@ class RestorationTests(unittest.TestCase):
         record.chmod(0o644)
         host = self.connect()
         host.handle_command("restore", FIRST)
-        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
 
     def test_symlinked_record_is_not_restored(self):
         self.save_manual_pair()
@@ -1209,8 +1209,8 @@ class RestorationTests(unittest.TestCase):
         host = self.connect()
         host.handle_command("restore", FIRST)
 
-        self.events.assert_called_once()
-        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.mock_write_event.assert_called_once()
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
 
 
 class NaturalPairingTests(unittest.TestCase):
