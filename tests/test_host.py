@@ -1293,7 +1293,7 @@ class RestorationTests(unittest.TestCase):
         self.assertIsNone(host.pairings.binding(FIRST))
         self.ptyxis.select.assert_not_called()
 
-    def test_fresh_host_keeps_oldest_live_learned_tether_past_former_capacity(self):
+    def test_restores_oldest_learned_tether_when_requests_exceed_former_capacity(self):
         original = self.connect()
         pairing_ids = []
         live_terminals = set()
@@ -1304,7 +1304,9 @@ class RestorationTests(unittest.TestCase):
             tab_uuid = str(UUID(int=index + 1000, version=4))
             terminal = (BUS, f"/terminal{index}")
             head = (HEAD[0], HEAD[1], f"{index + 1:040x}")
-            registration = replace(self.registration, instance=f"{index + 1:032x}", pid=918 + index)
+            instance = f"{index + 1:032x}"
+            pid = 918 + index
+            registration = replace(self.registration, instance=instance, pid=pid)
             selection = Selection(FRAME, terminal, True)
             reverse = ReverseTarget(OWNER, tab_uuid)
             automatic = AutomaticBinding(head, registration)
@@ -1317,6 +1319,7 @@ class RestorationTests(unittest.TestCase):
         directory = self.runtime / STORE_DIRECTORY
         persisted_ids = {record.stem for record in directory.glob("*.json")}
         self.assertEqual(persisted_ids, set(pairing_ids))
+
         self.mock_write_event.reset_mock()
         closed_id = pairing_ids[-1]
         live_terminals.remove((BUS, "/terminal128"))
@@ -1325,8 +1328,10 @@ class RestorationTests(unittest.TestCase):
         host = self.connect()
         future = Future()
 
-        # Ask for the oldest last, after both the former storage and queue limits.
         oldest_id, *newer_ids = pairing_ids
+        oldest_head = (HEAD[0], HEAD[1], "0" * 39 + "1")
+
+        # Ask for the oldest last, after both the former storage and queue limits.
         with patch.object(host.natural.worker, "submit", return_value=future) as submit:
             for pairing_id in (*newer_ids, oldest_id):
                 host.handle_command("restore", pairing_id)
@@ -1338,27 +1343,49 @@ class RestorationTests(unittest.TestCase):
             future.set_result(work(heads))
             self.finish_idle()
 
-        expected_events = [("restored", pairing_id) for pairing_id in newer_ids[:-1]]
-        expected_events.extend([
-            ("expired", closed_id),
-            ("restored", oldest_id),
-        ])
-        self.assertEqual([event.args[1:] for event in self.mock_write_event.call_args_list], expected_events)
-        self.assertFalse((self.runtime / STORE_DIRECTORY / f"{closed_id}.json").exists())
+        expected_earlier_events = [("restored", pairing_id) for pairing_id in newer_ids[:-1]]
+        expected_earlier_events.append(("expired", closed_id))
+        events = self.mock_write_event.call_args_list
+        self.assertEqual([event.args[1:] for event in events[:-1]], expected_earlier_events)
+        self.assertEqual(events[-1].args[1:], ("restored", oldest_id))
+        self.assertEqual(events[-1].kwargs, {
+            "head": oldest_head,
+            "reverse": True,
+        })
 
-    def test_runtime_directory_and_records_are_private(self):
-        self.save_manual_pair()
+    def test_deletes_learned_record_when_its_terminal_cannot_be_verified(self):
+        self.save_automatic_pair()
+        record = self.runtime / STORE_DIRECTORY / f"{FIRST}.json"
+        self.assertTrue(record.is_file())
+        self.accessibility.confirms_restored_endpoint.return_value = False
+        host = self.connect()
+
+        with patch("host.tab_tether.time.monotonic", return_value=10):
+            self.request_automatic_restore(host)
+            self.finish_idle()
+
+        self.assertFalse(record.exists())
+
+    def test_writes_private_runtime_directory_and_record_when_saving_a_pair(self):
         directory = self.runtime / STORE_DIRECTORY
         record = directory / f"{FIRST}.json"
 
+        self.save_manual_pair()
+
+        record_stat = record.stat()
         self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(record.stat().st_mode), 0o600)
-        self.assertEqual(record.stat().st_uid, os.getuid())
+        self.assertEqual(stat.S_IMODE(record_stat.st_mode), 0o600)
+        self.assertEqual(record_stat.st_uid, os.getuid())
         self.assertEqual(json.loads(record.read_text())["scope"], "desktop-a")
 
+    def test_expires_restore_request_when_saved_record_is_public(self):
+        self.save_manual_pair()
+        record = self.runtime / STORE_DIRECTORY / f"{FIRST}.json"
         record.chmod(0o644)
         host = self.connect()
+
         host.handle_command("restore", FIRST)
+
         self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
 
     def test_symlinked_record_is_not_restored(self):
