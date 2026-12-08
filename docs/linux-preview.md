@@ -64,7 +64,7 @@ The Firefox extension recognizes GitHub PR URLs and keeps their tab IDs in the b
 
 With natural pairing enabled, Firefox asks GitHub for the selected public PR’s head repository, branch and commit without sending login credentials. The helper checks that metadata against the checkout of a focused OMP session running Tab Tether. It doesn’t match by window title or by which terminal last received a keystroke.
 
-To survive an add-on update, Firefox saves linked tab markers and preferences in your profile. The helper keeps up to 128 terminal bindings in your private Linux runtime directory (`$XDG_RUNTIME_DIR/omp-tab-tether-pairings-v1`). A learned binding includes the public PR’s head repository, branch, and commit at pairing time so the helper can check the session’s local checkout. Manual links need no PR information. Neither side saves page contents or terminal text. This is for updates while the apps stay open, not a backup across browser restarts or desktop logins.
+To survive an add-on update, Firefox saves linked tab markers and preferences in your profile. The helper keeps one file per terminal binding in your private Linux runtime directory (`$XDG_RUNTIME_DIR/omp-tab-tether-pairings-v1`). A learned binding includes the public PR’s head repository, branch, and commit at pairing time so the helper can check the session’s local checkout. Manual links need no PR information. Neither side saves page contents or terminal text. This is for updates while the apps stay open, not a backup across browser restarts or desktop logins.
 
 ## Update or remove
 

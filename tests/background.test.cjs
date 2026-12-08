@@ -3111,7 +3111,6 @@ test("when the add-on updates with shared manual links, it restores the links, p
     installReason: "update",
   })
   const [connection] = updated.connections
-  const restoreCommands = connection.sent.slice()
   connection.receive.emit("selected", shared)
   connection.receive.emit("restored", alternate, {
     reverse: true,
@@ -3123,6 +3122,7 @@ test("when the add-on updates with shared manual links, it restores the links, p
   })
   await setImmediate()
 
+  const restoreCommands = connection.sent.slice()
   const activationsBeforeSelection = updated.activations.length
   const restoredLinks = linkIds(updated, 2)
   const pausedLink = updated.getPopupState(3).links.find(({ id }) => id === alternate)
