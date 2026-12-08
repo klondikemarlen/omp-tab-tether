@@ -1144,18 +1144,18 @@ class RestorationTests(unittest.TestCase):
             terminal = (BUS, f"/terminal{index}")
             head = (HEAD[0], HEAD[1], f"{index + 1:040x}")
             registration = replace(self.registration, instance=f"{index + 1:032x}", pid=918 + index)
-            original.pairings.bind_automatically(
-                pairing_id,
-                Selection(FRAME, terminal, True),
-                ReverseTarget(OWNER, tab_uuid),
-                AutomaticBinding(head, registration),
-                index + 1,
-            )
+            selection = Selection(FRAME, terminal, True)
+            reverse = ReverseTarget(OWNER, tab_uuid)
+            automatic = AutomaticBinding(head, registration)
+            original.pairings.bind_automatically(pairing_id, selection, reverse, automatic, index + 1)
             pairing_ids.append(pairing_id)
             live_terminals.add(terminal)
             live_heads[head] = registration
 
         original.stop()
+        directory = self.runtime / STORE_DIRECTORY
+        persisted_ids = {record.stem for record in directory.glob("*.json")}
+        self.assertEqual(persisted_ids, set(pairing_ids))
         self.events.reset_mock()
         closed_id = pairing_ids[-1]
         live_terminals.remove((BUS, "/terminal128"))
