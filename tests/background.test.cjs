@@ -4004,8 +4004,10 @@ test("when the helper delays saved-link proof, manual pairing works but pause an
 
   const resumeAfterRecoveryAccepted = await updated.toggleTether(2, true)
   updated.selectTab(idleTab.id)
+  const deliverManualLinkActivation = updated.pauseAutomaticActivationEvent()
   connection.chooseTerminal(manualTerminal)
   await setImmediate()
+  deliverManualLinkActivation()
   updated.selectTab(idleTab.id)
   connection.chooseTerminal(savedTerminal)
   await setImmediate()
