@@ -94,8 +94,10 @@
         }
         if (update) {
           graph.updateId = crypto.randomUUID()
+          graph.browserSession = update.browserSession
           values[updateKey] = {
-            ...update,
+            previousVersion: update.previousVersion,
+            version: update.version,
             id: graph.updateId,
           }
         }

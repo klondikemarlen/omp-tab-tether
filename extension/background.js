@@ -230,6 +230,7 @@ async function applyAvailableUpdate({ version }) {
     const update = {
       previousVersion,
       version,
+      browserSession: nativeTerminalRestore.browserSession,
     }
     if (await tetherState.prepareUpdate(readTetherGraph, update)) {
       try {
@@ -393,7 +394,7 @@ async function restoreSavedTethers(restore) {
     // if reading a tab marker fails or the native connection drops.
     restore.graph ??= await tetherState.claimUpdate(restore)
     if (tetherRestore !== restore) return
-    if (!restore.graph?.tabs.length) {
+    if (!restore.graph?.tabs.length || !restore.graph.browserSession) {
       didFinish = true
       return
     }
@@ -430,7 +431,12 @@ async function restoreSavedTethers(restore) {
       }
     }
 
-    const provenTerminals = await nativeTerminalRestore.requestProof(terminalIds)
+    if (!candidates.length) {
+      didFinish = true
+      return
+    }
+
+    const provenTerminals = await nativeTerminalRestore.requestProof(terminalIds, restore.graph.browserSession)
     if (tetherRestore !== restore) return
     if (!provenTerminals) {
       if (port && !nativeTerminalRestore.isReady) {
@@ -445,6 +451,12 @@ async function restoreSavedTethers(restore) {
       return
     }
 
+    if (!nativeTerminalRestore.ownsProof(provenTerminals)) return
+    if (nativeTerminalRestore.browserSession !== restore.graph.browserSession) {
+      didFinish = true
+      return
+    }
+
     // Native proof can take long enough for a tab to move. Recheck its marker
     // and current window, and wait for any in-progress move to attach.
     for (const state of candidates) state.checkedRevision = null
@@ -454,7 +466,7 @@ async function restoreSavedTethers(restore) {
       await reads
     }
     if (tetherRestore !== restore) return
-    if (terminalIds.size && !nativeTerminalRestore.ownsProof(provenTerminals)) return
+    if (!nativeTerminalRestore.ownsProof(provenTerminals)) return
 
     installSavedGraph(candidates, savedGroups, provenTerminals)
     didFinish = true

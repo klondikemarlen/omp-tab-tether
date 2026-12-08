@@ -8,6 +8,7 @@
     #ensureConnection
     #postToHost
     #isReady = false
+    #browserSession = null
     #exchange = null
 
     constructor({
@@ -24,13 +25,17 @@
       return this.#isReady
     }
 
-    requestProof(terminalIds) {
+    get browserSession() {
+      return this.#browserSession
+    }
+
+    requestProof(terminalIds, browserSession) {
       const provenTerminals = new Map()
-      if (!terminalIds.size) return Promise.resolve(provenTerminals)
       if (!this.#ensureConnection()) return Promise.resolve(null)
 
       const exchange = {
         terminalIds,
+        browserSession,
         provenTerminals,
         pendingTerminals: null,
         settle: null,
@@ -68,14 +73,16 @@
 
     resetConnection() {
       this.#isReady = false
+      this.#browserSession = null
       this.endExchange()
     }
 
-    handleMessage({ type, id, reverse, head }) {
+    handleMessage({ type, id, reverse, head, browserSession }) {
       if (id === this.#capabilityId) {
         if (type !== "restore-ready") return false
 
         this.#isReady = true
+        this.#browserSession = browserSession || null
         this.#sendRequests()
         return true
       }
@@ -115,6 +122,13 @@
     #sendRequests() {
       const exchange = this.#exchange
       if (!this.#isReady || !exchange?.settle || exchange.pendingTerminals) return
+
+      // An unclaimed ticket can survive a failed storage cleanup at startup.
+      // Never query its terminal IDs in a different Firefox process.
+      if (exchange.browserSession !== this.#browserSession || !exchange.terminalIds.size) {
+        exchange.settle()
+        return
+      }
 
       exchange.pendingTerminals = new Set(exchange.terminalIds)
       for (const id of exchange.terminalIds) {

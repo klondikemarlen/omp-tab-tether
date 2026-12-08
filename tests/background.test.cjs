@@ -3473,6 +3473,7 @@ test("when startup storage removal fails, a direct replacement does not restore 
     tabValues,
   })
   const terminal = await original.pair(2)
+  await original.requestUpdate(updatedVersion)
   const savedSnapshot = structuredClone(storage)
   const originalTabValues = structuredClone(tabValues)
   const failedStorageRemovals = new Set(["liveTethersV1"])
@@ -3481,8 +3482,11 @@ test("when startup storage removal fails, a direct replacement does not restore 
     tabValues,
     failedStorageRemovals,
     firefoxStartup: true,
+    browserSession: "restarted-browser",
   })
   failedStorageRemovals.clear()
+  assert.deepEqual(storage, savedSnapshot)
+  assert.ok(savedSnapshot.liveTetherUpdateV1.id)
 
   // Act
   const replacement = await openFirefox(tabs, {
@@ -3491,6 +3495,7 @@ test("when startup storage removal fails, a direct replacement does not restore 
     installReason: "update",
     previousVersion: manifest.version,
     version: updatedVersion,
+    browserSession: "restarted-browser",
   })
   for (const connection of replacement.connections) {
     connection.receive.emit("restored", terminal, {
@@ -3501,9 +3506,9 @@ test("when startup storage removal fails, a direct replacement does not restore 
 
   // Assert
   assert.deepEqual(restarted.storageRemovals, [["liveTethersV1", "liveTetherUpdateV1"]])
-  assert.deepEqual(storage, savedSnapshot)
   assert.deepEqual(tabValues, originalTabValues)
-  assert.deepEqual(replacement.connections, [])
+  const [connection] = replacement.connections
+  assert.deepEqual(connection.sent, [])
   assert.deepEqual(linkIds(replacement, 2), [])
   assert.deepEqual(replacement.activations, [])
 })
@@ -3693,7 +3698,9 @@ test("when the add-on updates with a legacy helper, it skips restore and still a
   assert.deepEqual(updated.reloads, [])
 
   // If the helper was delayed rather than old, its readiness resumes verification.
-  connection.receive.emit("restore-ready", groupSelectionCapability)
+  connection.receive.emit("restore-ready", groupSelectionCapability, {
+    browserSession: "original-browser",
+  })
   await setImmediate()
   assert.deepEqual(connection.sent.at(-1), {
     type: "restore",
@@ -4257,6 +4264,7 @@ async function openFirefox(tabList, {
   supportsLearning = true,
   supportsSharedArming = true,
   supportsRestore = true,
+  browserSession = "original-browser",
   tabValues = new Map(),
   firefoxStartup = false,
   installReason,
@@ -4356,6 +4364,7 @@ async function openFirefox(tabList, {
           queueMicrotask(() => onMessage.emit({
             type: "restore-ready",
             id: groupSelectionCapability,
+            browserSession,
           }))
         }
         return {

@@ -24,6 +24,8 @@ Check the add-on version in `about:addons` and the helper version with `dpkg-que
    printf '%s\n' "$preview/tab-tether.xpi"
    ```
 
+   Firefox removes temporary add-ons when it restarts. To use the preview again, repeat **Load Temporary Add-on** with the same XPI. The Mozilla-installed add-on does not need this step.
+
 2. Open the Firefox tab you want to link, such as your localhost preview. In the Extensions menu (or on the toolbar if pinned), open **OMP Tab Tether** and choose **Pair with terminal**. Use a regular window, not a private one.
 3. Immediately select the intended Ptyxis terminal. The popup closes when Firefox loses focus; that's expected. You have 30 seconds. If Firefox asks to allow the native host, review the prompt and retry pairing if it expires.
 4. Reopen the popup on the same Firefox tab. **Linked in both directions with Ptyxis** means at least one linked terminal supports switching both ways, not that every link is active. Resume a paused link to follow it. If the popup reports only terminal-to-Firefox switching, check that the matching helper is installed, then unlink and pair again.
