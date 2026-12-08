@@ -1601,6 +1601,7 @@ test("when a disconnect invalidates live and pending pairs, the next gesture sta
   const pairId = await firefox.pair(1)
   const [oldConnection] = firefox.connections
   await firefox.act(2, "pair")
+  const pendingPairId = oldConnection.sent.at(-1).id
 
   // Act
   oldConnection.onDisconnect.emit()
@@ -1610,9 +1611,19 @@ test("when a disconnect invalidates live and pending pairs, the next gesture sta
 
   // Assert
   assert.deepEqual(firefox.activations, [])
-  const [newConnection] = firefox.connections.slice(1)
-  assert.equal(newConnection.sent.at(-1).type, "arm-shared")
-  assert.notEqual(newConnection.sent.at(-1).id, pairId)
+  assert.equal(firefox.connections.length, 2)
+  const [, newConnection] = firefox.connections
+  const freshPairId = newConnection.sent[0]?.id
+  assert.deepEqual(newConnection.sent, [
+    {
+      type: "arm-shared",
+      id: freshPairId,
+    },
+  ])
+  assert.match(freshPairId, /\S/)
+  assert.notEqual(pendingPairId, pairId)
+  assert.notEqual(freshPairId, pairId)
+  assert.notEqual(freshPairId, pendingPairId)
 })
 
 test("when native startup fails, the popup offers a retry instead of leaving the tab armed", async () => {
@@ -3060,7 +3071,8 @@ test("switching away aborts an outstanding revalidation before explicit pairing"
   assert.equal(firefox.getPopupState(2).action, "add")
 })
 
-test("a live add-on update restores shared manual links, per-tab pauses and both routing preferences", async () => {
+test("when the add-on updates with shared manual links, it restores the links, pauses and routing preferences", async () => {
+  // Arrange
   const storage = {}
   const tabValues = new Map()
   const tabs = [
@@ -3089,13 +3101,41 @@ test("a live add-on update restores shared manual links, per-tab pauses and both
   await setImmediate()
   original.selectTab(1)
 
+  // Act
   const updated = await openFirefox(tabs, {
     storage,
     tabValues,
     installReason: "update",
   })
   const [connection] = updated.connections
-  assert.deepEqual(connection.sent, [
+  const restoreCommands = connection.sent.slice()
+  connection.receive.emit("selected", shared)
+  connection.receive.emit("restored", alternate, {
+    reverse: true,
+  })
+  const linksBeforeVerification = linkIds(updated, 2)
+  connection.receive.emit("restored", shared, {
+    reverse: true,
+  })
+  await setImmediate()
+
+  const activationsBeforeSelection = updated.activations.length
+  const restoredLinks = linkIds(updated, 2)
+  const pausedLink = updated.getPopupState(3).links.find(({ id }) => id === alternate)
+  const pausedTab = updated.getPopupState(4)
+  const pausedTabLinks = linkIds(updated, 4)
+  const persistedState = JSON.stringify(storage)
+
+  connection.chooseTerminal(shared)
+  await setImmediate()
+  const terminalActivations = updated.activations.slice()
+
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  updated.selectTab(2)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(restoreCommands, [
     {
       type: "restore",
       id: shared,
@@ -3105,30 +3145,14 @@ test("a live add-on update restores shared manual links, per-tab pauses and both
       id: alternate,
     },
   ])
-  connection.receive.emit("selected", shared)
-  connection.receive.emit("restored", alternate, {
-    reverse: true,
-  })
-  assert.deepEqual(linkIds(updated, 2), [])
-  connection.receive.emit("restored", shared, {
-    reverse: true,
-  })
-  await setImmediate()
-
-  assert.deepEqual(updated.activations, [])
-  assert.deepEqual(linkIds(updated, 2), [shared, alternate])
-  assert.equal(updated.getPopupState(3).links.find(({ id }) => id === alternate).isPaused, true)
-  assert.equal(updated.getPopupState(4).tetherEnabled, false)
-  assert.deepEqual(linkIds(updated, 4), [shared])
-  assert.doesNotMatch(JSON.stringify(storage), /https?:|private-page/)
-
-  connection.chooseTerminal(shared)
-  await setImmediate()
-  assert.deepEqual(updated.activations, [[3, activateWithoutNavigating]])
-
-  connection.receive.emit("group-select-ready", groupSelectionCapability)
-  updated.selectTab(2)
-  await setImmediate()
+  assert.deepEqual(linksBeforeVerification, [])
+  assert.equal(activationsBeforeSelection, 0)
+  assert.deepEqual(restoredLinks, [shared, alternate])
+  assert.equal(pausedLink.isPaused, true)
+  assert.equal(pausedTab.tetherEnabled, false)
+  assert.deepEqual(pausedTabLinks, [shared])
+  assert.doesNotMatch(persistedState, /https?:|private-page/)
+  assert.deepEqual(terminalActivations, [[3, activateWithoutNavigating]])
   assert.deepEqual(connection.sent.at(-1), {
     type: "select-group",
     id: shared,
@@ -3136,7 +3160,8 @@ test("a live add-on update restores shared manual links, per-tab pauses and both
   })
 })
 
-test("a live add-on update restores verified learned siblings and standalone commits without discovering again", async () => {
+test("when the add-on updates with verified learned links, it restores sibling PR views and standalone commits without rediscovery", async () => {
+  // Arrange
   const storage = {}
   const tabValues = new Map()
   const tabs = [
@@ -3162,6 +3187,7 @@ test("a live add-on update restores verified learned siblings and standalone com
   await original.setNaturalPairingEnabled(false)
   original.selectTab(1)
 
+  // Act
   const updated = await openFirefox([...original.tabs.values()], {
     storage,
     tabValues,
@@ -3174,17 +3200,25 @@ test("a live add-on update restores verified learned siblings and standalone com
   })
   await setImmediate()
 
-  assert.deepEqual(updated.activations, [])
-  assert.deepEqual(updated.requests, [])
-  assert.equal(updated.getPopupState(3).naturalPairingEnabled, false)
-  assert.equal(updated.getPopupState(3).links[0].isPaused, true)
-  assert.equal(updated.getPopupState(4).links[0].kind, "natural")
+  const activationsBeforeSelection = updated.activations.length
+  const requestsBeforeSelection = updated.requests.length
+  const sibling = updated.getPopupState(3)
+  const commit = updated.getPopupState(4)
+
   connection.chooseTerminal(learned)
   await setImmediate()
+
+  // Assert
+  assert.equal(activationsBeforeSelection, 0)
+  assert.equal(requestsBeforeSelection, 0)
+  assert.equal(sibling.naturalPairingEnabled, false)
+  assert.equal(sibling.links[0].isPaused, true)
+  assert.equal(commit.links[0].kind, "natural")
   assert.deepEqual(updated.activations, [[4, activateWithoutNavigating]])
 })
 
-test("a live add-on update keeps an opted-out PR from being rediscovered after navigation", async () => {
+test("when the add-on updates after a user opts out of a PR, returning to the PR does not rediscover it", async () => {
+  // Arrange
   const storage = {}
   const tabValues = new Map()
   const original = await openFirefox([
@@ -3200,6 +3234,7 @@ test("a live add-on update keeps an opted-out PR from being rediscovered after n
   original.navigate(2, nonPr)
   await setImmediate()
 
+  // Act
   const updated = await openFirefox([...original.tabs.values()], {
     storage,
     tabValues,
@@ -3209,12 +3244,14 @@ test("a live add-on update keeps an opted-out PR from being rediscovered after n
   updated.selectTab(2)
   await setImmediate()
 
+  // Assert
   assert.deepEqual(updated.requests, [])
   assert.deepEqual(linkIds(updated, 2), [])
   assert.deepEqual(updated.connections[0].sent.map(({ type }) => type), ["observe"])
 })
 
-test("an add-on update rejects replaced tabs, private tabs and expired terminal evidence", async () => {
+test("when an add-on update encounters replaced tabs, private tabs or expired terminal evidence, it restores none of those links", async () => {
+  // Arrange
   const storage = {}
   const tabValues = new Map()
   const original = await openFirefox([
@@ -3237,7 +3274,7 @@ test("an add-on update rejects replaced tabs, private tabs and expired terminal 
   tabValues.delete(2)
   tabValues.set(6, reopenedValues)
 
-  const updated = await openFirefox([
+  const updatedTabs = [
     prTab(1, nonPr),
     prTab(2, firstPr),
     prTab(3, secondPr),
@@ -3247,28 +3284,38 @@ test("an add-on update rejects replaced tabs, private tabs and expired terminal 
       incognito: true,
     },
     prTab(6, firstPr),
-  ], {
+  ]
+
+  // Act
+  const updated = await openFirefox(updatedTabs, {
     storage,
     tabValues,
     installReason: "update",
   })
   const [connection] = updated.connections
-  assert.deepEqual(connection.sent, [{
-    type: "restore",
-    id: expired,
-  }])
+  const restoreCommands = connection.sent.slice()
   connection.receive.emit("expired", expired)
   connection.receive.emit("restored", expired, {
     reverse: true,
   })
   await setImmediate()
 
+  // Assert
+  assert.deepEqual(restoreCommands, [
+    {
+      type: "restore",
+      id: expired,
+    },
+  ])
   assert.deepEqual(updated.activations, [])
-  for (const tabId of [2, 3, 4, 5, 6]) assert.deepEqual(linkIds(updated, tabId), [])
+  for (const tabId of [2, 3, 4, 5, 6]) {
+    assert.deepEqual(linkIds(updated, tabId), [])
+  }
   assert.deepEqual(tabValues.get(5), privateValues)
 })
 
-test("a tab closed while the helper verifies it cannot be restored by a delayed reply", async () => {
+test("when a tab closes during restore verification, a delayed reply cannot restore it or link its replacement", async () => {
+  // Arrange
   const storage = {}
   const tabValues = new Map()
   const tabs = [
@@ -3280,6 +3327,8 @@ test("a tab closed while the helper verifies it cannot be restored by a delayed 
     tabValues,
   })
   const terminal = await original.pair(2)
+
+  // Act
   const updated = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3298,11 +3347,13 @@ test("a tab closed while the helper verifies it cannot be restored by a delayed 
   connection.chooseTerminal(terminal)
   await setImmediate()
 
+  // Assert
   assert.deepEqual(updated.activations, [])
   assert.deepEqual(linkIds(updated, 3), [])
 })
 
-test("Firefox startup invalidates tab markers and IDs carried into a new process", async () => {
+test("when Firefox starts a new process, a later add-on update cannot reuse the previous process's tab markers and IDs", async () => {
+  // Arrange
   const storage = {}
   const tabValues = new Map()
   const tabs = [
@@ -3314,6 +3365,8 @@ test("Firefox startup invalidates tab markers and IDs carried into a new process
     tabValues,
   })
   await original.pair(2)
+
+  // Act
   const restarted = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3326,12 +3379,14 @@ test("Firefox startup invalidates tab markers and IDs carried into a new process
     installReason: "update",
   })
 
+  // Assert
   assert.deepEqual(restarted.connections, [])
   assert.deepEqual(updated.connections, [])
   assert.deepEqual(linkIds(updated, 2), [])
 })
 
-test("an update without learned terminal evidence keeps only the surviving direct edge", async () => {
+test("when the helper restores a terminal without learned evidence, the add-on keeps only the surviving direct link", async () => {
+  // Arrange
   const storage = {}
   const tabValues = new Map()
   const tabs = [
@@ -3346,6 +3401,8 @@ test("an update without learned terminal evidence keeps only the surviving direc
   })
   const learned = await original.learn(2)
   await original.pair(2, learned)
+
+  // Act
   const updated = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3356,13 +3413,15 @@ test("an update without learned terminal evidence keeps only the surviving direc
   })
   await setImmediate()
 
+  // Assert
   const directLinks = updated.getPopupState(2).links
   assert.deepEqual(Array.from(directLinks, (link) => [link.kind, link.id]), [["manual", learned]])
   assert.deepEqual(linkIds(updated, 3), [])
   assert.deepEqual(updated.activations, [])
 })
 
-test("an update never asks a legacy helper to restore and leaves pairing available", async () => {
+test("when the add-on updates with a legacy helper, it skips restore and still allows manual pairing", async () => {
+  // Arrange
   const storage = {}
   const tabValues = new Map()
   const tabs = [
@@ -3374,6 +3433,8 @@ test("an update never asks a legacy helper to restore and leaves pairing availab
     tabValues,
   })
   await original.pair(2)
+
+  // Act
   const updated = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3381,16 +3442,22 @@ test("an update never asks a legacy helper to restore and leaves pairing availab
     installReason: "update",
   })
   const [connection] = updated.connections
-  assert.deepEqual(connection.sent, [])
+  const commandsBeforePairing = connection.sent.length
 
   updated.advanceTime(30_000)
   await setImmediate()
-  assert.deepEqual(linkIds(updated, 2), [])
-  assert.equal(await updated.act(2, "pair"), true)
+  const linksBeforePairing = linkIds(updated, 2)
+  const pairingStarted = await updated.act(2, "pair")
+
+  // Assert
+  assert.equal(commandsBeforePairing, 0)
+  assert.deepEqual(linksBeforePairing, [])
+  assert.equal(pairingStarted, true)
   assert.equal(connection.sent.at(-1).type, "arm-shared")
 })
 
-test("an available update waits for an in-flight unlink before reloading", async () => {
+test("when an update arrives during an unlink, the add-on waits to reload and does not restore the removed link", async () => {
+  // Arrange
   const storage = {}
   const tabValues = new Map()
   const tabs = [
@@ -3408,13 +3475,14 @@ test("an available update waits for an in-flight unlink before reloading", async
   const unlink = original.unpair(2, shared)
   await setImmediate()
 
+  // Act
   original.requestUpdate()
   await setImmediate()
-  assert.equal(original.reloads.length, 0)
+  const reloadsBeforeUnlink = original.reloads.length
   finishWrite()
   await unlink
   await setImmediate()
-  assert.equal(original.reloads.length, 1)
+  const reloadsAfterUnlink = original.reloads.length
 
   const updated = await openFirefox(tabs, {
     storage: original.reloads[0],
@@ -3426,6 +3494,9 @@ test("an available update waits for an in-flight unlink before reloading", async
   })
   await setImmediate()
 
+  // Assert
+  assert.equal(reloadsBeforeUnlink, 0)
+  assert.equal(reloadsAfterUnlink, 1)
   assert.deepEqual(linkIds(updated, 2), [])
   assert.deepEqual(linkIds(updated, 3), [shared])
 })

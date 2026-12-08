@@ -898,14 +898,11 @@ class RestorationTests(unittest.TestCase):
         host.stop()
         self.events.reset_mock()
 
-    def save_automatic_pair(self, *, share_manual=False):
+    def save_automatic_pair(self):
         host = self.connect()
         reverse = ReverseTarget(OWNER, PTYXIS_A)
         automatic = AutomaticBinding(HEAD, self.registration)
         host.pairings.bind_automatically(FIRST, FOCUSED, reverse, automatic, FIRST_VISIT)
-        if share_manual:
-            host.pairings.arm(SECOND, float("inf"), None, share_existing=True)
-            host.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _selection: reverse)
 
         host.stop()
         self.events.reset_mock()
@@ -1014,7 +1011,15 @@ class RestorationTests(unittest.TestCase):
         self.ptyxis.select.assert_not_called()
 
     def test_automatic_restore_with_replaced_registration_keeps_shared_manual_pair_only(self):
-        self.save_automatic_pair(share_manual=True)
+        original = self.connect()
+        reverse = ReverseTarget(OWNER, PTYXIS_A)
+        automatic = AutomaticBinding(HEAD, self.registration)
+        original.pairings.bind_automatically(FIRST, FOCUSED, reverse, automatic, FIRST_VISIT)
+        original.pairings.arm(SECOND, float("inf"), None, share_existing=True)
+        original.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _selection: reverse)
+        original.stop()
+        self.events.reset_mock()
+
         self.match_live_heads.return_value = {
             HEAD: replace(self.registration, start_ticks="2402"),
         }
