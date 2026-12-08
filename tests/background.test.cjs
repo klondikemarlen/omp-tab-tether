@@ -5088,6 +5088,51 @@ test("when a tab closes before its marker is saved, the add-on updates with the 
   assert.deepEqual(linkIds(updated, 2), [survivingTerminal])
 })
 
+test("when a paused tab closes during reload, the add-on restores only the surviving link", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const heldReload = Promise.withResolvers()
+  const idleTab = prTab(1, nonPr)
+  const survivingPrTab = prTab(2, firstPr)
+  const closingPrTab = prTab(3, secondPr)
+  const survivingTabs = [idleTab, survivingPrTab]
+  const original = await openFirefox([...survivingTabs, closingPrTab], {
+    storage,
+    tabValues,
+    pausedReload: heldReload.promise,
+  })
+  const survivingTerminal = await original.pair(survivingPrTab.id)
+  await original.pair(closingPrTab.id)
+  await original.toggleTether(closingPrTab.id, false)
+  original.selectTab(idleTab.id)
+
+  // Act
+  await original.requestUpdate(updatedVersion)
+  original.close(closingPrTab.id)
+  await setImmediate()
+  heldReload.resolve()
+  await setImmediate()
+  const updated = await openFirefoxAfterUpdate(survivingTabs, {
+    storage,
+    tabValues,
+  })
+  const [connection] = updated.connections
+  assert.ok(connection, "the incoming add-on should connect to restore the surviving link")
+
+  const restoreCommands = connection.sent.slice()
+  await acknowledgeRestoredLink(connection, survivingTerminal)
+
+  // Assert
+  assert.deepEqual(restoreCommands, [
+    {
+      type: "restore",
+      id: survivingTerminal,
+    },
+  ])
+  assert.deepEqual(linkIds(updated, survivingPrTab.id), [survivingTerminal])
+})
+
 test("when Firefox rejects a staged update's handoff write, the add-on waits to reload until a retry succeeds", async () => {
   // Arrange
   const { original } = await openPairedFirefoxForUpdate()
@@ -5568,6 +5613,7 @@ async function openFirefox(tabList, {
   failedStorageReads = new Set(),
   failedStorageRemovals = new Set(),
   pausedStorageRemoval,
+  pausedReload,
   failedTabValueReads,
   pausedTabValueReads,
   fetchPullRequest,
@@ -5637,6 +5683,7 @@ async function openFirefox(tabList, {
         }
       },
       async reload() {
+        if (pausedReload) await pausedReload
         reloads.push(structuredClone(storage))
       },
       connectNative(name) {

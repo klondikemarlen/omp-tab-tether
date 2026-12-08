@@ -125,7 +125,7 @@
             await browser.runtime.reload()
             return
           } catch {
-            await this.#tetherState.discardUpdate()
+            await this.#tetherState.cancelPreparedUpdate()
           }
         }
       }

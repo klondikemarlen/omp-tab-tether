@@ -9,6 +9,7 @@
     #tabMarkers = new WeakMap()
     #write = Promise.resolve(true)
     #revision = 0
+    #preparedUpdate = null
 
     async claimUpdate({ previousVersion, version }) {
       const settings = await browser.storage.local.get([storageKey, updateKey])
@@ -61,6 +62,12 @@
     }
 
     save(readGraph, update) {
+      // The incoming background must see the matching graph and ticket.
+      if (this.#preparedUpdate) {
+        this.#preparedUpdate.readDeferredGraph = readGraph
+        return Promise.resolve(false)
+      }
+
       const revision = ++this.#revision
       this.#write = this.#write.then(async () => {
         if (revision !== this.#revision) return false
@@ -123,10 +130,23 @@
         didSave = await writing
       } while (writing !== this.#write)
 
-      if (didSave) return "prepared"
+      if (didSave) {
+        this.#preparedUpdate = {
+          readDeferredGraph: null,
+        }
+        return "prepared"
+      }
 
       await this.discardUpdate()
       return "failed"
+    }
+
+    async cancelPreparedUpdate() {
+      await this.discardUpdate()
+
+      const { readDeferredGraph } = this.#preparedUpdate
+      this.#preparedUpdate = null
+      if (readDeferredGraph) this.save(readDeferredGraph)
     }
 
     async flush() {
