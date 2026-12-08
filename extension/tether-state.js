@@ -111,12 +111,22 @@
       let writing
       let didSave
       do {
-        writing = this.save(readGraph, update)
+        if (update.browserSession) {
+          writing = this.save(readGraph, update)
+        } else {
+          await this.flush()
+          const graph = readGraph()
+          if (graph.tabs.length || graph.groups.length) return "awaiting-browser-session"
+
+          writing = this.save(() => graph, update)
+        }
         didSave = await writing
       } while (writing !== this.#write)
 
-      if (!didSave) await this.discardUpdate()
-      return didSave
+      if (didSave) return "prepared"
+
+      await this.discardUpdate()
+      return "failed"
     }
 
     async flush() {

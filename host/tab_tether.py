@@ -158,7 +158,11 @@ class CommandDecoder:
                 return kind, pairing_id, None, None, tuple(siblings)
             if kind == "arm-shared" and message.keys() == {"type", "id"} and pairing_id != GROUP_SELECT_CAPABILITY_ID:
                 return kind, pairing_id
-            if kind == "cancel-select" and message.keys() == {"type", "id"} and pairing_id == GROUP_SELECT_CAPABILITY_ID:
+            if (
+                kind in ("cancel-select", "check-browser-session")
+                and message.keys() == {"type", "id"}
+                and pairing_id == GROUP_SELECT_CAPABILITY_ID
+            ):
                 return kind, pairing_id
             if kind == "restore" and message.keys() == {"type", "id"} and is_restorable_id(pairing_id):
                 return kind, pairing_id
@@ -181,6 +185,7 @@ def write_event(
     reason=None,
     reverse=None,
     browser_session=None,
+    can_recheck_browser_session=False,
 ):
     event = {
         "type": kind,
@@ -203,6 +208,8 @@ def write_event(
         }
     if browser_session is not None:
         event["browserSession"] = browser_session
+    if can_recheck_browser_session:
+        event["canRecheckBrowserSession"] = True
 
     payload = json.dumps(event).encode("utf-8")
     stream.write(HEADER.pack(len(payload)) + payload)
@@ -1839,12 +1846,15 @@ class NativeHost:
         GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, watch, self.read_input, fd)
         self.emit("group-select-ready", GROUP_SELECT_CAPABILITY_ID)
         self.emit("arm-shared-ready", GROUP_SELECT_CAPABILITY_ID)
-        browser_session = restoration.browser_session(fd, sys.stdout.fileno())
+        self.report_browser_session()
+        self.loop.run()
+
+    def report_browser_session(self):
+        browser_session = restoration.browser_session(sys.stdin.fileno(), sys.stdout.fileno())
         if browser_session is None:
-            self.emit("restore-ready", GROUP_SELECT_CAPABILITY_ID)
+            self.emit("restore-ready", GROUP_SELECT_CAPABILITY_ID, can_recheck_browser_session=True)
         else:
             self.emit("restore-ready", GROUP_SELECT_CAPABILITY_ID, browser_session=browser_session)
-        self.loop.run()
 
     def read_input(self, _source, _condition, fd):
         try:
@@ -1860,6 +1870,10 @@ class NativeHost:
         return GLib.SOURCE_REMOVE
 
     def handle_command(self, kind, pairing_id, head=None, visit_token=None, siblings=()):
+        if kind == "check-browser-session":
+            self.report_browser_session()
+            return
+
         if kind == "restore":
             self.restore_pairing(pairing_id)
             return

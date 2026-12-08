@@ -8,7 +8,8 @@
     #hasConnection
     #ensureConnection
     #postToHost
-    #isReady = false
+    #canRecheckBrowserSession = false
+    #browserSessionRecheck = null
     #browserSession = null
     #exchange = null
 
@@ -25,11 +26,29 @@
     }
 
     get canRetryDeferredProof() {
-      return this.#isReady || !this.#hasConnection()
+      return Boolean(this.#browserSession) || !this.#hasConnection()
     }
 
     get browserSession() {
       return this.#browserSession
+    }
+
+    recheckBrowserSession() {
+      if (this.#browserSession || !this.#canRecheckBrowserSession) return
+      if (this.#browserSessionRecheck) return
+
+      this.#browserSessionRecheck = "pending"
+      this.#postToHost({
+        type: "check-browser-session",
+        id: this.#capabilityId,
+      })
+    }
+
+    retryBrowserSessionRecheck() {
+      if (this.#browserSessionRecheck !== "unavailable") return
+
+      this.#browserSessionRecheck = null
+      this.recheckBrowserSession()
     }
 
     requestProof(terminalIds, browserSession) {
@@ -54,7 +73,7 @@
       return new Promise((resolve) => {
         // Silence is never a completed proof, even before the first capability announcement.
         const timeout = setTimeout(() => {
-          if (this.#isReady) {
+          if (this.#browserSession) {
             exchange.settle("interrupted")
           } else {
             exchange.settle("deferred")
@@ -78,8 +97,7 @@
 
     isCurrentResult(result) {
       if (this.#exchange?.result !== result) return false
-
-      return result.disposition !== "deferred" || !this.#isReady
+      return result.disposition !== "deferred" || !this.#browserSession
     }
 
     endExchange() {
@@ -92,25 +110,35 @@
     }
 
     resetConnection() {
-      this.#isReady = false
+      this.#canRecheckBrowserSession = false
+      this.#browserSessionRecheck = null
       this.#browserSession = null
       this.endExchange()
     }
 
-    handleMessage({ type, id, reverse, head, browserSession }) {
+    handleMessage({ type, id, reverse, head, browserSession, canRecheckBrowserSession }) {
       if (id === this.#capabilityId) {
         if (type !== "restore-ready") return null
 
-        const reportedBrowserSession = browserSession || null
+        let reportedBrowserSession = null
+        if (typeof browserSession === "string" && browserSession) reportedBrowserSession = browserSession
+
         if (
           reportedBrowserSession !== this.#browserSession &&
           this.#exchange?.result?.disposition === "verified"
         ) {
           this.endExchange()
         }
-        this.#isReady = true
+        this.#canRecheckBrowserSession = canRecheckBrowserSession === true
         this.#browserSession = reportedBrowserSession
+        if (reportedBrowserSession) {
+          this.#browserSessionRecheck = null
+        } else if (this.#browserSessionRecheck === "pending") {
+          this.#browserSessionRecheck = "unavailable"
+        }
         this.#sendRequests()
+        if (!reportedBrowserSession) return "identity-unavailable"
+
         return "ready"
       }
 
@@ -148,7 +176,13 @@
 
     #sendRequests() {
       const exchange = this.#exchange
-      if (!this.#isReady || !exchange?.settle) return
+      if (!exchange?.settle) return
+
+      if (!this.#browserSession) {
+        this.recheckBrowserSession()
+        if (exchange.pendingTerminals) exchange.settle?.("deferred")
+        return
+      }
 
       // An unclaimed ticket can survive a failed storage cleanup at startup.
       // Never query its terminal IDs in a different Firefox process.

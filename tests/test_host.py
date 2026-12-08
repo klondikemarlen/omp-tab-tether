@@ -116,6 +116,19 @@ class FramingTests(unittest.TestCase):
         with self.assertRaises(InvalidMessage):
             list(CommandDecoder().feed(native_frame("restore", GROUP_SELECT_CAPABILITY_ID)))
 
+    def test_browser_session_recheck_accepts_only_the_capability_id(self):
+        frame = native_frame("check-browser-session", GROUP_SELECT_CAPABILITY_ID)
+
+        self.assertEqual(list(CommandDecoder().feed(frame)), [
+            ("check-browser-session", GROUP_SELECT_CAPABILITY_ID),
+        ])
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(native_frame("check-browser-session", FIRST)))
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(native_frame(
+                "check-browser-session", GROUP_SELECT_CAPABILITY_ID, browserSession="claimed-process",
+            )))
+
     def test_select_uses_the_existing_opaque_pairing_id(self):
         self.assertEqual(list(CommandDecoder().feed(native_frame("select", FIRST))), [
             ("select", FIRST),
@@ -281,6 +294,17 @@ class FramingTests(unittest.TestCase):
             "type": "restored",
             "id": FIRST,
             "reverse": False,
+        })
+
+    def test_restore_readiness_advertises_recheck_without_claiming_a_browser_session(self):
+        stream = io.BytesIO()
+
+        write_event(stream, "restore-ready", GROUP_SELECT_CAPABILITY_ID, can_recheck_browser_session=True)
+
+        self.assertEqual(json.loads(stream.getvalue()[HEADER.size:]), {
+            "type": "restore-ready",
+            "id": GROUP_SELECT_CAPABILITY_ID,
+            "canRecheckBrowserSession": True,
         })
 
 
@@ -1394,7 +1418,10 @@ class NaturalPairingTests(unittest.TestCase):
     def now_ns(self):
         return int(self.now * 1_000_000_000)
 
-    def record_event(self, _stream, kind, pairing_id, *, visit=None, head=None, existing=None, reason=None):
+    def record_event(
+        self, _stream, kind, pairing_id, *, visit=None, head=None, existing=None, reason=None,
+        browser_session=None, can_recheck_browser_session=False,
+    ):
         if kind == "learning-status":
             self.learning_statuses.append((pairing_id, visit, reason))
         elif existing is not None:
@@ -1403,6 +1430,10 @@ class NaturalPairingTests(unittest.TestCase):
             self.events.append((kind, pairing_id, visit, head))
         elif visit is not None:
             self.events.append((kind, pairing_id, visit))
+        elif can_recheck_browser_session:
+            self.events.append((kind, pairing_id, {"canRecheckBrowserSession": True}))
+        elif browser_session is not None:
+            self.events.append((kind, pairing_id, {"browserSession": browser_session}))
         else:
             self.events.append((kind, pairing_id))
 
@@ -1631,7 +1662,25 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events, [
             ("group-select-ready", GROUP_SELECT_CAPABILITY_ID),
             ("arm-shared-ready", GROUP_SELECT_CAPABILITY_ID),
-            ("restore-ready", GROUP_SELECT_CAPABILITY_ID),
+            ("restore-ready", GROUP_SELECT_CAPABILITY_ID, {"canRecheckBrowserSession": True}),
+        ])
+        self.assertIsNone(self.host.natural.observed_after)
+        self.ptyxis.capture_focus.assert_not_called()
+        self.ptyxis.select.assert_not_called()
+
+    def test_rechecking_browser_session_after_startup_reports_proof_on_the_same_connection(self):
+        self.host.loop = Mock()
+        with (
+            patch("host.tab_tether.GLib.io_add_watch"),
+            patch("host.tab_tether.restoration.browser_session", side_effect=[None, "firefox-session"]),
+        ):
+            self.host.run()
+            self.events.clear()
+
+            self.host.handle_command("check-browser-session", GROUP_SELECT_CAPABILITY_ID)
+
+        self.assertEqual(self.events, [
+            ("restore-ready", GROUP_SELECT_CAPABILITY_ID, {"browserSession": "firefox-session"}),
         ])
         self.assertIsNone(self.host.natural.observed_after)
         self.ptyxis.capture_focus.assert_not_called()

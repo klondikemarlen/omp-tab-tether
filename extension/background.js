@@ -139,6 +139,7 @@ let tetherRestore = null
 let restoreAwaitingCapability = null
 let isFirefoxStarting = false
 let isApplyingUpdate = false
+let updateWaitingForBrowserSession = null
 let terminalSelectionTarget = null
 let discovery = null
 let visitSequence = 0
@@ -225,6 +226,7 @@ async function applyAvailableUpdate({ version }) {
   const previousVersion = browser.runtime.getManifest().version
   if (version === previousVersion) return
 
+  updateWaitingForBrowserSession = null
   isApplyingUpdate = true
   selectionVersion += 1
   await retrySavedTetherRestore()
@@ -234,7 +236,15 @@ async function applyAvailableUpdate({ version }) {
       version,
       browserSession: nativeTerminalRestore.browserSession,
     }
-    if (await tetherState.prepareUpdate(readTetherGraph, update)) {
+    const preparation = await tetherState.prepareUpdate(readTetherGraph, update)
+    if (preparation === "awaiting-browser-session") {
+      isApplyingUpdate = false
+      updateWaitingForBrowserSession = update
+      if (!port) connectHost()
+      retryUpdateWithBrowserSession()
+      return
+    }
+    if (preparation === "prepared") {
       try {
         await browser.runtime.reload()
         return
@@ -246,6 +256,17 @@ async function applyAvailableUpdate({ version }) {
 
   isApplyingUpdate = false
   recordDebugEvent("Could not apply the available Firefox add-on update.")
+}
+
+function retryUpdateWithBrowserSession() {
+  if (!updateWaitingForBrowserSession) return
+
+  if (!nativeTerminalRestore.browserSession) {
+    nativeTerminalRestore.recheckBrowserSession()
+    return
+  }
+
+  applyAvailableUpdate(updateWaitingForBrowserSession)
 }
 
 function isPersistedGroup(group) {
@@ -898,6 +919,10 @@ function isPopupActionTarget(target, actionToken) {
 }
 
 function refreshPopupTab(tab) {
+  if (updateWaitingForBrowserSession || restoreAwaitingCapability || tetherRestore) {
+    nativeTerminalRestore.retryBrowserSessionRecheck()
+  }
+
   observeTab(tab, {
     fromPopup: true,
   })
@@ -1506,6 +1531,9 @@ function handleHostMessage(message) {
   const restoreEvent = nativeTerminalRestore.handleMessage(message)
   if (restoreEvent) {
     if (restoreEvent === "ready" && restoreAwaitingCapability) retrySavedTetherRestore()
+    if (restoreEvent === "ready" || restoreEvent === "identity-unavailable") {
+      retryUpdateWithBrowserSession()
+    }
     return
   }
 
