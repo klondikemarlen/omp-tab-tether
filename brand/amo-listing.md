@@ -24,7 +24,8 @@ Tab Tether uses these permissions to show the pull request or terminal you choos
 
 - **Access your data for github.com (required):** Tab Tether reads GitHub tab URLs to recognize pull request views and select the right open tab. It doesn’t read comments, drafts, or page contents.
 - **Access your data for api.github.com (optional):** Natural pairing sends the repository name and PR number to GitHub without your login credentials. The helper compares the public PR’s head repository, branch, and commit with your local checkout. You can decline this permission and still pair manually without API requests.
-- **Native messaging and storage:** Firefox talks to the local helper to select a Ptyxis tab and remembers whether you enabled natural pairing. Neither mode reads terminal output or keystrokes.
+- **Native messaging:** Firefox talks to the local helper to select the Ptyxis tab you linked. Tab Tether does not read terminal output or keystrokes.
+- **Sessions and storage:** Tab Tether marks linked Firefox tabs so it can recognize them after an add-on update and remembers your links and preferences locally. It does not read recently closed tabs or reopen them.
 
 ## Listing assets
 

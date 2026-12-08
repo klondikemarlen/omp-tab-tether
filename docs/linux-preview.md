@@ -32,7 +32,7 @@ Check the add-on version in `about:addons` and the helper version with `dpkg-que
 
 Manual links belong to the individual Firefox tab. To follow a PR automatically across its overview, diff and commit views, use natural pairing below. Open commits from the PR’s **Commits** tab: a standalone `…/commit/<sha>` URL alone cannot tell Tab Tether which PR you meant.
 
-Links and preferences belong to the current session, not your Git history. Restarting the host or reloading the add-on requires pairing again. If testing the unsigned preview, load the temporary add-on again after restarting Firefox.
+Starting with 0.9.0 of both the Firefox add-on and Linux helper, keep your paired Firefox and Ptyxis tabs open during add-on updates. You don’t need to pair them again just because the add-on updated. This does not reopen a closed tab or find a replacement terminal. Earlier versions did not save links, so after upgrading from 0.8.1, pair once more. For normal updates, use Firefox’s Add-ons Manager; the temporary preview is only for testing before Mozilla publishes a release.
 
 ### Let matching tabs pair automatically
 
@@ -67,4 +67,4 @@ With natural pairing enabled, Firefox asks GitHub for the selected public PR’s
 If you installed the add-on from Mozilla, remove it in Firefox’s Add-ons Manager (`about:addons`). If you loaded the temporary preview, remove it in `about:debugging`. If you copied the XPI for sandbox access, remove that copy and its now-empty directory. Firefox manages any portal permission separately; apt does not grant or revoke it.
 
 - **Apt installation:** `sudo apt purge omp-tab-tether` removes the package and its host registration. To remove the archive too, follow [Configure APT](obs-apt.md#configure-apt). After an upgrade, refresh any sandbox copy and reload the temporary add-on.
-- **Source installation:** remove `~/.mozilla/native-messaging-hosts/org.omp.tab_tether.json`. Under `${XDG_DATA_HOME:-$HOME/.local/share}/omp-tab-tether/`, remove `tab_tether.py`, `discovery.py`, `tab-tether.xpi` and any `__pycache__/discovery.*.pyc` files. Leave other native hosts and registrations alone. To update instead, rerun the installer and reload the temporary add-on.
+- **Source installation:** remove `~/.mozilla/native-messaging-hosts/org.omp.tab_tether.json`. Under `${XDG_DATA_HOME:-$HOME/.local/share}/omp-tab-tether/`, remove `tab_tether.py`, `discovery.py`, `restoration.py`, `tab-tether.xpi` and any cached Python bytecode for those modules. Leave other native hosts and registrations alone. To update instead, rerun the installer and reload the temporary add-on.

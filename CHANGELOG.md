@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.9.0
+
+- Keep established links when Firefox updates Tab Tether while the paired tabs and terminals are still open. Links made with 0.8.1 or earlier must be paired again once.
+
 ## 0.8.1
 
 - The opt-in Firefox debug log now explains why a natural pair is waiting or was refused, and when the first matching visit counted.
