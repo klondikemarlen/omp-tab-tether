@@ -4116,8 +4116,7 @@ test("when the helper restores a terminal without learned evidence, the add-on k
   assert.deepEqual(updated.activations, [])
 })
 
-test("when the helper delays saved-link proof, manual pairing works but pause and unlink wait for recovery", async () => {
-  // Arrange
+async function openPairedFirefoxForUpdate() {
   const storage = {}
   const tabValues = new Map()
   const idleTab = prTab(1, nonPr)
@@ -4127,49 +4126,81 @@ test("when the helper delays saved-link proof, manual pairing works but pause an
     storage,
     tabValues,
   })
-  const savedTerminal = await original.pair(2)
-  await original.toggleTether(2, false)
+  const terminal = await original.pair(pairedPrTab.id)
+  return {
+    original,
+    storage,
+    tabValues,
+    tabs,
+    idleTab,
+    pairedPrTab,
+    terminal,
+  }
+}
+
+function openFirefoxAfterUpdate(tabs, options) {
+  return openFirefox(tabs, {
+    installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
+    ...options,
+  })
+}
+
+async function acknowledgeRestoredLink(connection, terminal) {
+  connection.receive.emit("restored", terminal, {
+    reverse: true,
+  })
+  await setImmediate()
+}
+
+async function openFirefoxAwaitingPausedLinkProof() {
+  const { original, storage, tabValues, tabs, idleTab, pairedPrTab, terminal: savedTerminal } =
+    await openPairedFirefoxForUpdate()
+  await original.toggleTether(pairedPrTab.id, false)
   await original.requestUpdate(updatedVersion)
   const savedSnapshot = structuredClone(storage)
   delete savedSnapshot.liveTetherUpdateV1
 
-  // Act
-  const updated = await openFirefox(tabs, {
+  const updated = await openFirefoxAfterUpdate(tabs, {
     storage,
     tabValues,
     idPrefix: "updated",
     supportsRestore: false,
-    installReason: "update",
-    previousVersion: manifest.version,
-    version: updatedVersion,
   })
   const [connection] = updated.connections
-
   updated.advanceTime(30_000)
   await setImmediate()
+  return {
+    updated,
+    connection,
+    storage,
+    savedSnapshot,
+    idleTab,
+    pairedPrTab,
+    savedTerminal,
+  }
+}
+
+async function sendDelayedRestoreCapability(connection) {
+  connection.receive.emit("restore-ready", groupSelectionCapability, {
+    browserSession: "original-browser",
+  })
+  await setImmediate()
+}
+
+test("when the helper delays saved-link proof, the user can manually pair a different terminal", async () => {
+  // Arrange
+  const { updated, connection, pairedPrTab, savedTerminal } = await openFirefoxAwaitingPausedLinkProof()
   const commandsBeforePairing = connection.sent.slice()
-  const linksBeforePairing = linkIds(updated, 2)
-  const pairingStarted = await updated.act(2, "pair")
+  const linksBeforePairing = linkIds(updated, pairedPrTab.id)
+
+  // Act
+  const pairingStarted = await updated.act(pairedPrTab.id, "pair")
   const armCommand = connection.sent.at(-1)
   const manualTerminal = armCommand.id
   connection.receive.emit("paired", manualTerminal)
   await setImmediate()
-
-  const pauseAccepted = await updated.toggleTether(2, false)
-  const afterPause = updated.getPopupState(2)
-  const resumeAccepted = await updated.toggleTether(2, true)
-  const linkPauseAccepted = await updated.toggleLink(2, manualTerminal, {
-    enabled: false,
-    kind: "manual",
-  })
-  const afterLinkPause = updated.getPopupState(2)
-  const linkResumeAccepted = await updated.toggleLink(2, manualTerminal, {
-    enabled: true,
-    kind: "manual",
-  })
-  const unlinkAccepted = await updated.unpair(2, manualTerminal)
-  const duringDelay = updated.getPopupState(2)
-  await updated.requestUpdate(laterVersion)
 
   // Assert
   assert.deepEqual(commandsBeforePairing, [])
@@ -4177,56 +4208,220 @@ test("when the helper delays saved-link proof, manual pairing works but pause an
   assert.equal(pairingStarted, true)
   assert.equal(armCommand.type, "arm-shared")
   assert.notEqual(manualTerminal, savedTerminal)
+  assert.deepEqual(linkIds(updated, pairedPrTab.id), [manualTerminal])
+})
+
+test("when saved-link proof is pending, the tab cannot be paused", async () => {
+  // Arrange
+  const { updated, pairedPrTab } = await openFirefoxAwaitingPausedLinkProof()
+  await updated.pair(pairedPrTab.id)
+
+  // Act
+  const pauseAccepted = await updated.toggleTether(pairedPrTab.id, false)
+
+  // Assert
   assert.equal(pauseAccepted, false)
+  assert.equal(updated.getPopupState(pairedPrTab.id).tetherEnabled, true)
+})
+
+test("when saved-link proof is pending, the tab cannot be resumed", async () => {
+  // Arrange
+  const { updated, pairedPrTab } = await openFirefoxAwaitingPausedLinkProof()
+  await updated.pair(pairedPrTab.id)
+  await updated.toggleTether(pairedPrTab.id, false)
+
+  // Act
+  const resumeAccepted = await updated.toggleTether(pairedPrTab.id, true)
+
+  // Assert
   assert.equal(resumeAccepted, false)
-  assert.equal(afterPause.tetherEnabled, true)
-  assert.equal(linkPauseAccepted, false)
-  assert.equal(linkResumeAccepted, false)
-  assert.equal(afterLinkPause.links.find(({ id }) => id === manualTerminal)?.isPaused, false)
+  assert.equal(updated.getPopupState(pairedPrTab.id).tetherEnabled, true)
+})
+
+test("when saved-link proof is pending, the manually paired link cannot be paused", async () => {
+  // Arrange
+  const { updated, pairedPrTab } = await openFirefoxAwaitingPausedLinkProof()
+  const manualTerminal = await updated.pair(pairedPrTab.id)
+
+  // Act
+  const pauseAccepted = await updated.toggleLink(pairedPrTab.id, manualTerminal, {
+    enabled: false,
+    kind: "manual",
+  })
+
+  // Assert
+  const { links } = updated.getPopupState(pairedPrTab.id)
+  const manualLink = links.find(({ id }) => id === manualTerminal)
+  assert.equal(pauseAccepted, false)
+  assert.equal(manualLink?.isPaused, false)
+})
+
+test("when saved-link proof is pending, the manually paired link cannot be resumed", async () => {
+  // Arrange
+  const { updated, pairedPrTab } = await openFirefoxAwaitingPausedLinkProof()
+  const manualTerminal = await updated.pair(pairedPrTab.id)
+  await updated.toggleLink(pairedPrTab.id, manualTerminal, {
+    enabled: false,
+    kind: "manual",
+  })
+
+  // Act
+  const resumeAccepted = await updated.toggleLink(pairedPrTab.id, manualTerminal, {
+    enabled: true,
+    kind: "manual",
+  })
+
+  // Assert
+  assert.equal(resumeAccepted, false)
+})
+
+test("when saved-link proof is pending, the manually paired link cannot be removed", async () => {
+  // Arrange
+  const { updated, pairedPrTab } = await openFirefoxAwaitingPausedLinkProof()
+  const manualTerminal = await updated.pair(pairedPrTab.id)
+
+  // Act
+  const unlinkAccepted = await updated.unpair(pairedPrTab.id, manualTerminal)
+
+  // Assert
   assert.equal(unlinkAccepted, false)
+  assert.deepEqual(linkIds(updated, pairedPrTab.id), [manualTerminal])
+})
+
+test("when the user tries to edit links during delayed proof, the saved graph is unchanged", async () => {
+  // Arrange
+  const { updated, pairedPrTab, storage, savedSnapshot } = await openFirefoxAwaitingPausedLinkProof()
+  const manualTerminal = await updated.pair(pairedPrTab.id)
+
+  // Act
+  await updated.toggleTether(pairedPrTab.id, false)
+  await updated.toggleTether(pairedPrTab.id, true)
+  await updated.toggleLink(pairedPrTab.id, manualTerminal, {
+    enabled: false,
+    kind: "manual",
+  })
+  await updated.toggleLink(pairedPrTab.id, manualTerminal, {
+    enabled: true,
+    kind: "manual",
+  })
+  await updated.unpair(pairedPrTab.id, manualTerminal)
+  await updated.requestUpdate(laterVersion)
+
+  // Assert
+  assert.deepEqual(storage, savedSnapshot)
+})
+
+test("when the helper still owes saved-link proof after manual pairing, the next update waits", async () => {
+  // Arrange
+  const { updated, pairedPrTab } = await openFirefoxAwaitingPausedLinkProof()
+  await updated.pair(pairedPrTab.id)
+
+  // Act
+  await updated.requestUpdate(laterVersion)
+
+  // Assert
+  assert.deepEqual(updated.reloads, [])
+})
+
+test("when the helper proves the saved link, the locked popup makes both links editable", async () => {
+  // Arrange
+  const { updated, connection, pairedPrTab, savedTerminal } = await openFirefoxAwaitingPausedLinkProof()
+  const manualTerminal = await updated.pair(pairedPrTab.id)
+  const duringDelay = updated.getPopupState(pairedPrTab.id)
+
+  // Act
+  await sendDelayedRestoreCapability(connection)
+  const restoreCommand = connection.sent.at(-1)
+  await acknowledgeRestoredLink(connection, savedTerminal)
+
+  // Assert
   assert.equal(duringDelay.canEditTethers, false)
   assert.equal(duringDelay.tetherEnabled, true)
-  assert.deepEqual(linkIds(updated, 2), [manualTerminal])
-  assert.deepEqual(storage, savedSnapshot)
-  assert.deepEqual(updated.reloads, [])
-
-  // Act when the helper proves the previously paused tab's saved link.
-  connection.receive.emit("restore-ready", groupSelectionCapability, {
-    browserSession: "original-browser",
-  })
-  await setImmediate()
-  const restoreCommand = connection.sent.at(-1)
-  connection.receive.emit("restored", savedTerminal, {
-    reverse: true,
-  })
-  await setImmediate()
-  const afterRecovery = updated.getPopupState(2)
-  updated.selectTab(idleTab.id)
-  connection.chooseTerminal(manualTerminal)
-  await setImmediate()
-  const activationsWhilePaused = updated.activations.slice()
-
-  const resumeAfterRecoveryAccepted = await updated.toggleTether(2, true)
-  updated.selectTab(idleTab.id)
-  const deliverManualLinkActivation = updated.pauseAutomaticActivationEvent()
-  connection.chooseTerminal(manualTerminal)
-  await setImmediate()
-  deliverManualLinkActivation()
-  updated.selectTab(idleTab.id)
-  connection.chooseTerminal(savedTerminal)
-  await setImmediate()
-
-  // Assert both links route after the recovered pause is durably cleared.
   assert.deepEqual(restoreCommand, {
     type: "restore",
     id: savedTerminal,
   })
+  const afterRecovery = updated.getPopupState(pairedPrTab.id)
   assert.equal(afterRecovery.canEditTethers, true)
-  assert.equal(afterRecovery.tetherEnabled, false)
   assert.deepEqual(new Set(afterRecovery.links.map(({ id }) => id)), new Set([manualTerminal, savedTerminal]))
-  assert.deepEqual(activationsWhilePaused, [])
-  assert.equal(resumeAfterRecoveryAccepted, true)
-  assert.equal(storage.liveTethersV1.tabs.find(({ tabId }) => tabId === pairedPrTab.id)?.isDisabled, false)
+})
+
+test("when native proof restores a tab's saved pause, choosing its new manual link does not activate it", async () => {
+  // Arrange
+  const { updated, connection, idleTab, pairedPrTab, savedTerminal } = await openFirefoxAwaitingPausedLinkProof()
+  const manualTerminal = await updated.pair(pairedPrTab.id)
+  await sendDelayedRestoreCapability(connection)
+  await acknowledgeRestoredLink(connection, savedTerminal)
+  const { tetherEnabled } = updated.getPopupState(pairedPrTab.id)
+  updated.selectTab(idleTab.id)
+
+  // Act
+  connection.chooseTerminal(manualTerminal)
+  await setImmediate()
+
+  // Assert
+  assert.equal(tetherEnabled, false)
+  assert.deepEqual(updated.activations, [])
+})
+
+test("when the recovered tab is resumed, Firefox durably clears its saved pause", async () => {
+  // Arrange
+  const { updated, connection, storage, pairedPrTab, savedTerminal } = await openFirefoxAwaitingPausedLinkProof()
+  await updated.pair(pairedPrTab.id)
+  await sendDelayedRestoreCapability(connection)
+  await acknowledgeRestoredLink(connection, savedTerminal)
+
+  // Act
+  const resumeAccepted = await updated.toggleTether(pairedPrTab.id, true)
+
+  // Assert
+  const savedTab = storage.liveTethersV1.tabs.find(({ tabId }) => tabId === pairedPrTab.id)
+  assert.equal(resumeAccepted, true)
+  assert.equal(savedTab?.isDisabled, false)
+})
+
+test("when the recovered tab is resumed, choosing its manual terminal routes back without navigating", async () => {
+  // Arrange
+  const { updated, connection, idleTab, pairedPrTab, savedTerminal } = await openFirefoxAwaitingPausedLinkProof()
+  const manualTerminal = await updated.pair(pairedPrTab.id)
+  await sendDelayedRestoreCapability(connection)
+  await acknowledgeRestoredLink(connection, savedTerminal)
+  await updated.toggleTether(pairedPrTab.id, true)
+  updated.selectTab(idleTab.id)
+  const deliverManualLinkActivation = updated.pauseAutomaticActivationEvent()
+
+  // Act
+  connection.chooseTerminal(manualTerminal)
+  await setImmediate()
+  deliverManualLinkActivation()
+
+  // Assert
+  assert.deepEqual(updated.activations, [[pairedPrTab.id, activateWithoutNavigating]])
+})
+
+test("when a resumed manual link has routed once, choosing the recovered saved terminal routes back again", async () => {
+  // Arrange
+  const { updated, connection, idleTab, pairedPrTab, savedTerminal } = await openFirefoxAwaitingPausedLinkProof()
+  const manualTerminal = await updated.pair(pairedPrTab.id)
+  await sendDelayedRestoreCapability(connection)
+  await acknowledgeRestoredLink(connection, savedTerminal)
+  updated.selectTab(idleTab.id)
+  connection.chooseTerminal(manualTerminal)
+  await setImmediate()
+  await updated.toggleTether(pairedPrTab.id, true)
+  updated.selectTab(idleTab.id)
+  const deliverManualLinkActivation = updated.pauseAutomaticActivationEvent()
+
+  connection.chooseTerminal(manualTerminal)
+  await setImmediate()
+  deliverManualLinkActivation()
+  updated.selectTab(idleTab.id)
+
+  // Act
+  connection.chooseTerminal(savedTerminal)
+  await setImmediate()
+
+  // Assert
   assert.deepEqual(updated.activations, [
     [pairedPrTab.id, activateWithoutNavigating],
     [pairedPrTab.id, activateWithoutNavigating],
@@ -4461,91 +4656,161 @@ test("when a previously unidentified incoming helper proves a different Firefox 
   assert.deepEqual(linkIds(updated, 2), [])
 })
 
-test("when the native connection fails or drops during restore, a later connection can recover the same links", async () => {
-  // Arrange
-  const storage = {}
-  const tabValues = new Map()
-  const idleTab = prTab(1, nonPr)
-  const pairedPrTab = prTab(2, firstPr)
-  const tabs = [idleTab, pairedPrTab]
-  const original = await openFirefox(tabs, {
-    storage,
-    tabValues,
-  })
-  const terminal = await original.pair(2)
+async function openFirefoxWithUnavailableRestoreHost() {
+  const { original, storage, tabValues, tabs, pairedPrTab, terminal } = await openPairedFirefoxForUpdate()
   await original.requestUpdate(updatedVersion)
   const savedSnapshot = structuredClone(storage)
   delete savedSnapshot.liveTetherUpdateV1
   const nativeHost = {
     available: false,
   }
-
-  // Act
-  const updated = await openFirefox(tabs, {
+  const updated = await openFirefoxAfterUpdate(tabs, {
     storage,
     tabValues,
     nativeHost,
-    installReason: "update",
-    previousVersion: manifest.version,
-    version: updatedVersion,
   })
+  return {
+    updated,
+    nativeHost,
+    storage,
+    savedSnapshot,
+    tabValues,
+    tabs,
+    pairedPrTab,
+    terminal,
+  }
+}
+
+async function interruptPopupRestore(updated, nativeHost, tabId) {
+  nativeHost.available = true
+  const interruptedGesture = updated.act(tabId, "pair")
+  await setImmediate()
+  const [interrupted] = updated.connections
+  const commands = interrupted.sent.slice()
+  interrupted.onDisconnect.emit()
+  await setImmediate()
+  const pairingAccepted = await interruptedGesture
+  return {
+    interrupted,
+    commands,
+    pairingAccepted,
+  }
+}
+
+test("when the restore host is unavailable, disconnects, and then reconnects without proof, the saved graph stays intact", async () => {
+  // Arrange
+  const { updated, nativeHost, storage, savedSnapshot, pairedPrTab } = await openFirefoxWithUnavailableRestoreHost()
+
+  // Act
   updated.requestUpdate(laterVersion)
+  await setImmediate()
+  const storageWithHostUnavailable = structuredClone(storage)
+
+  await interruptPopupRestore(updated, nativeHost, pairedPrTab.id)
+  const storageAfterDisconnect = structuredClone(storage)
+
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
+  updated.advanceTime(30_000)
   await setImmediate()
 
   // Assert
+  assert.deepEqual(storageWithHostUnavailable, savedSnapshot)
+  assert.deepEqual(storageAfterDisconnect, savedSnapshot)
   assert.deepEqual(storage, savedSnapshot)
-  assert.deepEqual(updated.connections, [])
-  assert.deepEqual(updated.reloads, [])
+})
 
-  nativeHost.available = true
-  const interruptedGesture = updated.act(2, "pair")
+test("when a restore connection is interrupted, the staged update waits for proof from its replacement", async () => {
+  // Arrange
+  const { updated, nativeHost, pairedPrTab, terminal } = await openFirefoxWithUnavailableRestoreHost()
+
+  // Act
+  updated.requestUpdate(laterVersion)
   await setImmediate()
-  const [interrupted] = updated.connections
-  assert.deepEqual(interrupted.sent, [
+  const reloadsWithHostUnavailable = updated.reloads.slice()
+
+  await interruptPopupRestore(updated, nativeHost, pairedPrTab.id)
+  const reloadsAfterDisconnect = updated.reloads.slice()
+
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
+  const healthy = updated.connections.at(-1)
+  updated.advanceTime(30_000)
+  await setImmediate()
+  const reloadsWithoutProof = updated.reloads.slice()
+
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
+  await acknowledgeRestoredLink(healthy, terminal)
+
+  // Assert
+  assert.deepEqual(reloadsWithHostUnavailable, [])
+  assert.deepEqual(reloadsAfterDisconnect, [])
+  assert.deepEqual(reloadsWithoutProof, [])
+  assert.equal(updated.reloads.length, 1)
+})
+
+test("when a popup retry loses its restore connection, the replacement proves the original link without pairing a duplicate", async () => {
+  // Arrange
+  const { updated, nativeHost, pairedPrTab, terminal } = await openFirefoxWithUnavailableRestoreHost()
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
+  const connectionsWithHostUnavailable = updated.connections.slice()
+
+  // Act
+  const { interrupted, commands, pairingAccepted } = await interruptPopupRestore(updated, nativeHost, pairedPrTab.id)
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
+  const healthy = updated.connections.at(-1)
+  updated.advanceTime(30_000)
+  await setImmediate()
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
+  await acknowledgeRestoredLink(healthy, terminal)
+
+  // Assert
+  assert.deepEqual(connectionsWithHostUnavailable, [])
+  assert.deepEqual(commands, [
     {
       type: "restore",
       id: terminal,
     },
   ])
-  interrupted.onDisconnect.emit()
-  await setImmediate()
-  assert.equal(await interruptedGesture, false)
-  assert.deepEqual(storage, savedSnapshot)
-  assert.deepEqual(updated.reloads, [])
+  assert.equal(pairingAccepted, false)
+  assert.notEqual(healthy, interrupted)
+  assert.deepEqual(linkIds(updated, pairedPrTab.id), [terminal])
+})
 
+test("when an interrupted restore recovers and a second update reloads, choosing the original terminal still activates its tab", async () => {
+  // Arrange
+  const { updated, nativeHost, tabs, tabValues, pairedPrTab, terminal } = await openFirefoxWithUnavailableRestoreHost()
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
+  await interruptPopupRestore(updated, nativeHost, pairedPrTab.id)
   updated.requestUpdate(laterVersion)
   await setImmediate()
   const healthy = updated.connections.at(-1)
-  assert.notEqual(healthy, interrupted)
   updated.advanceTime(30_000)
   await setImmediate()
-  assert.deepEqual(storage, savedSnapshot)
-  assert.deepEqual(updated.reloads, [])
-
   updated.requestUpdate(laterVersion)
   await setImmediate()
-  healthy.receive.emit("restored", terminal, {
-    reverse: true,
-  })
-  await setImmediate()
-  assert.equal(updated.reloads.length, 1)
-  assert.deepEqual(linkIds(updated, 2), [terminal])
-
-  const reloaded = await openFirefox(tabs, {
-    storage: updated.reloads[0],
+  await acknowledgeRestoredLink(healthy, terminal)
+  const [reloadSnapshot] = updated.reloads
+  const reloaded = await openFirefoxAfterUpdate(tabs, {
+    storage: reloadSnapshot,
     tabValues,
-    installReason: "update",
     previousVersion: updatedVersion,
     version: laterVersion,
   })
   const [reconnected] = reloaded.connections
-  reconnected.receive.emit("restored", terminal, {
-    reverse: true,
-  })
-  await setImmediate()
+  await acknowledgeRestoredLink(reconnected, terminal)
+
+  // Act
   reconnected.chooseTerminal(terminal)
   await setImmediate()
-  assert.deepEqual(reloaded.activations, [[2, activateWithoutNavigating]])
+
+  // Assert
+  assert.deepEqual(reloaded.activations, [[pairedPrTab.id, activateWithoutNavigating]])
 })
 
 test("when an update arrives during an unlink, the add-on waits to reload and does not restore the removed link", async () => {
@@ -4751,217 +5016,387 @@ test("when a tab closes before its marker is saved, the add-on updates with the 
   assert.deepEqual(linkIds(updated, 2), [survivingTerminal])
 })
 
-test("when Firefox cannot durably save the handoff for a staged update, the add-on waits to reload", async () => {
+test("when Firefox rejects a staged update's handoff write, the add-on waits to reload until a retry succeeds", async () => {
   // Arrange
-  const storage = {}
-  const tabValues = new Map()
-  const idleTab = prTab(1, nonPr)
-  const pairedPrTab = prTab(2, firstPr)
-  const tabs = [idleTab, pairedPrTab]
-  const original = await openFirefox(tabs, {
-    storage,
-    tabValues,
-  })
-  const terminal = await original.pair(2)
-  const savedSnapshot = structuredClone(storage)
+  const { original } = await openPairedFirefoxForUpdate()
   const allowHandoffWrite = original.rejectStorageWrites("liveTetherUpdateV1")
 
-  // Act while the handoff write fails.
+  // Act
+  await original.requestUpdate(updatedVersion)
+  const reloadsDuringFailure = original.reloads.slice()
+  allowHandoffWrite()
+  await original.requestUpdate(updatedVersion)
+
+  // Assert
+  assert.deepEqual(reloadsDuringFailure, [])
+  assert.equal(original.reloads.length, 1)
+})
+
+test("when Firefox rejects a staged update's handoff write, it leaves the saved graph untouched", async () => {
+  // Arrange
+  const { original, storage } = await openPairedFirefoxForUpdate()
+  const savedSnapshot = structuredClone(storage)
+  original.rejectStorageWrites("liveTetherUpdateV1")
+
+  // Act
   await original.requestUpdate(updatedVersion)
 
   // Assert
   assert.deepEqual(storage, savedSnapshot)
-  assert.deepEqual(original.reloads, [])
-  assert.deepEqual(linkIds(original, 2), [terminal])
+})
 
-  // Retry after storage recovers, without pairing again.
+test("when Firefox rejects a staged update's handoff write, the active link stays visible", async () => {
+  // Arrange
+  const { original, pairedPrTab, terminal } = await openPairedFirefoxForUpdate()
+  original.rejectStorageWrites("liveTetherUpdateV1")
+
+  // Act
+  await original.requestUpdate(updatedVersion)
+
+  // Assert
+  assert.deepEqual(linkIds(original, pairedPrTab.id), [terminal])
+})
+
+test("when the rejected handoff write succeeds on retry, Firefox restores the original terminal without re-pairing", async () => {
+  // Arrange
+  const { original, tabs, tabValues, pairedPrTab, terminal } = await openPairedFirefoxForUpdate()
+  const allowHandoffWrite = original.rejectStorageWrites("liveTetherUpdateV1")
+  await original.requestUpdate(updatedVersion)
   allowHandoffWrite()
   await original.requestUpdate(updatedVersion)
-  assert.equal(original.reloads.length, 1)
-  const updated = await openFirefox(tabs, {
-    storage: original.reloads[0],
+  const [reloadSnapshot] = original.reloads
+  const updated = await openFirefoxAfterUpdate(tabs, {
+    storage: reloadSnapshot,
     tabValues,
-    installReason: "update",
-    previousVersion: manifest.version,
-    version: updatedVersion,
   })
   const [connection] = updated.connections
-  assert.deepEqual(connection.sent, [
+  const restoreCommands = connection.sent.slice()
+
+  // Act
+  await acknowledgeRestoredLink(connection, terminal)
+
+  // Assert
+  assert.deepEqual(restoreCommands, [
     {
       type: "restore",
       id: terminal,
     },
   ])
-  connection.receive.emit("restored", terminal, {
-    reverse: true,
+  assert.deepEqual(linkIds(updated, pairedPrTab.id), [terminal])
+})
+
+test("when Firefox restores the link after retrying a rejected handoff write, it does not activate the tab", async () => {
+  // Arrange
+  const { original, tabs, tabValues, terminal } = await openPairedFirefoxForUpdate()
+  const allowHandoffWrite = original.rejectStorageWrites("liveTetherUpdateV1")
+  await original.requestUpdate(updatedVersion)
+  allowHandoffWrite()
+  await original.requestUpdate(updatedVersion)
+  const [reloadSnapshot] = original.reloads
+  const updated = await openFirefoxAfterUpdate(tabs, {
+    storage: reloadSnapshot,
+    tabValues,
   })
-  await setImmediate()
-  assert.deepEqual(linkIds(updated, 2), [terminal])
+  const [connection] = updated.connections
+
+  // Act
+  await acknowledgeRestoredLink(connection, terminal)
+
+  // Assert
   assert.deepEqual(updated.activations, [])
 })
 
-test("when Firefox cannot claim the handoff, native proof waits until Firefox consumes it", async () => {
-  // Arrange
-  const tabValues = new Map()
-  const idleTab = prTab(1, nonPr)
-  const pairedPrTab = prTab(2, firstPr)
-  const tabs = [idleTab, pairedPrTab]
-  const original = await openFirefox(tabs, {
-    tabValues,
-  })
-  const terminal = await original.pair(2)
+async function openFirefoxWithRejectedHandoffRemoval() {
+  const { original, tabs, tabValues, pairedPrTab, terminal } = await openPairedFirefoxForUpdate()
   await original.requestUpdate(updatedVersion)
-  const storage = original.reloads[0]
+  const [storage] = original.reloads
   const savedSnapshot = structuredClone(storage)
   const failedStorageRemovals = new Set(["liveTetherUpdateV1"])
   const delayedHandoffRemoval = Promise.withResolvers()
-
-  // Act while the handoff cannot be consumed.
-  const updated = await openFirefox(tabs, {
+  const updated = await openFirefoxAfterUpdate(tabs, {
     storage,
     tabValues,
     failedStorageRemovals,
     pausedStorageRemoval: delayedHandoffRemoval.promise,
-    installReason: "update",
-    previousVersion: manifest.version,
-    version: updatedVersion,
   })
+  return {
+    updated,
+    storage,
+    savedSnapshot,
+    failedStorageRemovals,
+    delayedHandoffRemoval,
+    pairedPrTab,
+    terminal,
+  }
+}
 
-  // Assert
-  assert.deepEqual(updated.storageRemovals, ["liveTetherUpdateV1"])
-  assert.deepEqual(storage, savedSnapshot)
-  assert.deepEqual(updated.connections, [])
-  assert.deepEqual(linkIds(updated, 2), [])
+test("when Firefox retries a rejected handoff claim, the handoff remains intact until its removal completes", async () => {
+  // Arrange
+  const { updated, storage, savedSnapshot, failedStorageRemovals, delayedHandoffRemoval, pairedPrTab, terminal } =
+    await openFirefoxWithRejectedHandoffRemoval()
+  const rejectedRemovals = updated.storageRemovals.slice()
+  const storageAfterRejection = structuredClone(storage)
 
-  // Act again while the popup retry's removal is pending.
+  // Act
   failedStorageRemovals.clear()
   const retryGesture = updated.act(pairedPrTab.id, "pair")
   await setImmediate()
-
-  // Assert that the retry reached storage but cannot start native proof yet.
-  assert.deepEqual(updated.storageRemovals, ["liveTetherUpdateV1", "liveTetherUpdateV1"])
-  assert.deepEqual(storage, savedSnapshot)
-  assert.deepEqual(updated.connections, [])
-
-  // Act after Firefox can complete the durable claim.
+  const pendingRemovals = updated.storageRemovals.slice()
+  const storageWhilePending = structuredClone(storage)
   delayedHandoffRemoval.resolve()
   await setImmediate()
-
-  // Assert that only the original terminal needs proof.
-  assert.equal(Object.hasOwn(storage, "liveTetherUpdateV1"), false)
+  const handoffStillStored = Object.hasOwn(storage, "liveTetherUpdateV1")
   const [connection] = updated.connections
-  assert.deepEqual(connection.sent, [
+  await acknowledgeRestoredLink(connection, terminal)
+  await retryGesture
+
+  // Assert
+  assert.deepEqual(rejectedRemovals, ["liveTetherUpdateV1"])
+  assert.deepEqual(storageAfterRejection, savedSnapshot)
+  assert.deepEqual(pendingRemovals, ["liveTetherUpdateV1", "liveTetherUpdateV1"])
+  assert.deepEqual(storageWhilePending, savedSnapshot)
+  assert.equal(handoffStillStored, false)
+})
+
+test("when the handoff removal fails and then stays pending, Firefox waits before asking the helper for proof", async () => {
+  // Arrange
+  const { updated, failedStorageRemovals, delayedHandoffRemoval, pairedPrTab, terminal } =
+    await openFirefoxWithRejectedHandoffRemoval()
+  const connectionsAfterRejection = updated.connections.slice()
+
+  // Act
+  failedStorageRemovals.clear()
+  const retryGesture = updated.act(pairedPrTab.id, "pair")
+  await setImmediate()
+  const connectionsWhilePending = updated.connections.slice()
+  delayedHandoffRemoval.resolve()
+  await setImmediate()
+  const [connection] = updated.connections
+  const restoreCommands = connection.sent.slice()
+  await acknowledgeRestoredLink(connection, terminal)
+  await retryGesture
+
+  // Assert
+  assert.deepEqual(connectionsAfterRejection, [])
+  assert.deepEqual(connectionsWhilePending, [])
+  assert.deepEqual(restoreCommands, [
     {
       type: "restore",
       id: terminal,
     },
   ])
+})
+
+test("when Firefox finally claims a rejected handoff, the popup shows the original link only after native proof", async () => {
+  // Arrange
+  const { updated, failedStorageRemovals, delayedHandoffRemoval, pairedPrTab, terminal } =
+    await openFirefoxWithRejectedHandoffRemoval()
+  const linksAfterRejection = linkIds(updated, pairedPrTab.id)
+  failedStorageRemovals.clear()
+  const retryGesture = updated.act(pairedPrTab.id, "pair")
+  await setImmediate()
+  delayedHandoffRemoval.resolve()
+  await setImmediate()
+  const [connection] = updated.connections
+  const linksBeforeProof = linkIds(updated, pairedPrTab.id)
+
+  // Act
   connection.receive.emit("restored", terminal, {
     reverse: true,
   })
-  assert.equal(await retryGesture, false)
+  const pairingAccepted = await retryGesture
+
+  // Assert
+  assert.deepEqual(linksAfterRejection, [])
+  assert.deepEqual(linksBeforeProof, [])
+  assert.equal(pairingAccepted, false)
   assert.deepEqual(linkIds(updated, pairedPrTab.id), [terminal])
 })
 
-test("when Firefox cannot read a saved graph or a live tab marker, it retries without losing the link", async () => {
-  // Arrange
-  const storage = {}
-  const tabValues = new Map()
-  const idleTab = prTab(1, nonPr)
-  const pairedPrTab = prTab(2, firstPr)
-  const tabs = [idleTab, pairedPrTab]
-  const original = await openFirefox(tabs, {
-    storage,
-    tabValues,
-  })
-  const terminal = await original.pair(2)
+async function openFirefoxWithUnreadableSavedGraph() {
+  const { original, storage, tabs, tabValues, pairedPrTab, terminal } = await openPairedFirefoxForUpdate()
   await original.requestUpdate(updatedVersion)
   const savedSnapshot = structuredClone(storage)
-  const claimedSnapshot = structuredClone(savedSnapshot)
-  delete claimedSnapshot.liveTetherUpdateV1
   const failedStorageReads = new Set(["liveTethersV1"])
   const failedTabValueReads = new Set()
-
-  // Act while the saved graph is unreadable.
-  const updated = await openFirefox(tabs, {
+  const updated = await openFirefoxAfterUpdate(tabs, {
     storage,
     tabValues,
     failedStorageReads,
     failedTabValueReads,
-    installReason: "update",
-    previousVersion: manifest.version,
-    version: updatedVersion,
   })
-  const snapshotAfterFailedRestore = structuredClone(storage)
-  updated.requestUpdate(laterVersion)
-  await setImmediate()
+  return {
+    updated,
+    storage,
+    savedSnapshot,
+    tabs,
+    tabValues,
+    pairedPrTab,
+    terminal,
+    failedStorageReads,
+    failedTabValueReads,
+  }
+}
 
-  // Assert that neither the failed restore nor the next update overwrites the graph.
-  assert.deepEqual(snapshotAfterFailedRestore, savedSnapshot)
-  assert.deepEqual(storage, savedSnapshot)
-  assert.deepEqual(updated.connections, [])
-  assert.deepEqual(updated.reloads, [])
-
-  // A readable graph is not enough while its live tab marker cannot be checked.
-  failedTabValueReads.add(2)
+async function retryUpdateWithUnreadableTabMarker(updated, tabId, failedStorageReads, failedTabValueReads) {
+  failedTabValueReads.add(tabId)
   failedStorageReads.clear()
   updated.requestUpdate(laterVersion)
   await setImmediate()
-  assert.deepEqual(storage, claimedSnapshot)
-  assert.deepEqual(updated.reloads, [])
-  assert.deepEqual(updated.connections, [])
+}
 
-  // Retry from the existing popup action, without waiting for a new update.
+function makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads) {
   failedStorageReads.add("liveTethersV1")
   storage.liveTethersV1 = {
     tabs: [],
     groups: [],
   }
   failedTabValueReads.clear()
-  const retryGesture = updated.act(2, "pair")
-  const concurrentGesture = updated.act(2, "pair")
+}
+
+test("when the graph read fails and then the tab marker read fails, Firefox does not overwrite the saved graph", async () => {
+  // Arrange
+  const { updated, storage, savedSnapshot, pairedPrTab, failedStorageReads, failedTabValueReads } =
+    await openFirefoxWithUnreadableSavedGraph()
+  const snapshotAfterFailedRestore = structuredClone(storage)
+  const claimedSnapshot = structuredClone(savedSnapshot)
+  delete claimedSnapshot.liveTetherUpdateV1
+
+  // Act
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
+  const snapshotAfterFailedUpdate = structuredClone(storage)
+  await retryUpdateWithUnreadableTabMarker(updated, pairedPrTab.id, failedStorageReads, failedTabValueReads)
+
+  // Assert
+  assert.deepEqual(snapshotAfterFailedRestore, savedSnapshot)
+  assert.deepEqual(snapshotAfterFailedUpdate, savedSnapshot)
+  assert.deepEqual(storage, claimedSnapshot)
+})
+
+test("when graph and marker reads fail, the staged update waits for a new request after native proof", async () => {
+  // Arrange
+  const { updated, storage, pairedPrTab, terminal, failedStorageReads, failedTabValueReads } =
+    await openFirefoxWithUnreadableSavedGraph()
+
+  // Act
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
+  const reloadsWithUnreadableGraph = updated.reloads.slice()
+  await retryUpdateWithUnreadableTabMarker(updated, pairedPrTab.id, failedStorageReads, failedTabValueReads)
+  const reloadsWithUnreadableMarker = updated.reloads.slice()
+
+  makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads)
+  const retryGesture = updated.act(pairedPrTab.id, "pair")
+  const concurrentGesture = updated.act(pairedPrTab.id, "pair")
   await setImmediate()
   const [connection] = updated.connections
-  const linksBeforeVerification = linkIds(updated, 2)
-  const reloadsBeforeVerification = updated.reloads.length
-  connection.receive.emit("restored", terminal, {
-    reverse: true,
-  })
+  const reloadsBeforeProof = updated.reloads.length
+  await acknowledgeRestoredLink(connection, terminal)
+  await retryGesture
+  await concurrentGesture
+  const reloadsAfterProof = updated.reloads.slice()
+
+  updated.requestUpdate(laterVersion)
   await setImmediate()
+
+  // Assert
+  assert.deepEqual(reloadsWithUnreadableGraph, [])
+  assert.deepEqual(reloadsWithUnreadableMarker, [])
+  assert.equal(reloadsBeforeProof, 0)
+  assert.deepEqual(reloadsAfterProof, [])
+  assert.equal(updated.reloads.length, 1)
+})
+
+test("when concurrent popup gestures retry failed graph and marker reads, only one native proof request is sent", async () => {
+  // Arrange
+  const { updated, storage, pairedPrTab, terminal, failedStorageReads, failedTabValueReads } =
+    await openFirefoxWithUnreadableSavedGraph()
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
+  const connectionsWithUnreadableGraph = updated.connections.slice()
+  await retryUpdateWithUnreadableTabMarker(updated, pairedPrTab.id, failedStorageReads, failedTabValueReads)
+  const connectionsWithUnreadableMarker = updated.connections.slice()
+  makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads)
+
+  // Act
+  const retryGesture = updated.act(pairedPrTab.id, "pair")
+  const concurrentGesture = updated.act(pairedPrTab.id, "pair")
+  await setImmediate()
+  const [connection] = updated.connections
+  await acknowledgeRestoredLink(connection, terminal)
+
+  // Assert
+  assert.deepEqual(connectionsWithUnreadableGraph, [])
+  assert.deepEqual(connectionsWithUnreadableMarker, [])
   assert.equal(await retryGesture, false)
   assert.equal(await concurrentGesture, false)
   assert.equal(updated.connections.length, 1)
-  assert.deepEqual(updated.reloads, [])
-
-  // Recovery used the original link instead of arming a duplicate.
   assert.deepEqual(connection.sent, [
     {
       type: "restore",
       id: terminal,
     },
   ])
-  assert.deepEqual(linksBeforeVerification, [])
-  assert.equal(reloadsBeforeVerification, 0)
-  assert.deepEqual(linkIds(updated, 2), [terminal])
+})
+
+test("when native proof completes recovery from failed graph and marker reads, the popup shows the original link", async () => {
+  // Arrange
+  const { updated, storage, pairedPrTab, terminal, failedStorageReads, failedTabValueReads } =
+    await openFirefoxWithUnreadableSavedGraph()
   updated.requestUpdate(laterVersion)
   await setImmediate()
-  assert.equal(updated.reloads.length, 1)
+  await retryUpdateWithUnreadableTabMarker(updated, pairedPrTab.id, failedStorageReads, failedTabValueReads)
+  makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads)
+  const retryGesture = updated.act(pairedPrTab.id, "pair")
+  const concurrentGesture = updated.act(pairedPrTab.id, "pair")
+  await setImmediate()
+  const [connection] = updated.connections
+  const linksBeforeProof = linkIds(updated, pairedPrTab.id)
 
-  const reloaded = await openFirefox(tabs, {
-    storage: updated.reloads[0],
+  // Act
+  await acknowledgeRestoredLink(connection, terminal)
+  await retryGesture
+  await concurrentGesture
+
+  // Assert
+  assert.deepEqual(linksBeforeProof, [])
+  assert.deepEqual(linkIds(updated, pairedPrTab.id), [terminal])
+})
+
+test("when a second update reloads after failed graph and marker reads recover, the original terminal still routes to its tab", async () => {
+  // Arrange
+  const { updated, storage, tabs, tabValues, pairedPrTab, terminal, failedStorageReads, failedTabValueReads } =
+    await openFirefoxWithUnreadableSavedGraph()
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
+  await retryUpdateWithUnreadableTabMarker(updated, pairedPrTab.id, failedStorageReads, failedTabValueReads)
+  makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads)
+  const retryGesture = updated.act(pairedPrTab.id, "pair")
+  const concurrentGesture = updated.act(pairedPrTab.id, "pair")
+  await setImmediate()
+  const [connection] = updated.connections
+  await acknowledgeRestoredLink(connection, terminal)
+  await retryGesture
+  await concurrentGesture
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
+  const [reloadSnapshot] = updated.reloads
+  const reloaded = await openFirefoxAfterUpdate(tabs, {
+    storage: reloadSnapshot,
     tabValues,
-    installReason: "update",
     previousVersion: updatedVersion,
     version: laterVersion,
   })
   const [reconnected] = reloaded.connections
-  reconnected.receive.emit("restored", terminal, {
-    reverse: true,
-  })
-  await setImmediate()
+  await acknowledgeRestoredLink(reconnected, terminal)
+
+  // Act
   reconnected.chooseTerminal(terminal)
   await setImmediate()
-  assert.deepEqual(reloaded.activations, [[2, activateWithoutNavigating]])
+
+  // Assert
+  assert.deepEqual(reloaded.activations, [[pairedPrTab.id, activateWithoutNavigating]])
 })
 
 function challengeVisit(connection, { id, head, visit }) {
