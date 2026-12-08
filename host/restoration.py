@@ -1,10 +1,14 @@
 """Bounded terminal evidence for reconnecting native-messaging clients."""
 
 import fcntl
+import hashlib
 import json
 import os
 import re
 import stat
+import sys
+import time
+import uuid
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
@@ -14,6 +18,147 @@ _RECORD_NAME = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 _STAGED_FILE = "pairing.tmp"
 MAX_RECORD_BYTES = 4096
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_PROC_ROOT = Path("/proc")
+_ANONYMOUS_PIPE = re.compile(r"pipe:\[[0-9]+\]")
+_FIREFOX_EXECUTABLES = {"firefox", "firefox-bin", "firefox-esr"}
+_BROWSER_INSPECTION_SECONDS = 0.15
+_MAX_PROCESS_ENTRIES = 4096
+_MAX_BROWSER_DESCRIPTORS = 4096
+
+
+class _IncompleteBrowserInspection(Exception):
+    pass
+
+
+def browser_session(stdin_fd, stdout_fd):
+    """Identify the live Firefox process on this native messaging connection."""
+    if sys.platform != "linux":
+        return None
+
+    try:
+        stdin_pipe = os.readlink(_PROC_ROOT / "self/fd" / str(stdin_fd))
+        stdout_pipe = os.readlink(_PROC_ROOT / "self/fd" / str(stdout_fd))
+        if stdin_pipe == stdout_pipe or not all(
+            _ANONYMOUS_PIPE.fullmatch(pipe) for pipe in (stdin_pipe, stdout_pipe)
+        ):
+            return None
+
+        deadline = time.monotonic() + _BROWSER_INSPECTION_SECONDS
+        pipes = {stdin_pipe, stdout_pipe}
+        owner = _find_browser_pipe_owner(pipes, os.getuid(), deadline)
+        if owner is None:
+            return None
+
+        process, start_ticks, descriptors = owner
+        boot_id = uuid.UUID((_PROC_ROOT / "sys/kernel/random/boot_id").read_text(encoding="ascii").strip())
+        if not _still_owns_browser_pipes(process, start_ticks, descriptors, deadline):
+            return None
+    except (OSError, ValueError, _IncompleteBrowserInspection):
+        return None
+
+    identity = f"omp-tab-tether:firefox:{boot_id.hex}:{process.name}:{start_ticks}"
+    return hashlib.sha256(identity.encode("ascii")).hexdigest()
+
+
+def _find_browser_pipe_owner(pipes, uid, deadline):
+    parent = _PROC_ROOT / str(os.getppid())
+    try:
+        if parent.stat().st_uid == uid and _is_firefox_candidate(parent):
+            owner = _browser_pipe_owner(parent, pipes, deadline)
+            if owner is not None:
+                return owner
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+
+    # A native messaging proxy or wrapper need not hold either browser pipe.
+    owner = None
+    with os.scandir(_PROC_ROOT) as processes:
+        for index, entry in enumerate(processes):
+            _check_browser_inspection_budget(index, _MAX_PROCESS_ENTRIES, deadline)
+            if not entry.name.isascii() or not entry.name.isdecimal():
+                continue
+
+            process = Path(entry.path)
+            try:
+                if entry.stat(follow_symlinks=False).st_uid != uid or not _is_firefox_candidate(process):
+                    continue
+
+                candidate = _browser_pipe_owner(process, pipes, deadline)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+
+            if candidate is None:
+                continue
+            if owner is not None:
+                return None
+
+            owner = candidate
+
+    return owner
+
+
+def _is_firefox_candidate(process):
+    try:
+        executable = os.readlink(process / "exe")
+    except PermissionError:
+        # An inaccessible Firefox could still be a second owner.
+        with (process / "comm").open(encoding="ascii", errors="replace") as stream:
+            if stream.read(16).strip() in _FIREFOX_EXECUTABLES:
+                raise
+        return False
+
+    return os.path.basename(executable.removesuffix(" (deleted)")) in _FIREFOX_EXECUTABLES
+
+
+def _browser_pipe_owner(process, pipes, deadline):
+    start_ticks = _process_start_ticks(process)
+    if start_ticks is None:
+        return None
+
+    descriptors = {}
+    with os.scandir(process / "fd") as entries:
+        for index, entry in enumerate(entries):
+            _check_browser_inspection_budget(index, _MAX_BROWSER_DESCRIPTORS, deadline)
+            try:
+                pipe = os.readlink(entry.path)
+            except FileNotFoundError:
+                continue
+
+            if pipe not in pipes:
+                continue
+
+            descriptors[pipe] = entry.path
+            if descriptors.keys() == pipes:
+                if _process_start_ticks(process) == start_ticks:
+                    return process, start_ticks, descriptors
+                return None
+
+    return None
+
+
+def _still_owns_browser_pipes(process, start_ticks, descriptors, deadline):
+    if process.stat().st_uid != os.getuid() or not _is_firefox_candidate(process):
+        return False
+    if any(os.readlink(path) != pipe for pipe, path in descriptors.items()):
+        return False
+
+    return _process_start_ticks(process) == start_ticks and time.monotonic() < deadline
+
+
+def _process_start_ticks(process):
+    with (process / "stat").open("rb") as stream:
+        fields = stream.read(4096).rsplit(b")", 1)[-1].split()
+
+    # Fields 3 (state) and 22 (starttime) follow the parenthesized command name.
+    if len(fields) <= 19 or fields[0] in (b"Z", b"X", b"x") or not fields[19].isdigit():
+        return None
+
+    return int(fields[19])
+
+
+def _check_browser_inspection_budget(index, limit, deadline):
+    if index >= limit or time.monotonic() >= deadline:
+        raise _IncompleteBrowserInspection
 
 
 def is_private(metadata, mode):

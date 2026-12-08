@@ -14,7 +14,7 @@ from uuid import UUID
 from gi.repository import Gio, GLib
 
 from host.discovery import CheckoutMatches, Registration
-from host.restoration import STORE_DIRECTORY, PairingStore
+from host.restoration import STORE_DIRECTORY, PairingStore, browser_session
 
 from host.tab_tether import (
     ACCESSIBLE_ROOT,
@@ -854,6 +854,119 @@ class FocusRegistrationTests(unittest.TestCase):
             self.assertEqual(registration_for_focus(focus, 9_000_000_000), (None, "ambiguous-focus-registration"))
 
 
+class BrowserSessionTests(unittest.TestCase):
+    stdin_pipe = "pipe:[518]"
+    stdout_pipe = "pipe:[827]"
+
+    def setUp(self):
+        self.proc = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("host.restoration._PROC_ROOT", self.proc))
+        self.parent_pid = self.enterContext(patch("host.restoration.os.getppid", return_value=32))
+        self.enterContext(patch("host.restoration.time.monotonic", return_value=100))
+        self.stdio = self.proc / "self/fd"
+        self.stdio.mkdir(parents=True)
+        (self.stdio / "0").symlink_to(self.stdin_pipe)
+        (self.stdio / "1").symlink_to(self.stdout_pipe)
+        self.boot_id = self.proc / "sys/kernel/random/boot_id"
+        self.boot_id.parent.mkdir(parents=True)
+        self.boot_id.write_text("98a14560-d64d-4e73-b1af-9f335d73dd1b\n", encoding="ascii")
+
+    def process(self, pid, executable, *pipes, start_ticks=8200):
+        process = self.proc / str(pid)
+        (process / "fd").mkdir(parents=True)
+        (process / "exe").symlink_to(executable)
+        self.write_process_stat(process, start_ticks)
+        for fd, pipe in enumerate(pipes, start=17):
+            (process / "fd" / str(fd)).symlink_to(pipe)
+        return process
+
+    def write_process_stat(self, process, start_ticks):
+        (process / "stat").write_text(f"{process.name} (name with a ) parenthesis) S {'0 ' * 18}{start_ticks}\n",
+                                      encoding="ascii")
+
+    def test_direct_firefox_parent_proves_identity_without_a_system_wide_scan(self):
+        self.process(32, "/usr/lib/firefox-esr/firefox-esr", self.stdout_pipe, self.stdin_pipe)
+
+        with patch("host.restoration._MAX_PROCESS_ENTRIES", 0):
+            session = browser_session(0, 1)
+
+        self.assertRegex(session, r"^[0-9a-f]{64}$")
+
+    def test_proxy_and_tracing_wrapper_report_the_browser_identity_not_their_own(self):
+        self.process(32, "/usr/libexec/xdg-native-messaging-proxy")
+        self.process(55, "/usr/bin/strace", self.stdin_pipe, self.stdout_pipe)
+        self.process(201, "/home/qa/firefox-developer/firefox", self.stdin_pipe, self.stdout_pipe)
+
+        proxied_session = browser_session(0, 1)
+        self.parent_pid.return_value = 55
+        traced_session = browser_session(0, 1)
+        self.parent_pid.return_value = 201
+        direct_session = browser_session(0, 1)
+
+        self.assertRegex(proxied_session, r"^[0-9a-f]{64}$")
+        self.assertEqual(traced_session, proxied_session)
+        self.assertEqual(direct_session, proxied_session)
+
+    def test_reopening_the_host_with_new_pipes_preserves_the_browser_session(self):
+        firefox = self.process(32, "/usr/bin/firefox", self.stdin_pipe, self.stdout_pipe)
+        first_session = browser_session(0, 1)
+        for link in (self.stdio / "0", firefox / "fd/17"):
+            link.unlink()
+            link.symlink_to("pipe:[662]")
+        for link in (self.stdio / "1", firefox / "fd/18"):
+            link.unlink()
+            link.symlink_to("pipe:[724]")
+
+        self.assertRegex(first_session, r"^[0-9a-f]{64}$")
+        self.assertEqual(browser_session(0, 1), first_session)
+
+    def test_reused_pid_or_new_boot_cannot_reuse_the_browser_session(self):
+        firefox = self.process(32, "/usr/bin/firefox", self.stdin_pipe, self.stdout_pipe)
+        old_session = browser_session(0, 1)
+        self.write_process_stat(firefox, 8700)
+        reused_pid_session = browser_session(0, 1)
+        self.boot_id.write_text("64181e6d-355c-4fcc-8743-385eb00cb00d\n", encoding="ascii")
+        new_boot_session = browser_session(0, 1)
+
+        for session in (old_session, reused_pid_session, new_boot_session):
+            self.assertRegex(session, r"^[0-9a-f]{64}$")
+        self.assertEqual(len({old_session, reused_pid_session, new_boot_session}), 3)
+
+    def test_each_pipe_owned_by_a_different_browser_does_not_prove_identity(self):
+        self.process(32, "/usr/bin/firefox", self.stdin_pipe, "pipe:[42]")
+        self.process(67, "/snap/firefox/9303/usr/lib/firefox/firefox", self.stdout_pipe)
+
+        self.assertIsNone(browser_session(0, 1))
+
+    def test_different_processes_with_the_same_start_ticks_have_different_browser_sessions(self):
+        self.process(32, "/usr/lib/firefox/firefox", self.stdin_pipe, self.stdout_pipe)
+        self.process(67, "/usr/lib/firefox/firefox", self.stdin_pipe, self.stdout_pipe)
+        first_session = browser_session(0, 1)
+
+        self.parent_pid.return_value = 67
+        other_session = browser_session(0, 1)
+
+        self.assertRegex(first_session, r"^[0-9a-f]{64}$")
+        self.assertRegex(other_session, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(first_session, other_session)
+
+    def test_two_firefox_candidates_owning_both_pipes_is_ambiguous(self):
+        self.process(32, "/usr/libexec/xdg-native-messaging-proxy")
+        self.process(67, "/snap/firefox/9303/usr/lib/firefox/firefox", self.stdin_pipe, self.stdout_pipe)
+        self.process(68, "/usr/lib/firefox/firefox", self.stdin_pipe, self.stdout_pipe)
+
+        self.assertIsNone(browser_session(0, 1))
+
+    def test_unprovable_descriptor_inspection_omits_identity(self):
+        self.process(32, "/usr/libexec/xdg-native-messaging-proxy")
+        self.process(67, "/usr/lib/firefox/firefox", self.stdin_pipe, self.stdout_pipe)
+
+        with patch("host.restoration._MAX_BROWSER_DESCRIPTORS", 1):
+            session = browser_session(0, 1)
+
+        self.assertIsNone(session)
+
+
 class RestorationTests(unittest.TestCase):
     def setUp(self):
         self.runtime = Path(self.enterContext(TemporaryDirectory()))
@@ -876,6 +989,30 @@ class RestorationTests(unittest.TestCase):
             HEAD: self.registration,
         })
         self.mock_inspect_heads = self.enterContext(patch("host.tab_tether.inspect_heads", return_value=self.live_inspection))
+
+    def test_startup_sends_the_browser_session_in_restore_ready(self):
+        browser = "a" * 64
+        host = self.connect()
+        host.loop = Mock()
+        stream = io.BytesIO()
+        self.mock_write_event.side_effect = write_event
+        with (
+            patch("host.tab_tether.GLib.io_add_watch"),
+            patch("host.tab_tether.restoration.browser_session", return_value=browser),
+            patch("host.tab_tether.sys.stdout", Mock(buffer=stream)),
+        ):
+            host.run()
+
+        stream.seek(0)
+        for _ in range(2):
+            (size,) = HEADER.unpack(stream.read(HEADER.size))
+            stream.seek(size, io.SEEK_CUR)
+        (size,) = HEADER.unpack(stream.read(HEADER.size))
+        self.assertEqual(json.loads(stream.read(size)), {
+            "type": "restore-ready",
+            "id": GROUP_SELECT_CAPABILITY_ID,
+            "browserSession": browser,
+        })
 
     def queue_idle(self, callback, *args):
         self.idle_callbacks.append((callback, args))
@@ -1485,7 +1622,10 @@ class NaturalPairingTests(unittest.TestCase):
 
     def test_startup_advertises_supported_commands_without_observing_or_selecting(self):
         self.host.loop = Mock()
-        with patch("host.tab_tether.GLib.io_add_watch"):
+        with (
+            patch("host.tab_tether.GLib.io_add_watch"),
+            patch("host.tab_tether.restoration.browser_session", return_value=None),
+        ):
             self.host.run()
 
         self.assertEqual(self.events, [

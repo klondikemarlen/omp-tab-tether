@@ -170,7 +170,18 @@ class CommandDecoder:
         return kind, pairing_id
 
 
-def write_event(stream, kind, pairing_id, *, visit=None, head=None, existing=None, reason=None, reverse=None):
+def write_event(
+    stream,
+    kind,
+    pairing_id,
+    *,
+    visit=None,
+    head=None,
+    existing=None,
+    reason=None,
+    reverse=None,
+    browser_session=None,
+):
     event = {
         "type": kind,
         "id": pairing_id,
@@ -190,6 +201,8 @@ def write_event(stream, kind, pairing_id, *, visit=None, head=None, existing=Non
             "branch": branch,
             "sha": sha,
         }
+    if browser_session is not None:
+        event["browserSession"] = browser_session
 
     payload = json.dumps(event).encode("utf-8")
     stream.write(HEADER.pack(len(payload)) + payload)
@@ -1826,7 +1839,11 @@ class NativeHost:
         GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, watch, self.read_input, fd)
         self.emit("group-select-ready", GROUP_SELECT_CAPABILITY_ID)
         self.emit("arm-shared-ready", GROUP_SELECT_CAPABILITY_ID)
-        self.emit("restore-ready", GROUP_SELECT_CAPABILITY_ID)
+        browser_session = restoration.browser_session(fd, sys.stdout.fileno())
+        if browser_session is None:
+            self.emit("restore-ready", GROUP_SELECT_CAPABILITY_ID)
+        else:
+            self.emit("restore-ready", GROUP_SELECT_CAPABILITY_ID, browser_session=browser_session)
         self.loop.run()
 
     def read_input(self, _source, _condition, fd):
