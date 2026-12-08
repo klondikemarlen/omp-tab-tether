@@ -3969,7 +3969,10 @@ test("when reopening the popup lets the helper prove its Firefox session, the st
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const tabs = [prTab(1, nonPr), prTab(2, firstPr), prTab(3, secondPr)]
+  const idleTab = prTab(1, nonPr)
+  const linkedTab = prTab(2, firstPr)
+  const pausedTab = prTab(3, secondPr)
+  const tabs = [idleTab, linkedTab, pausedTab]
   const original = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3977,6 +3980,7 @@ test("when reopening the popup lets the helper prove its Firefox session, the st
     canRecheckBrowserSession: true,
   })
   const terminal = await original.pair(2)
+  await original.pair(pausedTab.id, terminal)
   await original.toggleTether(3, false)
   const savedSnapshot = structuredClone(storage)
   const [outgoing] = original.connections
@@ -4049,18 +4053,24 @@ test("when reopening the popup lets the helper prove its Firefox session, the st
 test("when the helper cannot prove its Firefox session, a pause alone prevents reload without repeated rechecks", async () => {
   // Arrange
   const storage = {}
-  const tabs = [prTab(1, nonPr), prTab(2, firstPr)]
+  const idleTab = prTab(1, nonPr)
+  const pausedTab = prTab(2, firstPr)
+  const tabs = [idleTab, pausedTab]
   const original = await openFirefox(tabs, {
     storage,
     browserSession: null,
     canRecheckBrowserSession: true,
   })
+  await original.pair(pausedTab.id)
   await original.toggleTether(2, false)
+  const [firstConnection] = original.connections
+  firstConnection.onDisconnect.emit()
+  await setImmediate()
   const savedSnapshot = structuredClone(storage)
 
   // Act
   await original.requestUpdate(updatedVersion)
-  const [outgoing] = original.connections
+  const [, outgoing] = original.connections
   outgoing.receive.emit("restore-ready", groupSelectionCapability, {
     canRecheckBrowserSession: true,
   })
@@ -4080,7 +4090,8 @@ test("when the helper cannot prove its Firefox session, a pause alone prevents r
 
 test("when there are no tethers or pauses, an update can reload without Firefox session proof", async () => {
   // Arrange
-  const tabs = [prTab(1, nonPr)]
+  const idleTab = prTab(1, nonPr)
+  const tabs = [idleTab]
   const original = await openFirefox(tabs)
 
   // Act
@@ -4095,7 +4106,9 @@ test("when there are no tethers or pauses, an update can reload without Firefox 
 test("when the incoming helper initially lacks identity, later proof from the same Firefox restores the claimed link", async () => {
   // Arrange
   const tabValues = new Map()
-  const tabs = [prTab(1, nonPr), prTab(2, firstPr)]
+  const idleTab = prTab(1, nonPr)
+  const linkedTab = prTab(2, firstPr)
+  const tabs = [idleTab, linkedTab]
   const original = await openFirefox(tabs, {
     tabValues,
   })
@@ -4143,7 +4156,9 @@ test("when the incoming helper initially lacks identity, later proof from the sa
 test("when a previously unidentified incoming helper proves a different Firefox session, no link is restored", async () => {
   // Arrange
   const tabValues = new Map()
-  const tabs = [prTab(1, nonPr), prTab(2, firstPr)]
+  const idleTab = prTab(1, nonPr)
+  const linkedTab = prTab(2, firstPr)
+  const tabs = [idleTab, linkedTab]
   const original = await openFirefox(tabs, {
     tabValues,
   })
