@@ -3718,7 +3718,21 @@ test("when reading saved links fails temporarily, the add-on preserves the snaps
   assert.deepEqual(linksBeforeVerification, [])
   assert.equal(reloadsBeforeVerification, 0)
   assert.deepEqual(linkIds(updated, 2), [terminal])
-  assert.deepEqual(updated.reloads, [savedSnapshot])
+  assert.equal(updated.reloads.length, 1)
+
+  const reloaded = await openFirefox(tabs, {
+    storage: updated.reloads[0],
+    tabValues,
+    installReason: "update",
+  })
+  const [reconnected] = reloaded.connections
+  reconnected.receive.emit("restored", terminal, {
+    reverse: true,
+  })
+  await setImmediate()
+  reconnected.chooseTerminal(terminal)
+  await setImmediate()
+  assert.deepEqual(reloaded.activations, [[2, activateWithoutNavigating]])
 })
 
 function challengeVisit(connection, { id, head, visit }) {
