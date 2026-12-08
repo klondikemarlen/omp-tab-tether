@@ -11,6 +11,7 @@ EXTENSION_FILES = (
     "pull-request-views.js",
     "request-native-terminal-selection.js",
     "terminal-links.js",
+    "tether-state.js",
     "background.js",
     "_locales/en/messages.json",
     "icons/tether.svg",
