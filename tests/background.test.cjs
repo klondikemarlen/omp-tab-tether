@@ -3409,6 +3409,7 @@ test("when an update restores verified learned links, Firefox does not fetch PR 
   await setImmediate()
 
   // Assert
+  assert.deepEqual(linkIds(updated, siblingPrTab.id), [learned])
   assert.equal(updated.requests.length, 0)
 })
 
@@ -5236,13 +5237,6 @@ async function openFirefoxWithUnreadableSavedGraph() {
   }
 }
 
-async function retryUpdateWithUnreadableTabMarker(updated, tabId, failedStorageReads, failedTabValueReads) {
-  failedTabValueReads.add(tabId)
-  failedStorageReads.clear()
-  updated.requestUpdate(laterVersion)
-  await setImmediate()
-}
-
 function makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads) {
   failedStorageReads.add("liveTethersV1")
   storage.liveTethersV1 = {
@@ -5264,7 +5258,10 @@ test("when the graph read fails and then the tab marker read fails, Firefox does
   updated.requestUpdate(laterVersion)
   await setImmediate()
   const snapshotAfterFailedUpdate = structuredClone(storage)
-  await retryUpdateWithUnreadableTabMarker(updated, pairedPrTab.id, failedStorageReads, failedTabValueReads)
+  failedTabValueReads.add(pairedPrTab.id)
+  failedStorageReads.clear()
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
 
   // Assert
   assert.deepEqual(snapshotAfterFailedRestore, savedSnapshot)
@@ -5281,7 +5278,10 @@ test("when graph and marker reads fail, the staged update waits for a new reques
   updated.requestUpdate(laterVersion)
   await setImmediate()
   const reloadsWithUnreadableGraph = updated.reloads.slice()
-  await retryUpdateWithUnreadableTabMarker(updated, pairedPrTab.id, failedStorageReads, failedTabValueReads)
+  failedTabValueReads.add(pairedPrTab.id)
+  failedStorageReads.clear()
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
   const reloadsWithUnreadableMarker = updated.reloads.slice()
 
   makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads)
@@ -5313,7 +5313,10 @@ test("when concurrent popup gestures retry failed graph and marker reads, only o
   updated.requestUpdate(laterVersion)
   await setImmediate()
   const connectionsWithUnreadableGraph = updated.connections.slice()
-  await retryUpdateWithUnreadableTabMarker(updated, pairedPrTab.id, failedStorageReads, failedTabValueReads)
+  failedTabValueReads.add(pairedPrTab.id)
+  failedStorageReads.clear()
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
   const connectionsWithUnreadableMarker = updated.connections.slice()
   makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads)
 
@@ -5344,7 +5347,10 @@ test("when native proof completes recovery from failed graph and marker reads, t
     await openFirefoxWithUnreadableSavedGraph()
   updated.requestUpdate(laterVersion)
   await setImmediate()
-  await retryUpdateWithUnreadableTabMarker(updated, pairedPrTab.id, failedStorageReads, failedTabValueReads)
+  failedTabValueReads.add(pairedPrTab.id)
+  failedStorageReads.clear()
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
   makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads)
   const retryGesture = updated.act(pairedPrTab.id, "pair")
   const concurrentGesture = updated.act(pairedPrTab.id, "pair")
@@ -5368,7 +5374,10 @@ test("when a second update reloads after failed graph and marker reads recover, 
     await openFirefoxWithUnreadableSavedGraph()
   updated.requestUpdate(laterVersion)
   await setImmediate()
-  await retryUpdateWithUnreadableTabMarker(updated, pairedPrTab.id, failedStorageReads, failedTabValueReads)
+  failedTabValueReads.add(pairedPrTab.id)
+  failedStorageReads.clear()
+  updated.requestUpdate(laterVersion)
+  await setImmediate()
   makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads)
   const retryGesture = updated.act(pairedPrTab.id, "pair")
   const concurrentGesture = updated.act(pairedPrTab.id, "pair")
