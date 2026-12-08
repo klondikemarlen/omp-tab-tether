@@ -36,6 +36,8 @@ Manual links belong to the individual Firefox tab. To follow a PR automatically 
 
 Starting with 0.9.0 of both the add-on and helper, leave your paired Firefox and Ptyxis tabs open during a normal Firefox add-on update. The running add-on passes its links to the new version without opening, reloading, or selecting a tab. Both ends must still be verifiable. For a learned link, the same OMP session must still match the repository, branch, and commit recorded at pairing time; recovery does not query GitHub for newer commits.
 
+If an update is waiting because the helper couldn’t identify the running Firefox instance, leave both apps open and reopen **OMP Tab Tether** in the toolbar to retry the check. You don’t need to unpair first.
+
 If you upgrade from 0.8.1 or earlier, reinstall the add-on manually, or replace a temporary preview without an update handoff, the links need to be made again. For a single Firefox tab, choose **Pair with terminal** and select its terminal. To link a PR across its overview, diff, and commit tabs again, [let Tab Tether relearn the PR](#let-matching-tabs-pair-automatically). Use Firefox’s Add-ons Manager for normal updates.
 
 ### Let matching tabs pair automatically
