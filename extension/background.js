@@ -121,6 +121,25 @@ const nativeTerminalRestore = new globalThis.NativeTerminalRestore({
   ensureConnection: () => Boolean(port) || connectHost(),
   postToHost,
 })
+const managedTetherUpdate = new globalThis.ManagedTetherUpdate({
+  tetherState,
+  nativeTerminalRestore,
+  ensureHostConnection: () => {
+    if (!port) connectHost()
+  },
+  readTetherGraph,
+  addRestoreTerminalIds,
+  installSavedGraph,
+  onUpdateApplying: () => {
+    selectionVersion += 1
+  },
+  onRestoreAttempt: () => {
+    activationVersion += 1
+    pendingNewTabSelection = null
+  },
+  onRestoreSettled: renderAllToolbars,
+  recordDebugEvent,
+})
 const terminalLinks = new globalThis.TerminalLinks({
   getPullRequestView: (tabId) => eligibleTabs.get(tabId),
   forgetTerminal: (id) => sendToHost("forget", id),
@@ -135,11 +154,6 @@ let observationId = null
 let isLearningReady = false
 let isGroupSelectionReady = false
 let isSharedArmingReady = false
-let tetherRestore = null
-let restoreAwaitingCapability = null
-let isFirefoxStarting = false
-let isApplyingUpdate = false
-let updateWaitingForBrowserSession = null
 let terminalSelectionTarget = null
 let discovery = null
 let visitSequence = 0
@@ -178,32 +192,13 @@ browser.tabs.onActivated.addListener(handleTabActivation)
 browser.tabs.onRemoved.addListener(removeTab)
 browser.tabs.onDetached.addListener(detachTab)
 browser.tabs.onAttached.addListener((tabId) => {
-  noteRestoreTabChange(tabId, "attached")
+  managedTetherUpdate.noteTabChange(tabId, "attached")
   refreshTab(tabId)
 })
 browser.windows.onFocusChanged.addListener(handleWindowFocus)
-browser.runtime.onStartup.addListener(() => {
-  isFirefoxStarting = true
-  discardSavedTethers()
-})
-browser.runtime.onInstalled.addListener(({ reason, previousVersion }) => {
-  if (isFirefoxStarting) return
-  if (reason !== "update" || !previousVersion) {
-    discardSavedTethers()
-    return
-  }
-
-  const version = browser.runtime.getManifest().version
-  tetherRestore = {
-    previousVersion,
-    version,
-    attempt: null,
-    graph: null,
-    tabStates: new Map(),
-  }
-  retrySavedTetherRestore()
-})
-browser.runtime.onUpdateAvailable.addListener(applyAvailableUpdate)
+browser.runtime.onStartup.addListener(() => managedTetherUpdate.firefoxStarted())
+browser.runtime.onInstalled.addListener((event) => managedTetherUpdate.extensionInstalled(event))
+browser.runtime.onUpdateAvailable.addListener((event) => managedTetherUpdate.applyAvailableUpdate(event))
 browser.permissions.onAdded.addListener((permissions) => {
   if (includesNaturalPairingPermission(permissions)) {
     pendingNaturalPairingGrant?.(true)
@@ -220,67 +215,18 @@ browser.permissions.onRemoved.addListener((permissions) => {
 const naturalPairingInitialized = initializeNaturalPairing()
 initializeToolbar()
 
-async function applyAvailableUpdate({ version }) {
-  if (isApplyingUpdate || !version) return
-
-  const previousVersion = browser.runtime.getManifest().version
-  if (version === previousVersion) return
-
-  updateWaitingForBrowserSession = null
-  isApplyingUpdate = true
-  selectionVersion += 1
-  await retrySavedTetherRestore()
-  if (!tetherRestore && !restoreAwaitingCapability) {
-    const update = {
-      previousVersion,
-      version,
-      browserSession: nativeTerminalRestore.browserSession,
-    }
-    const preparation = await tetherState.prepareUpdate(readTetherGraph, update)
-    if (preparation === "awaiting-browser-session") {
-      isApplyingUpdate = false
-      updateWaitingForBrowserSession = update
-      if (!port) connectHost()
-      retryUpdateWithBrowserSession()
-      return
-    }
-    if (preparation === "prepared") {
-      try {
-        await browser.runtime.reload()
-        return
-      } catch {
-        await tetherState.discardUpdate()
-      }
-    }
-  }
-
-  isApplyingUpdate = false
-  recordDebugEvent("Could not apply the available Firefox add-on update.")
-}
-
-function retryUpdateWithBrowserSession() {
-  if (!updateWaitingForBrowserSession) return
-
-  if (!nativeTerminalRestore.browserSession) {
-    nativeTerminalRestore.recheckBrowserSession()
-    return
-  }
-
-  applyAvailableUpdate(updateWaitingForBrowserSession)
-}
-
 function isPersistedGroup(group) {
   return group.blocksDiscovery || terminalLinks.hasNaturalLinks(group)
 }
 
 function saveTethers() {
-  if (tetherRestore || restoreAwaitingCapability) return
+  if (!managedTetherUpdate.canSaveLiveGraph) return
 
   tetherState.save(readTetherGraph)
 }
 
 function flushSavedTethers() {
-  if (tetherRestore || restoreAwaitingCapability) return false
+  if (!managedTetherUpdate.canSaveLiveGraph) return false
   return tetherState.flush()
 }
 
@@ -339,179 +285,11 @@ function readTetherGraph() {
   }
 }
 
-function discardSavedTethers() {
-  const restore = tetherRestore ?? restoreAwaitingCapability
-  if (restore) {
-    for (const state of restore.tabStates.values()) state.attachment?.resolve()
-  }
-  tetherRestore = null
-  restoreAwaitingCapability = null
-  nativeTerminalRestore.endExchange()
-  tetherState.clear()
-}
-
-function noteRestoreTabChange(tabId, change) {
-  const restore = tetherRestore ?? restoreAwaitingCapability
-  const state = restore?.tabStates.get(tabId)
-  if (!state || state.isInvalidated) return
-
-  state.revision += 1
-  if (change === "detached") {
-    state.attachment ??= Promise.withResolvers()
-  } else if (change === "attached" || change === "ended") {
-    if (change === "ended") state.isInvalidated = true
-    state.attachment?.resolve()
-    state.attachment = null
-  }
-}
-
-async function readRestoreTab(state) {
-  if (state.attachment) {
-    await state.attachment.promise
-    return
-  }
-
-  const revision = state.revision
-  state.checkedRevision = revision
-  state.tab = null
-  if (state.isInvalidated) return
-
-  try {
-    const tab = await tetherState.readTab(state.record)
-    if (state.revision === revision) state.tab = tab
-  } catch (error) {
-    if (state.revision === revision) throw error
-  }
-}
-
-function pendingRestoreTabReads(tabStates) {
-  let reads
-  for (const state of tabStates) {
-    if (state.checkedRevision === state.revision) continue
-
-    reads ??= []
-    reads.push(readRestoreTab(state))
-  }
-  if (!reads) return null
-
-  return Promise.all(reads).catch(async (error) => {
-    // Keep the attempt in charge of its tab states until every read finishes.
-    await Promise.allSettled(reads)
-    throw error
-  })
-}
-
-function retrySavedTetherRestore() {
-  if (restoreAwaitingCapability) {
-    if (!nativeTerminalRestore.canRetryDeferredProof) return
-    tetherRestore = restoreAwaitingCapability
-    restoreAwaitingCapability = null
-  }
-  const restore = tetherRestore
-  if (!restore) return
-
-  restore.attempt ??= restoreSavedTethers(restore)
-  return restore.attempt
-}
-
-async function restoreSavedTethers(restore) {
-  activationVersion += 1
-  pendingNewTabSelection = null
-
-  let didFinish = false
-  try {
-    // Claim once before asking the helper. Retries use that exact graph even
-    // if reading a tab marker fails or the native connection drops.
-    restore.graph ??= await tetherState.claimUpdate(restore)
-    if (tetherRestore !== restore) return
-    if (!restore.graph?.tabs.length || !restore.graph.browserSession) {
-      didFinish = true
-      return
-    }
-
-    const { tabs, groups: savedGroups } = restore.graph
-    if (!restore.tabStates.size) {
-      for (const record of tabs) {
-        restore.tabStates.set(record.tabId, {
-          record,
-          revision: 0,
-        })
-      }
-    }
-    for (const state of restore.tabStates.values()) state.checkedRevision = null
-
-    while (tetherRestore === restore) {
-      const reads = pendingRestoreTabReads(restore.tabStates.values())
-      if (!reads) break
-      await reads
-    }
-    if (tetherRestore !== restore) return
-
-    const terminalIds = new Set()
-    const candidates = []
-    for (const state of restore.tabStates.values()) {
-      const { tab, record } = state
-      if (!tab) continue
-
-      candidates.push(state)
-      for (const { id } of record.manualLinks) terminalIds.add(id)
-      const savedGroup = savedGroups[record.groupIndex]
-      if (matchesSavedNaturalView(tab, record, savedGroup)) {
-        for (const { id } of savedGroup.links) terminalIds.add(id)
-      }
-    }
-
-    if (!candidates.length) {
-      didFinish = true
-      return
-    }
-
-    const proof = await nativeTerminalRestore.requestProof(terminalIds, restore.graph.browserSession)
-    if (tetherRestore !== restore) return
-    if (proof.disposition === "interrupted") return
-    if (!nativeTerminalRestore.isCurrentResult(proof)) return
-
-    if (proof.disposition === "deferred") {
-      // Older helpers still support manual pairing. Hold the claimed graph
-      // until a helper actually becomes ready to verify it.
-      restoreAwaitingCapability = restore
-      tetherRestore = null
-      restore.attempt = null
-      nativeTerminalRestore.endExchange()
-      renderAllToolbars()
-      return
-    }
-    if (proof.disposition === "declined") {
-      didFinish = true
-      return
-    }
-
-    // Native proof can take long enough for a tab to move. Recheck its marker
-    // and current window, and wait for any in-progress move to attach.
-    for (const state of candidates) state.checkedRevision = null
-    while (tetherRestore === restore) {
-      const reads = pendingRestoreTabReads(candidates)
-      if (!reads) break
-      await reads
-    }
-    if (tetherRestore !== restore) return
-    if (!nativeTerminalRestore.isCurrentResult(proof)) return
-
-    installSavedGraph(candidates, savedGroups, proof.provenTerminals)
-    didFinish = true
-  } catch {
-    recordDebugEvent("Could not recover saved tethers after the Firefox add-on updated.")
-  } finally {
-    if (tetherRestore === restore) {
-      nativeTerminalRestore.endExchange()
-      restore.attempt = null
-      // Keep saves blocked until the claimed graph has been accounted for.
-      if (didFinish) {
-        tetherRestore = null
-        if (restore.graph) saveTethers()
-      }
-      renderAllToolbars()
-    }
+function addRestoreTerminalIds(terminalIds, tab, record, savedGroups) {
+  for (const { id } of record.manualLinks) terminalIds.add(id)
+  const savedGroup = savedGroups[record.groupIndex]
+  if (matchesSavedNaturalView(tab, record, savedGroup)) {
+    for (const { id } of savedGroup.links) terminalIds.add(id)
   }
 }
 
@@ -527,8 +305,6 @@ function matchesSavedNaturalView(tab, record, savedGroup) {
 function installSavedGraph(candidates, savedGroups, provenTerminals) {
   const installedGroups = new Set()
   for (const { tab, record } of candidates) {
-    if (!tab) continue
-
     const savedGroup = savedGroups[record.groupIndex]
     const matchesNatural = matchesSavedNaturalView(tab, record, savedGroup)
     if (matchesNatural && record.commitSha) {
@@ -603,7 +379,7 @@ async function refreshTab(tabId) {
 }
 
 function observeCreatedTab(tab) {
-  noteRestoreTabChange(tab.id, "ended")
+  managedTetherUpdate.noteTabChange(tab.id, "ended")
   if (tab.incognito) return
 
   if (!tab.discarded && isBlankNewTab(tab.url)) {
@@ -637,7 +413,7 @@ function observeCreatedTab(tab) {
 }
 
 function observeUpdatedTab(tabId, changes, tab) {
-  noteRestoreTabChange(tabId, "updated")
+  managedTetherUpdate.noteTabChange(tabId, "updated")
   if (tab.incognito) return
 
   // Firefox still exposes completion when it cannot disclose the loaded URL.
@@ -824,7 +600,7 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
 }
 
 function detachTab(tabId) {
-  noteRestoreTabChange(tabId, "detached")
+  managedTetherUpdate.noteTabChange(tabId, "detached")
   forgetNewTab(tabId)
   terminalActivations.delete(tabId)
   const opening = commitOpenings.get(tabId)
@@ -874,7 +650,7 @@ function stopTrackingTab(target) {
 }
 
 function removeTab(tabId) {
-  noteRestoreTabChange(tabId, "ended")
+  managedTetherUpdate.noteTabChange(tabId, "ended")
   forgetNewTab(tabId)
   const target = eligibleTabs.get(tabId)
   if (target) stopTrackingTab(target)
@@ -919,9 +695,7 @@ function isPopupActionTarget(target, actionToken) {
 }
 
 function refreshPopupTab(tab) {
-  if (updateWaitingForBrowserSession || restoreAwaitingCapability || tetherRestore) {
-    nativeTerminalRestore.retryBrowserSessionRecheck()
-  }
+  managedTetherUpdate.popupOpened()
 
   observeTab(tab, {
     fromPopup: true,
@@ -961,7 +735,7 @@ function getPopupState(tabId) {
 }
 
 async function getPopupActionTarget(tabId, actionToken) {
-  if (tetherRestore || isApplyingUpdate) return null
+  if (!managedTetherUpdate.canRouteLiveGesture) return null
 
   const target = manualTabs.get(tabId)
   const view = eligibleTabs.get(tabId)
@@ -969,7 +743,7 @@ async function getPopupActionTarget(tabId, actionToken) {
 
   const activeTab = await readLastFocusedFirefoxView()
   if (
-    tetherRestore || isApplyingUpdate ||
+    !managedTetherUpdate.canRouteLiveGesture ||
     activeTab?.id !== tabId ||
     !isPopupActionTarget(target, actionToken) ||
     !tabMatchesTarget(activeTab, target)
@@ -989,16 +763,18 @@ async function getPopupActionTarget(tabId, actionToken) {
 
 async function runPairingAction(tabId, expectedAction, actionToken) {
   if (!expectedAction) return false
-  if (isApplyingUpdate) return false
 
-  if (tetherRestore || (restoreAwaitingCapability && nativeTerminalRestore.canRetryDeferredProof)) {
+  const decision = managedTetherUpdate.pairingGestureDecision
+  if (decision === "blocked") return false
+
+  if (decision === "recover-first") {
     const current = manualTabs.get(tabId)
     if (!isPopupActionTarget(current, actionToken)) return false
     if (getPairingState(tabId, current).action !== expectedAction) return false
 
     // Retry the saved links before arming a replacement. The normal checks
     // below revalidate both this gesture and the active tab after recovery.
-    await retrySavedTetherRestore()
+    await managedTetherUpdate.retrySavedLinks()
   }
 
   const target = await getPopupActionTarget(tabId, actionToken)
@@ -1171,7 +947,7 @@ function startObservation() {
 }
 
 function canDiscoverTarget(target) {
-  if (tetherRestore || isApplyingUpdate) return false
+  if (!managedTetherUpdate.canRouteLiveGesture) return false
 
   return naturalPairingEnabled &&
     eligibleTabs.get(target.tabId) === target &&
@@ -1530,10 +1306,7 @@ function handleHostMessage(message) {
   if (typeof message?.id !== "string") return
   const restoreEvent = nativeTerminalRestore.handleMessage(message)
   if (restoreEvent) {
-    if (restoreEvent === "ready" && restoreAwaitingCapability) retrySavedTetherRestore()
-    if (restoreEvent === "ready" || restoreEvent === "identity-unavailable") {
-      retryUpdateWithBrowserSession()
-    }
+    managedTetherUpdate.handleNativeRestoreEvent(restoreEvent)
     return
   }
 
@@ -1616,12 +1389,12 @@ function handleHostMessage(message) {
     renderAllToolbars()
     return
   }
-  if (tetherRestore) return
+  if (!managedTetherUpdate.canHandleLinkedTerminalEvents) return
 
   const terminal = terminalLinks.findTerminal(id)
   if (!terminal) return
 
-  if (type === "selected" && !isApplyingUpdate) {
+  if (type === "selected" && managedTetherUpdate.canRouteLiveGesture) {
     terminalSelectionTarget = null
     showPairedTab(terminal)
   } else if (type === "reverse-ready") {
@@ -1648,7 +1421,7 @@ async function finishPairing(request, existing) {
   const pairingOrder = ++manualSequence
   const { id, target } = request
   const tab = await readLiveTab(target)
-  if (pending !== request || isApplyingUpdate) return
+  if (pending !== request || !managedTetherUpdate.canFinishManualPairing) return
 
   if (!tab) {
     cancelPending()
@@ -1733,7 +1506,7 @@ function cancelTerminalSelection(target = terminalSelectionTarget) {
 }
 
 function selectTerminalForView(target, naturalGroup) {
-  if (tetherRestore || isApplyingUpdate) return
+  if (!managedTetherUpdate.canRouteLiveGesture) return
 
   let preferred = null
   let preferredOrder = 0
@@ -1769,7 +1542,7 @@ function selectTerminalForView(target, naturalGroup) {
 }
 
 function followManualFirefoxView(tab, view = eligibleTabs.get(tab.id)) {
-  if (tetherRestore || isApplyingUpdate) return
+  if (!managedTetherUpdate.canRouteLiveGesture) return
 
   const target = manualTabs.get(tab.id)
   if (!isLiveTarget(target) || !tabMatchesTarget(tab, target)) return
@@ -1828,7 +1601,7 @@ async function handleWindowFocus(windowId) {
   cancelTerminalSelection()
   stopDiscovery()
   // Initial window focus may be Firefox restoring its previous session.
-  if (previousWindowId === undefined || tetherRestore || isApplyingUpdate) return
+  if (previousWindowId === undefined || !managedTetherUpdate.canRouteLiveGesture) return
 
   let tabs
   try {
@@ -1848,7 +1621,7 @@ async function handleWindowFocus(windowId) {
 }
 
 async function handleTabActivation({ tabId, windowId }) {
-  if (tetherRestore || isApplyingUpdate) return
+  if (!managedTetherUpdate.canRouteLiveGesture) return
 
   const terminalActivation = terminalActivations.get(tabId)
   if (terminalActivation?.windowId === windowId) {

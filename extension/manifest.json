@@ -40,6 +40,7 @@
       "request-native-terminal-selection.js",
       "terminal-links.js",
       "tether-state.js",
+      "managed-tether-update.js",
       "background.js"
     ],
     "persistent": true
