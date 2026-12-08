@@ -4858,7 +4858,7 @@ test("when an update arrives during an unlink, the add-on waits to reload and do
   assert.deepEqual(linkIds(updated, 3), [shared])
 })
 
-test("when saving a shared unlink fails, the add-on refuses to reload until it can save the removal", async () => {
+test("when saving a shared unlink fails, Firefox delays the update until storage recovers", async () => {
   // Arrange
   const tabValues = new Map()
   const idleTab = prTab(1, nonPr)
@@ -4868,50 +4868,58 @@ test("when saving a shared unlink fails, the add-on refuses to reload until it c
   const original = await openFirefox(tabs, {
     tabValues,
   })
-  const shared = await original.pair(2)
-  await original.pair(3, shared)
+  const shared = await original.pair(unlinkingPrTab.id)
+  await original.pair(survivingPrTab.id, shared)
   const restoreStorageWrites = original.rejectStorageWrites()
 
-  try {
-    // Act
-    const unlinkResult = await original.unpair(2, shared)
-    original.requestUpdate(updatedVersion)
-    await setImmediate()
+  // Act: retry the update after storage recovers, without unlinking again.
+  const unlinkResult = await original.unpair(unlinkingPrTab.id, shared)
+  await original.requestUpdate(updatedVersion)
+  const reloadsDuringFailure = original.reloads.length
+  restoreStorageWrites()
+  await original.requestUpdate(updatedVersion)
 
-    // Assert
-    assert.equal(unlinkResult, false)
-    assert.equal(original.reloads.length, 0)
-  } finally {
-    restoreStorageWrites()
-  }
-
-  // Act after storage recovers, without repeating the unlink.
-  original.requestUpdate(updatedVersion)
-  await setImmediate()
-
-  // Assert that the healthy update actually reloaded.
+  // Assert
+  assert.equal(unlinkResult, false)
+  assert.equal(reloadsDuringFailure, 0)
   assert.equal(original.reloads.length, 1)
+})
 
-  // Act on the snapshot Firefox had at reload.
-  const updated = await openFirefox(tabs, {
-    storage: original.reloads[0],
+test("after retrying an update that could not save a shared unlink, choosing the terminal switches only to the still-linked PR tab", async () => {
+  // Arrange
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const unlinkingPrTab = prTab(2, firstPr)
+  const survivingPrTab = prTab(3, secondPr)
+  const tabs = [idleTab, unlinkingPrTab, survivingPrTab]
+  const original = await openFirefox(tabs, {
     tabValues,
-    installReason: "update",
-    previousVersion: manifest.version,
-    version: updatedVersion,
+  })
+  const shared = await original.pair(unlinkingPrTab.id)
+  await original.pair(survivingPrTab.id, shared)
+  const restoreStorageWrites = original.rejectStorageWrites()
+  const unlinkResult = await original.unpair(unlinkingPrTab.id, shared)
+  assert.equal(unlinkResult, false)
+  await original.requestUpdate(updatedVersion)
+  restoreStorageWrites()
+  await original.requestUpdate(updatedVersion)
+  const [reloadSnapshot] = original.reloads
+  assert.ok(reloadSnapshot, "the update retry must provide a snapshot for restart")
+  const updated = await openFirefoxAfterUpdate(tabs, {
+    storage: reloadSnapshot,
+    tabValues,
   })
   const [connection] = updated.connections
-  connection.receive.emit("restored", shared, {
-    reverse: true,
-  })
-  await setImmediate()
+  await acknowledgeRestoredLink(connection, shared)
+
+  // Act
   connection.chooseTerminal(shared)
   await setImmediate()
 
   // Assert
-  assert.deepEqual(linkIds(updated, 2), [])
-  assert.deepEqual(linkIds(updated, 3), [shared])
-  assert.deepEqual(updated.activations, [[3, activateWithoutNavigating]])
+  assert.deepEqual(linkIds(updated, unlinkingPrTab.id), [])
+  assert.deepEqual(linkIds(updated, survivingPrTab.id), [shared])
+  assert.deepEqual(updated.activations, [[survivingPrTab.id, activateWithoutNavigating]])
 })
 
 test("when saving a live tab marker fails, the add-on waits to update until it can preserve both links", async () => {
