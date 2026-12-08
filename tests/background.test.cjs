@@ -3814,7 +3814,6 @@ test("when Firefox cannot read a saved graph or a live tab marker, it retries wi
   const concurrentGesture = updated.act(2, "pair")
   await setImmediate()
   const [connection] = updated.connections
-  const restoreCommands = connection.sent.slice()
   const linksBeforeVerification = linkIds(updated, 2)
   const reloadsBeforeVerification = updated.reloads.length
   connection.receive.emit("restored", terminal, {
@@ -3827,7 +3826,7 @@ test("when Firefox cannot read a saved graph or a live tab marker, it retries wi
   assert.deepEqual(updated.reloads, [])
 
   // Recovery used the original link instead of arming a duplicate.
-  assert.deepEqual(restoreCommands, [
+  assert.deepEqual(connection.sent, [
     {
       type: "restore",
       id: terminal,
