@@ -856,8 +856,9 @@ class FocusRegistrationTests(unittest.TestCase):
 class RestorationTests(unittest.TestCase):
     def setUp(self):
         self.runtime = Path(self.enterContext(TemporaryDirectory()))
+        runtime_dir = str(self.runtime)
         self.enterContext(patch.dict(os.environ, {
-            "XDG_RUNTIME_DIR": str(self.runtime),
+            "XDG_RUNTIME_DIR": runtime_dir,
         }))
         self.accessibility = self.enterContext(patch("host.tab_tether.AccessibilitySession")).return_value
         self.accessibility.restoration_scope.return_value = "desktop-a"
@@ -987,8 +988,9 @@ class RestorationTests(unittest.TestCase):
 
     def test_automatic_restore_rechecks_local_checkout_and_retains_motion_guards(self):
         self.save_automatic_pair()
+        refreshed_registration = replace(self.registration, sequence=7, focus_ns=1100)
         self.match_live_heads.return_value = {
-            HEAD: replace(self.registration, sequence=7, focus_ns=1100),
+            HEAD: refreshed_registration,
         }
         host = self.connect()
 
@@ -1020,8 +1022,9 @@ class RestorationTests(unittest.TestCase):
         original.stop()
         self.events.reset_mock()
 
+        replacement_registration = replace(self.registration, start_ticks="2402")
         self.match_live_heads.return_value = {
-            HEAD: replace(self.registration, start_ticks="2402"),
+            HEAD: replacement_registration,
         }
         host = self.connect()
 
@@ -2083,6 +2086,9 @@ def showing():
 class TreeTests(unittest.TestCase):
     def test_restore_verifies_hidden_terminal_without_requiring_focus_or_showing_state(self):
         panel = (BUS, "/hidden_panel")
+        frame_states = showing()
+        hidden_panel_states = [0, 0]
+        hidden_terminal_states = [0, 0]
         tree = AccessibleTree(
             roles={
                 FRAME: Atspi.Role.FRAME,
@@ -2094,15 +2100,17 @@ class TreeTests(unittest.TestCase):
                 panel: [TERMINAL],
             },
             states={
-                FRAME: showing(),
-                panel: [0, 0],
-                TERMINAL: [0, 0],
+                FRAME: frame_states,
+                panel: hidden_panel_states,
+                TERMINAL: hidden_terminal_states,
             },
         )
 
         self.assertTrue(tree.confirms_restored_endpoint(Pairing(FIRST, FRAME, TERMINAL, None)))
 
     def test_restore_rejects_frame_duplicated_in_accessibility_tree(self):
+        frame_states = showing()
+        terminal_states = showing()
         tree = AccessibleTree(
             roles={
                 FRAME: Atspi.Role.FRAME,
@@ -2113,8 +2121,8 @@ class TreeTests(unittest.TestCase):
                 FRAME: [TERMINAL],
             },
             states={
-                FRAME: showing(),
-                TERMINAL: showing(),
+                FRAME: frame_states,
+                TERMINAL: terminal_states,
             },
         )
 

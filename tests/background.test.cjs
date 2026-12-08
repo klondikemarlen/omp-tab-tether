@@ -3079,12 +3079,11 @@ test("when the add-on updates with shared manual links, it restores the links, p
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const tabs = [
-    prTab(1, nonPr),
-    prTab(2, "https://example.org/private-page"),
-    prTab(3, firstPr),
-    prTab(4, secondPr),
-  ]
+  const idleTab = prTab(1, nonPr)
+  const manualTab = prTab(2, "https://example.org/private-page")
+  const preferredPrTab = prTab(3, firstPr)
+  const pausedPrTab = prTab(4, secondPr)
+  const tabs = [idleTab, manualTab, preferredPrTab, pausedPrTab]
   const original = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3169,11 +3168,10 @@ test("when the add-on updates with verified learned links, it restores sibling P
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const tabs = [
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-    prTab(3, `${firstPr}/commits`),
-  ]
+  const idleTab = prTab(1, nonPr)
+  const learnedPrTab = prTab(2, firstPr)
+  const siblingPrTab = prTab(3, `${firstPr}/commits`)
+  const tabs = [idleTab, learnedPrTab, siblingPrTab]
   const original = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3182,7 +3180,8 @@ test("when the add-on updates with verified learned links, it restores sibling P
   const learned = await original.learn(2)
   const [oldConnection] = original.connections
   const { head } = oldConnection.sent.find(({ type }) => type === "visit")
-  original.openTab(prTab(4, `https://github.com/owner/project/commit/${firstHeadSha}`), 2)
+  const commitTab = prTab(4, `https://github.com/owner/project/commit/${firstHeadSha}`)
+  original.openTab(commitTab, 2)
   await setImmediate()
   await original.toggleLink(3, learned, {
     enabled: false,
@@ -3193,7 +3192,8 @@ test("when the add-on updates with verified learned links, it restores sibling P
   original.selectTab(1)
 
   // Act
-  const updated = await openFirefox([...original.tabs.values()], {
+  const liveTabs = Array.from(original.tabs.values())
+  const updated = await openFirefox(liveTabs, {
     storage,
     tabValues,
     installReason: "update",
@@ -3226,10 +3226,9 @@ test("when the add-on updates after a user opts out of a PR, returning to the PR
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const original = await openFirefox([
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-  ], {
+  const idleTab = prTab(1, nonPr)
+  const optedOutPrTab = prTab(2, firstPr)
+  const original = await openFirefox([idleTab, optedOutPrTab], {
     storage,
     tabValues,
     fetchPullRequest: () => publicPullRequestResponse("owner/project"),
@@ -3240,7 +3239,8 @@ test("when the add-on updates after a user opts out of a PR, returning to the PR
   await setImmediate()
 
   // Act
-  const updated = await openFirefox([...original.tabs.values()], {
+  const liveTabs = Array.from(original.tabs.values())
+  const updated = await openFirefox(liveTabs, {
     storage,
     tabValues,
     installReason: "update",
@@ -3259,13 +3259,13 @@ test("when an add-on update encounters replaced tabs, private tabs or expired te
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const original = await openFirefox([
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-    prTab(3, secondPr),
-    prTab(4, nonPr),
-    prTab(5, nonPr),
-  ], {
+  const idleTab = prTab(1, nonPr)
+  const pairedPrTab = prTab(2, firstPr)
+  const unlinkedPrTab = prTab(3, secondPr)
+  const expiringTab = prTab(4, nonPr)
+  const pairedRegularTab = prTab(5, nonPr)
+  const originalTabs = [idleTab, pairedPrTab, unlinkedPrTab, expiringTab, pairedRegularTab]
+  const original = await openFirefox(originalTabs, {
     storage,
     tabValues,
   })
@@ -3279,16 +3279,23 @@ test("when an add-on update encounters replaced tabs, private tabs or expired te
   tabValues.delete(2)
   tabValues.set(6, reopenedValues)
 
+  const updatedIdleTab = prTab(1, nonPr)
+  const replacementPrTab = prTab(2, firstPr)
+  const updatedUnlinkedPrTab = prTab(3, secondPr)
+  const updatedExpiringTab = prTab(4, nonPr)
+  const updatedRegularTab = prTab(5, nonPr)
+  const privateTab = {
+    ...updatedRegularTab,
+    incognito: true,
+  }
+  const reopenedPrTab = prTab(6, firstPr)
   const updatedTabs = [
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-    prTab(3, secondPr),
-    prTab(4, nonPr),
-    {
-      ...prTab(5, nonPr),
-      incognito: true,
-    },
-    prTab(6, firstPr),
+    updatedIdleTab,
+    replacementPrTab,
+    updatedUnlinkedPrTab,
+    updatedExpiringTab,
+    privateTab,
+    reopenedPrTab,
   ]
 
   // Act
@@ -3323,10 +3330,9 @@ test("when a tab closes during restore verification, a delayed reply cannot rest
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const tabs = [
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-  ]
+  const idleTab = prTab(1, nonPr)
+  const closingPrTab = prTab(2, firstPr)
+  const tabs = [idleTab, closingPrTab]
   const original = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3346,7 +3352,8 @@ test("when a tab closes during restore verification, a delayed reply cannot rest
   })
   await setImmediate()
   updated.close(2)
-  updated.openTab(prTab(3, firstPr))
+  const replacementPrTab = prTab(3, firstPr)
+  updated.openTab(replacementPrTab)
   resumeLookup()
   await setImmediate()
   connection.chooseTerminal(terminal)
@@ -3361,10 +3368,9 @@ test("when Firefox starts a new process, a later add-on update cannot reuse the 
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const tabs = [
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-  ]
+  const idleTab = prTab(1, nonPr)
+  const pairedPrTab = prTab(2, firstPr)
+  const tabs = [idleTab, pairedPrTab]
   const original = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3394,11 +3400,10 @@ test("when the helper restores a terminal without learned evidence, the add-on k
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const tabs = [
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-    prTab(3, `${firstPr}/files`),
-  ]
+  const idleTab = prTab(1, nonPr)
+  const pairedPrTab = prTab(2, firstPr)
+  const siblingPrTab = prTab(3, `${firstPr}/files`)
+  const tabs = [idleTab, pairedPrTab, siblingPrTab]
   const original = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3429,10 +3434,9 @@ test("when the add-on updates with a legacy helper, it skips restore and still a
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const tabs = [
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-  ]
+  const idleTab = prTab(1, nonPr)
+  const pairedPrTab = prTab(2, firstPr)
+  const tabs = [idleTab, pairedPrTab]
   const original = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3489,10 +3493,9 @@ test("when the native connection fails or drops during restore, a later connecti
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const tabs = [
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-  ]
+  const idleTab = prTab(1, nonPr)
+  const pairedPrTab = prTab(2, firstPr)
+  const tabs = [idleTab, pairedPrTab]
   const original = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3570,11 +3573,10 @@ test("when an update arrives during an unlink, the add-on waits to reload and do
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const tabs = [
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-    prTab(3, secondPr),
-  ]
+  const idleTab = prTab(1, nonPr)
+  const unlinkingPrTab = prTab(2, firstPr)
+  const survivingPrTab = prTab(3, secondPr)
+  const tabs = [idleTab, unlinkingPrTab, survivingPrTab]
   const original = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3614,11 +3616,10 @@ test("when an update arrives during an unlink, the add-on waits to reload and do
 test("when saving a shared unlink fails, the add-on refuses to reload until it can save the removal", async () => {
   // Arrange
   const tabValues = new Map()
-  const tabs = [
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-    prTab(3, secondPr),
-  ]
+  const idleTab = prTab(1, nonPr)
+  const unlinkingPrTab = prTab(2, firstPr)
+  const survivingPrTab = prTab(3, secondPr)
+  const tabs = [idleTab, unlinkingPrTab, survivingPrTab]
   const original = await openFirefox(tabs, {
     tabValues,
   })
@@ -3670,11 +3671,10 @@ test("when saving a live tab marker fails, the add-on waits to update until it c
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const tabs = [
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-    prTab(3, secondPr),
-  ]
+  const idleTab = prTab(1, nonPr)
+  const pairedPrTab = prTab(2, firstPr)
+  const unmarkedPrTab = prTab(3, secondPr)
+  const tabs = [idleTab, pairedPrTab, unmarkedPrTab]
   const original = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3717,14 +3717,11 @@ test("when saving a live tab marker fails, the add-on waits to update until it c
 test("when a tab closes before its marker is saved, the add-on updates with the surviving link", async () => {
   // Arrange
   const tabValues = new Map()
-  const survivingTabs = [
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-  ]
-  const original = await openFirefox([
-    ...survivingTabs,
-    prTab(3, secondPr),
-  ], {
+  const idleTab = prTab(1, nonPr)
+  const survivingPrTab = prTab(2, firstPr)
+  const survivingTabs = [idleTab, survivingPrTab]
+  const closingPrTab = prTab(3, secondPr)
+  const original = await openFirefox([...survivingTabs, closingPrTab], {
     tabValues,
   })
   const survivingTerminal = await original.pair(2)
@@ -3771,10 +3768,9 @@ test("when Firefox cannot read a saved graph or a live tab marker, it retries wi
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const tabs = [
-    prTab(1, nonPr),
-    prTab(2, firstPr),
-  ]
+  const idleTab = prTab(1, nonPr)
+  const pairedPrTab = prTab(2, firstPr)
+  const tabs = [idleTab, pairedPrTab]
   const original = await openFirefox(tabs, {
     storage,
     tabValues,
