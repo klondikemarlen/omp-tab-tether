@@ -1981,7 +1981,7 @@ class NativeHost:
             evidence.pair.automatic.head
             for evidence, _record in islice(self.restore_queue.values(), batch_size)
         }
-        future = self.natural.worker.submit(matching_heads, heads)
+        future = self.natural.worker.submit(inspect_heads, heads)
         future.add_done_callback(
             lambda result: GLib.idle_add(
                 self.finish_restoration_batch, result, batch_size, retry_size is not None, time.monotonic()
@@ -1993,10 +1993,11 @@ class NativeHost:
         if self.natural.stopped:
             return GLib.SOURCE_REMOVE
 
-        matches = result.result()
+        inspection = result.result()
+        incomplete = inspection.inspection_failure == "incomplete-checkout-inspection"
 
         for remaining in range(batch_size, 0, -1):
-            if time.monotonic() - finished_at >= ECHO_SECONDS:
+            if incomplete or time.monotonic() - finished_at >= ECHO_SECONDS:
                 if remaining < batch_size:
                     self.check_restoration_heads()
                     return GLib.SOURCE_REMOVE
@@ -2011,7 +2012,7 @@ class NativeHost:
                 break
 
             _, (evidence, record) = self.restore_queue.popitem(last=False)
-            self.finish_restoration(evidence, record, matches)
+            self.finish_restoration(evidence, record, inspection.registrations)
             if self.natural.stopped:
                 return GLib.SOURCE_REMOVE
 

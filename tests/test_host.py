@@ -872,9 +872,10 @@ class RestorationTests(unittest.TestCase):
         self.idle_callbacks = []
         self.enterContext(patch("host.tab_tether.GLib.idle_add", side_effect=self.queue_idle))
         self.registration = Registration(OMP_INSTANCE, 918, "2401", 900, 2)
-        self.match_live_heads = self.enterContext(patch("host.tab_tether.matching_heads", return_value={
+        self.live_inspection = CheckoutMatches({
             HEAD: self.registration,
-        }))
+        })
+        self.inspect_live_heads = self.enterContext(patch("host.tab_tether.inspect_heads", return_value=self.live_inspection))
 
     def queue_idle(self, callback, *args):
         self.idle_callbacks.append((callback, args))
@@ -990,22 +991,22 @@ class RestorationTests(unittest.TestCase):
     def test_automatic_restore_rechecks_local_checkout_and_retains_motion_guards(self):
         self.save_automatic_pair()
         refreshed_registration = replace(self.registration, sequence=7, focus_ns=1100)
-        self.match_live_heads.return_value = {
+        self.inspect_live_heads.return_value = CheckoutMatches({
             HEAD: refreshed_registration,
-        }
+        })
         host = self.connect()
 
         self.request_automatic_restore(host)
         self.finish_idle()
 
-        self.match_live_heads.assert_called_once_with({HEAD})
+        self.inspect_live_heads.assert_called_once_with({HEAD})
         self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
         self.assertEqual(self.events.call_args.kwargs["head"], HEAD)
 
-        self.match_live_heads.return_value = {}
         future = Future()
-        with patch.object(host.natural.worker, "submit", return_value=future) as submit:
-            host.handle_command("select", FIRST)
+        with patch("host.tab_tether.matching_heads", return_value={}):
+            with patch.object(host.natural.worker, "submit", return_value=future) as submit:
+                host.handle_command("select", FIRST)
 
         work, heads = submit.call_args.args
         future.set_result(work(heads))
@@ -1024,9 +1025,9 @@ class RestorationTests(unittest.TestCase):
         self.events.reset_mock()
 
         replacement_registration = replace(self.registration, start_ticks="2402")
-        self.match_live_heads.return_value = {
+        self.inspect_live_heads.return_value = CheckoutMatches({
             HEAD: replacement_registration,
-        }
+        })
         host = self.connect()
 
         self.request_automatic_restore(host)
@@ -1048,17 +1049,13 @@ class RestorationTests(unittest.TestCase):
         with patch.object(host.natural.worker, "submit", side_effect=(delayed_check, fresh_check)):
             host.handle_command("restore", FIRST)
             self.finish_idle()
-            delayed_check.set_result({
-                HEAD: self.registration,
-            })
+            delayed_check.set_result(self.live_inspection)
             with patch("host.tab_tether.time.monotonic", return_value=float("inf")):
                 self.finish_idle()
 
             self.events.assert_not_called()
             with patch("host.tab_tether.time.monotonic", return_value=10):
-                fresh_check.set_result({
-                    HEAD: self.registration,
-                })
+                fresh_check.set_result(self.live_inspection)
                 self.finish_idle()
 
         self.events.assert_called_once()
@@ -1075,9 +1072,7 @@ class RestorationTests(unittest.TestCase):
             host.handle_command("restore", FIRST)
             self.finish_idle()
             for proof in (delayed_check, delayed_retry):
-                proof.set_result({
-                    HEAD: self.registration,
-                })
+                proof.set_result(self.live_inspection)
                 with patch("host.tab_tether.time.monotonic", return_value=float("inf")):
                     self.finish_idle()
 
@@ -1086,6 +1081,28 @@ class RestorationTests(unittest.TestCase):
         replacement = self.connect()
         with patch("host.tab_tether.time.monotonic", return_value=10):
             self.request_automatic_restore(replacement)
+            self.finish_idle()
+
+        self.events.assert_called_once()
+        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.events.call_args.kwargs["head"], HEAD)
+
+    def test_incomplete_checkout_inspection_does_not_expire_a_learned_link(self):
+        self.save_automatic_pair()
+        host = self.connect()
+        incomplete = CheckoutMatches({}, inspection_failure="incomplete-checkout-inspection")
+        first = Future()
+        retry = Future()
+
+        with patch.object(host.natural.worker, "submit", side_effect=(first, retry)):
+            host.handle_command("restore", FIRST)
+            self.finish_idle()
+            first.set_result(incomplete)
+            self.finish_idle()
+
+            self.events.assert_not_called()
+            self.assertIsNone(host.pairings.binding(FIRST))
+            retry.set_result(self.live_inspection)
             self.finish_idle()
 
         self.events.assert_called_once()
@@ -1143,10 +1160,7 @@ class RestorationTests(unittest.TestCase):
         closed_id = pairing_ids[-1]
         live_terminals.remove((BUS, "/terminal128"))
         self.accessibility.confirms_restored_endpoint.side_effect = lambda pair: pair.terminal in live_terminals
-        self.match_live_heads.side_effect = lambda heads: {
-            head: live_heads[head]
-            for head in heads
-        }
+        self.inspect_live_heads.return_value = CheckoutMatches(live_heads)
         host = self.connect()
         future = Future()
 
