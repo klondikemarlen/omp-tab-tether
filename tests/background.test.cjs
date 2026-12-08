@@ -1606,11 +1606,15 @@ test("when a disconnect invalidates live and pending pairs, the next gesture sta
   // Act
   oldConnection.onDisconnect.emit()
   oldConnection.chooseTerminal(pairId)
+  oldConnection.receive.emit("paired", pendingPairId)
+  await setImmediate()
+  const linksAfterStaleAcknowledgment = linkIds(firefox, 2)
   await firefox.act(1, "pair")
   await setImmediate()
 
   // Assert
   assert.deepEqual(firefox.activations, [])
+  assert.deepEqual(linksAfterStaleAcknowledgment, [])
   assert.equal(firefox.connections.length, 2)
   const [, newConnection] = firefox.connections
   const freshPairId = newConnection.sent[0]?.id
@@ -3270,7 +3274,7 @@ test("when an add-on update encounters replaced tabs, private tabs or expired te
   await original.unpair(3, shared)
   const expired = await original.pair(4)
   await original.pair(5)
-  const privateValues = tabValues.get(5)
+  const privateValues = structuredClone(tabValues.get(5))
   const reopenedValues = tabValues.get(2)
   tabValues.delete(2)
   tabValues.set(6, reopenedValues)
@@ -3557,6 +3561,166 @@ test("when saving a shared unlink fails, the add-on refuses to reload until it c
   assert.deepEqual(updated.activations, [[3, activateWithoutNavigating]])
 })
 
+test("when saving a live tab marker fails, the add-on waits to update until it can preserve both links", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const tabs = [
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+    prTab(3, secondPr),
+  ]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  const shared = await original.pair(2)
+  const savedSnapshot = structuredClone(storage)
+  const allowTabValueWrites = original.rejectTabValueWrites(3)
+
+  // Act while Firefox cannot save the marker.
+  await original.pair(3, shared)
+  original.requestUpdate()
+  await setImmediate()
+
+  // Assert that the failure preserves the live link and previously saved graph.
+  assert.deepEqual(linkIds(original, 3), [shared])
+  assert.deepEqual(storage, savedSnapshot)
+  assert.deepEqual(original.reloads, [])
+
+  // Act after Firefox can save the marker again, without pairing again.
+  allowTabValueWrites()
+  original.requestUpdate()
+  await setImmediate()
+  assert.equal(original.reloads.length, 1)
+  const updated = await openFirefox(tabs, {
+    storage: original.reloads[0],
+    tabValues,
+    installReason: "update",
+  })
+  const [connection] = updated.connections
+  connection.receive.emit("restored", shared, {
+    reverse: true,
+  })
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(linkIds(updated, 2), [shared])
+  assert.deepEqual(linkIds(updated, 3), [shared])
+})
+
+test("when a tab closes before its marker is saved, the add-on updates with the surviving link", async () => {
+  // Arrange
+  const tabValues = new Map()
+  const survivingTabs = [
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+  ]
+  const original = await openFirefox([
+    ...survivingTabs,
+    prTab(3, secondPr),
+  ], {
+    tabValues,
+  })
+  const survivingTerminal = await original.pair(2)
+  const finishTabValueWrite = original.pauseTabValueWrite(3)
+  await original.pair(3)
+  original.selectTab(1)
+
+  // Act before Firefox delivers the removal event.
+  const reportTabRemoval = original.close(3, {
+    deferEvent: true,
+  })
+  finishTabValueWrite()
+  original.requestUpdate()
+  await setImmediate()
+
+  // Assert that an actually closed tab does not block the update.
+  assert.equal(original.reloads.length, 1)
+
+  // Act on the snapshot from before the removal event.
+  reportTabRemoval()
+  const updated = await openFirefox(survivingTabs, {
+    storage: original.reloads[0],
+    tabValues,
+    installReason: "update",
+  })
+  const [connection] = updated.connections
+  const restoreCommands = connection.sent.slice()
+  connection.receive.emit("restored", survivingTerminal, {
+    reverse: true,
+  })
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(restoreCommands, [
+    {
+      type: "restore",
+      id: survivingTerminal,
+    },
+  ])
+  assert.deepEqual(linkIds(updated, 2), [survivingTerminal])
+})
+
+test("when reading saved links fails temporarily, the add-on preserves the snapshot and restores it before updating", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const tabs = [
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+  ]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  const terminal = await original.pair(2)
+  const savedSnapshot = structuredClone(storage)
+  const failedStorageReads = new Set(["liveTethersV1"])
+
+  // Act while the saved graph is unreadable.
+  const updated = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    failedStorageReads,
+    installReason: "update",
+  })
+  const snapshotAfterFailedRestore = structuredClone(storage)
+  updated.requestUpdate()
+  await setImmediate()
+
+  // Assert that neither the failed restore nor the next update overwrites the graph.
+  assert.deepEqual(snapshotAfterFailedRestore, savedSnapshot)
+  assert.deepEqual(storage, savedSnapshot)
+  assert.deepEqual(updated.connections, [])
+  assert.deepEqual(updated.reloads, [])
+
+  // Act after Firefox can read the graph again.
+  failedStorageReads.clear()
+  updated.requestUpdate()
+  await setImmediate()
+  const [connection] = updated.connections
+  const restoreCommands = connection.sent.slice()
+  const linksBeforeVerification = linkIds(updated, 2)
+  const reloadsBeforeVerification = updated.reloads.length
+  connection.receive.emit("restored", terminal, {
+    reverse: true,
+  })
+  await setImmediate()
+
+  // Assert that the next update waited to verify the link and preserved it.
+  assert.deepEqual(restoreCommands, [
+    {
+      type: "restore",
+      id: terminal,
+    },
+  ])
+  assert.deepEqual(linksBeforeVerification, [])
+  assert.equal(reloadsBeforeVerification, 0)
+  assert.deepEqual(linkIds(updated, 2), [terminal])
+  assert.deepEqual(updated.reloads, [savedSnapshot])
+})
+
 function challengeVisit(connection, { id, head, visit }) {
   connection.receive.emit("confirm", id, {
     head,
@@ -3610,6 +3774,7 @@ function prTab(id, url, windowId = 10) {
 async function openFirefox(tabList, {
   sendError,
   storage = {},
+  failedStorageReads = new Set(),
   fetchPullRequest,
   supportsLearning = true,
   supportsSharedArming = true,
@@ -3629,6 +3794,8 @@ async function openFirefox(tabList, {
   const reloads = []
   let pausedStorageWrite
   let rejectStorageWrites = false
+  const pausedTabValueWrites = new Map()
+  const failedTabValueWrites = new Set()
   const requests = []
   const onPermissionAdded = extensionEvent()
   const onPermissionRemoved = extensionEvent()
@@ -3734,6 +3901,8 @@ async function openFirefox(tabList, {
     storage: {
       local: {
         async get(key) {
+          if (failedStorageReads.has(key)) throw new Error("Storage read failed")
+
           return {
             [key]: storage[key],
           }
@@ -3751,6 +3920,9 @@ async function openFirefox(tabList, {
     },
     sessions: {
       async setTabValue(tabId, key, value) {
+        await pausedTabValueWrites.get(tabId)
+        if (failedTabValueWrites.has(tabId)) throw new Error("Tab value write failed")
+
         const tab = tabs.get(tabId)
         if (!tab || tab.incognito) throw new Error("Invalid tab")
 
@@ -3951,6 +4123,22 @@ async function openFirefox(tabList, {
         rejectStorageWrites = false
       }
     },
+    pauseTabValueWrite(tabId) {
+      let resolve
+      pausedTabValueWrites.set(tabId, new Promise((done) => {
+        resolve = done
+      }))
+      return () => {
+        pausedTabValueWrites.delete(tabId)
+        resolve()
+      }
+    },
+    rejectTabValueWrites(tabId) {
+      failedTabValueWrites.add(tabId)
+      return () => {
+        failedTabValueWrites.delete(tabId)
+      }
+    },
     focusWindow,
     focusPrivateWindowWithoutAccess(windowId) {
       inaccessiblePrivateWindows.add(windowId)
@@ -4052,8 +4240,10 @@ async function openFirefox(tabList, {
         status: "complete",
       }, tab)
     },
-    close(tabId) {
+    close(tabId, { deferEvent = false } = {}) {
       tabs.delete(tabId)
+      if (deferEvent) return () => onRemoved.emit(tabId)
+
       onRemoved.emit(tabId)
     },
     move(tabId, windowId) {
