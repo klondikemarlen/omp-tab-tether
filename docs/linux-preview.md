@@ -32,7 +32,7 @@ Check the add-on version in `about:addons` and the helper version with `dpkg-que
 
 Manual links belong to the individual Firefox tab. To follow a PR automatically across its overview, diff and commit views, use natural pairing below. Open commits from the PR’s **Commits** tab: a standalone `…/commit/<sha>` URL alone cannot tell Tab Tether which PR you meant.
 
-Starting with 0.9.0 of both the Firefox add-on and Linux helper, keep your paired tabs open when Firefox updates the add-on. Tab Tether restores a link only if it can verify both the original Firefox tab and the original Ptyxis terminal. For a learned link, the same OMP session must still match the public PR’s head. If a link is missing, choose **Pair with terminal** and select the terminal again. Updates never reopen a closed tab.
+Starting with 0.9.0 of both the Firefox add-on and Linux helper, keep your paired tabs open when Firefox updates the add-on. Tab Tether restores a link only if it can verify both the original Firefox tab and the original Ptyxis terminal. For a learned link, the same OMP session must still match the repository, branch, and commit recorded when the link was learned. Recovery does not ask GitHub whether the PR has newer commits. If a link is missing, choose **Pair with terminal** and select the terminal again. Updates never reopen a closed tab.
 
 Upgrading from 0.8.1 or earlier? Pair once more: those versions kept links only in memory. Use Firefox’s Add-ons Manager for normal updates; the temporary preview is only for testing before Mozilla publishes a release.
 
@@ -64,7 +64,7 @@ The Firefox extension recognizes GitHub PR URLs and keeps their tab IDs in the b
 
 With natural pairing enabled, Firefox asks GitHub for the selected public PR’s head repository, branch and commit without sending login credentials. The helper checks that metadata against the checkout of a focused OMP session running Tab Tether. It doesn’t match by window title or by which terminal last received a keystroke.
 
-To survive an add-on update, Firefox saves linked tab markers and preferences in your profile. The helper keeps up to 128 terminal bindings in your private Linux runtime directory (`$XDG_RUNTIME_DIR/omp-tab-tether-pairings-v1`). A learned binding also keeps the public PR head it must recheck. Manual links need no PR information. Neither side saves page contents or terminal text. This is for updates while the apps stay open, not a backup across browser restarts or desktop logins.
+To survive an add-on update, Firefox saves linked tab markers and preferences in your profile. The helper keeps up to 128 terminal bindings in your private Linux runtime directory (`$XDG_RUNTIME_DIR/omp-tab-tether-pairings-v1`). A learned binding includes the public PR’s head repository, branch, and commit at pairing time so the helper can check the session’s local checkout. Manual links need no PR information. Neither side saves page contents or terminal text. This is for updates while the apps stay open, not a backup across browser restarts or desktop logins.
 
 ## Update or remove
 
