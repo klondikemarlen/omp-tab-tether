@@ -3340,6 +3340,51 @@ test("when an add-on update encounters replaced tabs, private tabs or expired te
   assert.deepEqual(tabValues.get(5), privateValues)
 })
 
+test("when a marked tab moves to another Firefox window during restore verification, it keeps its paused link without changing focus", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const tabs = [
+    prTab(1, nonPr, 10),
+    prTab(2, firstPr, 10),
+    prTab(3, nonPr, 20),
+  ]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  const terminal = await original.pair(2)
+  await original.toggleLink(2, terminal, {
+    enabled: false,
+  })
+  await original.requestUpdate(updatedVersion)
+  const updated = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
+  })
+  const [connection] = updated.connections
+  const resumeLookup = updated.pauseLookup(2)
+
+  // Act
+  connection.receive.emit("restored", terminal, {
+    reverse: true,
+  })
+  await setImmediate()
+  updated.move(2, 20)
+  resumeLookup()
+  await setImmediate()
+
+  // Assert
+  const { links } = updated.getPopupState(2)
+  assert.deepEqual(linkIds(updated, 2), [terminal])
+  assert.equal(links[0].isPaused, true)
+  assert.deepEqual(updated.activations, [])
+  assert.equal(updated.focusedWindowId, 10)
+})
+
 test("when a tab closes during restore verification, a delayed reply cannot restore it or link its replacement", async () => {
   // Arrange
   const storage = {}
@@ -3416,7 +3461,7 @@ test("when Firefox starts a new process, a later add-on update cannot reuse the 
   assert.deepEqual(linkIds(updated, 2), [])
 })
 
-test("a direct replacement cannot restore a previous Firefox session after startup storage removal fails", async () => {
+test("when startup storage removal fails, a direct replacement does not restore the previous Firefox session", async () => {
   // Arrange
   const storage = {}
   const tabValues = new Map()
@@ -3463,7 +3508,7 @@ test("a direct replacement cannot restore a previous Firefox session after start
   assert.deepEqual(replacement.activations, [])
 })
 
-test("a managed handoff does not authorize a different Firefox version transition", async () => {
+test("when an update does not match the handoff's Firefox version transition, it cannot restore links", async () => {
   // Arrange
   const tabValues = new Map()
   const idleTab = prTab(1, nonPr)
@@ -3494,7 +3539,7 @@ test("a managed handoff does not authorize a different Firefox version transitio
   }
 })
 
-test("a claimed graph cannot be replayed by a later load of the same version transition", async () => {
+test("when the same version transition loads again, it cannot replay a previously claimed graph", async () => {
   // Arrange
   const tabValues = new Map()
   const idleTab = prTab(1, nonPr)
@@ -3530,7 +3575,7 @@ test("a claimed graph cannot be replayed by a later load of the same version tra
   assert.deepEqual(linkIds(replay, 2), [])
 })
 
-test("a managed handoff cannot authorize a different graph from the same version", async () => {
+test("when an update reads a different graph from the same version, the managed handoff does not authorize it", async () => {
   // Arrange
   const storage = {}
   const tabValues = new Map()
@@ -3951,7 +3996,7 @@ test("when a tab closes before its marker is saved, the add-on updates with the 
   assert.deepEqual(linkIds(updated, 2), [survivingTerminal])
 })
 
-test("a staged update does not reload until Firefox durably saves its handoff", async () => {
+test("when Firefox cannot durably save the handoff for a staged update, the add-on waits to reload", async () => {
   // Arrange
   const storage = {}
   const tabValues = new Map()
@@ -4000,7 +4045,7 @@ test("a staged update does not reload until Firefox durably saves its handoff", 
   assert.deepEqual(updated.activations, [])
 })
 
-test("a failed handoff claim blocks native proof until Firefox can consume the same handoff", async () => {
+test("when Firefox cannot claim the handoff, native proof waits until Firefox consumes it", async () => {
   // Arrange
   const tabValues = new Map()
   const idleTab = prTab(1, nonPr)
@@ -4557,6 +4602,9 @@ async function openFirefox(tabList, {
     titles,
     badges,
     activations,
+    get focusedWindowId() {
+      return focusedWindowId
+    },
     connections,
     requests,
     reloads,

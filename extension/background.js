@@ -175,7 +175,7 @@ browser.tabs.onActivated.addListener(handleTabActivation)
 browser.tabs.onRemoved.addListener(removeTab)
 browser.tabs.onDetached.addListener(detachTab)
 browser.tabs.onAttached.addListener((tabId) => {
-  noteRestoreTabChange(tabId)
+  noteRestoreTabChange(tabId, "attached")
   refreshTab(tabId)
 })
 browser.windows.onFocusChanged.addListener(handleWindowFocus)
@@ -196,7 +196,7 @@ browser.runtime.onInstalled.addListener(({ reason, previousVersion }) => {
     version,
     attempt: null,
     graph: null,
-    tabRevisions: new Map(),
+    tabStates: new Map(),
   }
   retrySavedTetherRestore()
 })
@@ -316,27 +316,58 @@ function readTetherGraph() {
 }
 
 function discardSavedTethers() {
+  const restore = tetherRestore ?? restoreAwaitingCapability
+  if (restore) {
+    for (const state of restore.tabStates.values()) state.attachment?.resolve()
+  }
   tetherRestore = null
   restoreAwaitingCapability = null
   nativeTerminalRestore.endExchange()
   tetherState.clear()
 }
 
-function noteRestoreTabChange(tabId) {
-  const revisions = tetherRestore?.tabRevisions
-  if (revisions?.has(tabId)) revisions.set(tabId, revisions.get(tabId) + 1)
+function noteRestoreTabChange(tabId, change) {
+  const restore = tetherRestore ?? restoreAwaitingCapability
+  const state = restore?.tabStates.get(tabId)
+  if (!state || state.isInvalidated) return
+
+  state.revision += 1
+  if (change === "detached") {
+    state.attachment ??= Promise.withResolvers()
+  } else if (change === "attached" || change === "ended") {
+    if (change === "ended") state.isInvalidated = true
+    state.attachment?.resolve()
+    state.attachment = null
+  }
 }
 
-async function readRestoreTab(restore, record) {
-  const revision = restore.tabRevisions.get(record.tabId)
-  const tab = await tetherState.readTab(record)
-  if (!tab || restore.tabRevisions.get(record.tabId) !== revision) return null
-
-  return {
-    tab,
-    record,
-    revision,
+async function readRestoreTab(state) {
+  if (state.attachment) {
+    await state.attachment.promise
+    return
   }
+
+  state.checkedRevision = state.revision
+  state.tab = null
+  if (state.isInvalidated) return
+
+  try {
+    state.tab = await tetherState.readTab(state.record)
+  } catch (error) {
+    if (state.checkedRevision === state.revision) throw error
+  }
+}
+
+function pendingRestoreTabReads(tabStates) {
+  let reads
+  for (const state of tabStates) {
+    if (state.checkedRevision === state.revision) continue
+
+    reads ??= []
+    reads.push(readRestoreTab(state))
+  }
+  if (reads) return Promise.all(reads)
+  return null
 }
 
 function retrySavedTetherRestore() {
@@ -368,17 +399,30 @@ async function restoreSavedTethers(restore) {
     }
 
     const { tabs, groups: savedGroups } = restore.graph
-    restore.tabRevisions.clear()
+    if (!restore.tabStates.size) {
+      for (const record of tabs) {
+        restore.tabStates.set(record.tabId, {
+          record,
+          revision: 0,
+        })
+      }
+    }
+    for (const state of restore.tabStates.values()) state.checkedRevision = null
 
-    for (const { tabId } of tabs) restore.tabRevisions.set(tabId, 0)
-    const checkedTabs = await Promise.all(tabs.map((record) => readRestoreTab(restore, record)))
+    while (tetherRestore === restore) {
+      const reads = pendingRestoreTabReads(restore.tabStates.values())
+      if (!reads) break
+      await reads
+    }
     if (tetherRestore !== restore) return
+
     const terminalIds = new Set()
+    const candidates = []
+    for (const state of restore.tabStates.values()) {
+      const { tab, record } = state
+      if (!tab) continue
 
-    for (const candidate of checkedTabs) {
-      if (!candidate) continue
-
-      const { tab, record } = candidate
+      candidates.push(state)
       for (const { id } of record.manualLinks) terminalIds.add(id)
       const savedGroup = savedGroups[record.groupIndex]
       if (matchesSavedNaturalView(tab, record, savedGroup)) {
@@ -401,15 +445,18 @@ async function restoreSavedTethers(restore) {
       return
     }
 
-    const liveTabs = await Promise.all(checkedTabs.map((candidate) => {
-      if (!candidate) return null
-
-      return readRestoreTab(restore, candidate.record)
-    }))
+    // Native proof can take long enough for a tab to move. Recheck its marker
+    // and current window, and wait for any in-progress move to attach.
+    for (const state of candidates) state.checkedRevision = null
+    while (tetherRestore === restore) {
+      const reads = pendingRestoreTabReads(candidates)
+      if (!reads) break
+      await reads
+    }
     if (tetherRestore !== restore) return
     if (terminalIds.size && !nativeTerminalRestore.ownsProof(provenTerminals)) return
 
-    installSavedGraph(restore, liveTabs, savedGroups, provenTerminals)
+    installSavedGraph(candidates, savedGroups, provenTerminals)
     didFinish = true
   } catch {
     recordDebugEvent("Could not recover saved tethers after the Firefox add-on updated.")
@@ -436,13 +483,10 @@ function matchesSavedNaturalView(tab, record, savedGroup) {
     commit.repository === savedGroup.pullRequest.split("#")[0]
 }
 
-function installSavedGraph(restore, liveTabs, savedGroups, provenTerminals) {
+function installSavedGraph(candidates, savedGroups, provenTerminals) {
   const installedGroups = new Set()
-  for (const candidate of liveTabs) {
-    if (!candidate) continue
-
-    const { tab, record, revision } = candidate
-    if (restore.tabRevisions.get(tab.id) !== revision) continue
+  for (const { tab, record } of candidates) {
+    if (!tab) continue
 
     const savedGroup = savedGroups[record.groupIndex]
     const matchesNatural = matchesSavedNaturalView(tab, record, savedGroup)
@@ -518,7 +562,7 @@ async function refreshTab(tabId) {
 }
 
 function observeCreatedTab(tab) {
-  noteRestoreTabChange(tab.id)
+  noteRestoreTabChange(tab.id, "ended")
   if (tab.incognito) return
 
   if (!tab.discarded && isBlankNewTab(tab.url)) {
@@ -552,7 +596,7 @@ function observeCreatedTab(tab) {
 }
 
 function observeUpdatedTab(tabId, changes, tab) {
-  noteRestoreTabChange(tabId)
+  noteRestoreTabChange(tabId, "updated")
   if (tab.incognito) return
 
   // Firefox still exposes completion when it cannot disclose the loaded URL.
@@ -739,7 +783,7 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
 }
 
 function detachTab(tabId) {
-  noteRestoreTabChange(tabId)
+  noteRestoreTabChange(tabId, "detached")
   forgetNewTab(tabId)
   terminalActivations.delete(tabId)
   const opening = commitOpenings.get(tabId)
@@ -789,7 +833,7 @@ function stopTrackingTab(target) {
 }
 
 function removeTab(tabId) {
-  noteRestoreTabChange(tabId)
+  noteRestoreTabChange(tabId, "ended")
   forgetNewTab(tabId)
   const target = eligibleTabs.get(tabId)
   if (target) stopTrackingTab(target)
