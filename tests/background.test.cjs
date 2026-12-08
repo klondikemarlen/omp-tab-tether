@@ -352,6 +352,53 @@ test("the activation from a terminal selection does not echo and a later user se
   }])
 })
 
+test("first Firefox window focus alone does not select the active tab's paired terminal", async () => {
+  const pairedTab = prTab(1, firstPr)
+  pairedTab.active = true
+
+  const firefox = await openFirefox([
+    pairedTab,
+  ], {
+    deferInitialWindowFocus: true,
+  })
+  const pairId = await firefox.pair(1)
+  const [connection] = firefox.connections
+  connection.receive.emit("reverse-ready", pairId)
+  const beforeFocus = connection.sent.length
+
+  firefox.reportInitialWindowFocus()
+  await setImmediate()
+
+  assert.deepEqual(connection.sent.slice(beforeFocus), [])
+})
+
+test("first Firefox window focus does not cancel a concurrent manual activation of a learned PR tab", async () => {
+  const firefox = await openFirefox([
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+  ], {
+    deferInitialWindowFocus: true,
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const terminalId = await firefox.learn(2)
+  const [connection] = firefox.connections
+  connection.receive.emit("reverse-ready", terminalId)
+  firefox.selectTab(1)
+  await setImmediate()
+  const beforeActivation = connection.sent.length
+
+  firefox.activateTab(2)
+  firefox.reportInitialWindowFocus()
+  await setImmediate()
+
+  assert.deepEqual(connection.sent.slice(beforeActivation), [
+    {
+      type: "select",
+      id: terminalId,
+    },
+  ])
+})
+
 test("activating a paired tab in a Firefox window without keyboard focus sends no request", async () => {
   // Arrange
   const firefox = await openFirefox([
@@ -4267,6 +4314,7 @@ async function openFirefox(tabList, {
   browserSession = "original-browser",
   tabValues = new Map(),
   firefoxStartup = false,
+  deferInitialWindowFocus = false,
   installReason,
   previousVersion,
   version = manifest.version,
@@ -4552,7 +4600,14 @@ async function openFirefox(tabList, {
       previousVersion,
     })
   }
-  selectTab(tabList[0].id)
+  const [initialTab] = tabList
+  if (deferInitialWindowFocus) {
+    focusedWindowId = initialTab.windowId
+    lastFocusedWindowId = initialTab.windowId
+    activateTab(initialTab.id)
+  } else {
+    selectTab(initialTab.id)
+  }
   await setImmediate()
 
   function focusWindow(windowId) {
@@ -4662,6 +4717,9 @@ async function openFirefox(tabList, {
       }
     },
     focusWindow,
+    reportInitialWindowFocus() {
+      onFocusChanged.emit(initialTab.windowId)
+    },
     focusPrivateWindowWithoutAccess(windowId) {
       inaccessiblePrivateWindows.add(windowId)
       focusWindow(windowId)
