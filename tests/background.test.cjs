@@ -3191,18 +3191,29 @@ test("when the add-on updates with shared manual links, it restores verified lin
   assert.deepEqual(linkIds(updated, pausedPrTab.id), [shared])
 })
 
-test("when an update saves a manual link to a non-PR page, the handoff omits the page address", async () => {
+test("when an update saves a manual link to a non-PR page, the handoff keeps the link without its page address", async () => {
   // Arrange
   const idleTab = prTab(1, nonPr)
   const manualTab = prTab(2, "https://example.org/private-page")
   const original = await openFirefox([idleTab, manualTab])
-  await original.pair(2)
+  const terminal = await original.pair(manualTab.id)
 
   // Act
   await original.requestUpdate(updatedVersion)
 
   // Assert
-  assert.doesNotMatch(JSON.stringify(original.reloads[0]), /https?:|private-page/)
+  const [handoff] = original.reloads
+  const savedTabLinks = handoff.liveTethersV1.tabs.map(({ tabId, manualLinks }) => ({
+    tabId,
+    terminalIds: manualLinks.map(({ id }) => id),
+  }))
+  assert.deepEqual(savedTabLinks, [
+    {
+      tabId: manualTab.id,
+      terminalIds: [terminal],
+    },
+  ])
+  assert.doesNotMatch(JSON.stringify(handoff), /https?:|private-page/)
 })
 
 test("when a shared terminal is selected after an update, Firefox restores its preferred tab", async () => {
@@ -4547,12 +4558,14 @@ test("when Firefox cannot claim the handoff, native proof waits until Firefox co
   const storage = original.reloads[0]
   const savedSnapshot = structuredClone(storage)
   const failedStorageRemovals = new Set(["liveTetherUpdateV1"])
+  const delayedHandoffRemoval = Promise.withResolvers()
 
   // Act while the handoff cannot be consumed.
   const updated = await openFirefox(tabs, {
     storage,
     tabValues,
     failedStorageRemovals,
+    pausedStorageRemoval: delayedHandoffRemoval.promise,
     installReason: "update",
     previousVersion: manifest.version,
     version: updatedVersion,
@@ -4564,10 +4577,22 @@ test("when Firefox cannot claim the handoff, native proof waits until Firefox co
   assert.deepEqual(updated.connections, [])
   assert.deepEqual(linkIds(updated, 2), [])
 
-  // Retry through the popup after the claim can succeed.
+  // Act again while the popup retry's removal is pending.
   failedStorageRemovals.clear()
-  const retryGesture = updated.act(2, "pair")
+  const retryGesture = updated.act(pairedPrTab.id, "pair")
   await setImmediate()
+
+  // Assert that the retry reached storage but cannot start native proof yet.
+  assert.deepEqual(updated.storageRemovals, ["liveTetherUpdateV1", "liveTetherUpdateV1"])
+  assert.deepEqual(storage, savedSnapshot)
+  assert.deepEqual(updated.connections, [])
+
+  // Act after Firefox can complete the durable claim.
+  delayedHandoffRemoval.resolve()
+  await setImmediate()
+
+  // Assert that only the original terminal needs proof.
+  assert.equal(Object.hasOwn(storage, "liveTetherUpdateV1"), false)
   const [connection] = updated.connections
   assert.deepEqual(connection.sent, [
     {
@@ -4575,12 +4600,11 @@ test("when Firefox cannot claim the handoff, native proof waits until Firefox co
       id: terminal,
     },
   ])
-  assert.equal(Object.hasOwn(storage, "liveTetherUpdateV1"), false)
   connection.receive.emit("restored", terminal, {
     reverse: true,
   })
   assert.equal(await retryGesture, false)
-  assert.deepEqual(linkIds(updated, 2), [terminal])
+  assert.deepEqual(linkIds(updated, pairedPrTab.id), [terminal])
 })
 
 test("when Firefox cannot read a saved graph or a live tab marker, it retries without losing the link", async () => {
@@ -4741,6 +4765,7 @@ async function openFirefox(tabList, {
   storage = {},
   failedStorageReads = new Set(),
   failedStorageRemovals = new Set(),
+  pausedStorageRemoval,
   failedTabValueReads,
   pausedTabValueReads,
   fetchPullRequest,
@@ -4907,6 +4932,8 @@ async function openFirefox(tabList, {
           if (storageKeys.some((key) => failedStorageRemovals.has(key))) {
             throw new Error("Storage removal failed")
           }
+
+          if (pausedStorageRemoval) await pausedStorageRemoval
 
           for (const key of storageKeys) delete storage[key]
         },
