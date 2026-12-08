@@ -4025,18 +4025,18 @@ test("when the same version transition loads again, it cannot replay a previousl
     version: updatedVersion,
   }
   const updated = await openFirefox(tabs, incoming)
-  const [connection] = updated.connections
-  assert.deepEqual(connection.sent, [
-    {
-      type: "restore",
-      id: terminal,
-    },
-  ])
+  const firstClaimRequests = updated.connections[0]?.sent.slice()
 
   // Act while the first claimant still has the graph and native proof is pending.
   const replay = await openFirefox(tabs, incoming)
 
   // Assert
+  assert.deepEqual(firstClaimRequests, [
+    {
+      type: "restore",
+      id: terminal,
+    },
+  ])
   assert.deepEqual(replay.connections, [])
   assert.deepEqual(linkIds(replay, 2), [])
 })
@@ -4427,8 +4427,7 @@ test("when a resumed manual link has routed once, choosing the recovered saved t
   ])
 })
 
-test("when reopening the popup lets the helper prove its Firefox session, the staged update preserves links and pauses", async () => {
-  // Arrange
+async function openFirefoxWithUnprovenUpdateSession() {
   const storage = {}
   const tabValues = new Map()
   const idleTab = prTab(1, nonPr)
@@ -4441,75 +4440,117 @@ test("when reopening the popup lets the helper prove its Firefox session, the st
     browserSession: null,
     canRecheckBrowserSession: true,
   })
-  const terminal = await original.pair(2)
+  const terminal = await original.pair(linkedTab.id)
   await original.pair(pausedTab.id, terminal)
-  await original.toggleTether(3, false)
-  const savedSnapshot = structuredClone(storage)
+  await original.toggleTether(pausedTab.id, false)
   const [outgoing] = original.connections
-  const commandBoundary = outgoing.sent.length
 
-  // Act
-  await original.requestUpdate(updatedVersion)
+  return {
+    original,
+    outgoing,
+    storage,
+    tabValues,
+    tabs,
+    linkedTab,
+    pausedTab,
+    terminal,
+  }
+}
 
-  // Assert while identity is unavailable.
-  assert.deepEqual(original.reloads, [])
-  assert.deepEqual(storage, savedSnapshot)
-  assert.deepEqual(linkIds(original, 2), [terminal])
-  assert.equal(original.getPopupState(3).tetherEnabled, false)
-  assert.deepEqual(outgoing.sent.slice(commandBoundary), [
-    {
-      type: "check-browser-session",
-      id: groupSelectionCapability,
-    },
-  ])
-
-  // Act after the first check fails, without another update notification.
-  outgoing.receive.emit("restore-ready", groupSelectionCapability, {
+async function reportMissingBrowserSessionProof(connection) {
+  connection.receive.emit("restore-ready", groupSelectionCapability, {
     canRecheckBrowserSession: true,
   })
   await setImmediate()
-  const recheckBoundary = outgoing.sent.length
-  original.openPopup(2)
-  original.openPopup(2)
+}
+
+test("when Firefox session proof is delayed, the staged update saves and reloads only after proof", async () => {
+  // Arrange
+  const { original, outgoing, storage, linkedTab, pausedTab, terminal } =
+    await openFirefoxWithUnprovenUpdateSession()
+  const savedSnapshot = structuredClone(storage)
+
+  // Act
+  await original.requestUpdate(updatedVersion)
+  await reportMissingBrowserSessionProof(outgoing)
+  original.openPopup(linkedTab.id)
+  await setImmediate()
+  const reloadCountBeforeProof = original.reloads.length
+  const storageBeforeProof = structuredClone(storage)
+  const linksBeforeProof = linkIds(original, linkedTab.id)
+  const tetherEnabledBeforeProof = original.getPopupState(pausedTab.id).tetherEnabled
+  await sendDelayedRestoreCapability(outgoing)
+
+  // Assert
+  assert.equal(reloadCountBeforeProof, 0)
+  assert.deepEqual(storageBeforeProof, savedSnapshot)
+  assert.deepEqual(linksBeforeProof, [terminal])
+  assert.equal(tetherEnabledBeforeProof, false)
+  assert.equal(original.reloads.length, 1)
+  assert.equal(original.reloads[0].liveTetherUpdateV1?.version, updatedVersion)
+})
+
+test("when the first Firefox session check lacks proof, two popup opens send one retry on the existing connection", async () => {
+  // Arrange
+  const { original, outgoing, linkedTab } = await openFirefoxWithUnprovenUpdateSession()
+  const initialCheckBoundary = outgoing.sent.length
+  await original.requestUpdate(updatedVersion)
+  const initialCheckRequests = outgoing.sent.slice(initialCheckBoundary)
+  await reportMissingBrowserSessionProof(outgoing)
+  const retryBoundary = outgoing.sent.length
+
+  // Act
+  original.openPopup(linkedTab.id)
+  original.openPopup(linkedTab.id)
   await setImmediate()
 
-  // Assert that reopening starts one new check on the existing connection.
-  assert.deepEqual(original.connections, [outgoing])
-  assert.deepEqual(outgoing.sent.slice(recheckBoundary), [
+  // Assert
+  assert.deepEqual(initialCheckRequests, [
     {
       type: "check-browser-session",
       id: groupSelectionCapability,
     },
   ])
 
-  // Act when that check succeeds.
-  outgoing.receive.emit("restore-ready", groupSelectionCapability, {
-    browserSession: "original-browser",
-  })
-  await setImmediate()
+  assert.deepEqual(original.connections, [outgoing])
+  assert.deepEqual(outgoing.sent.slice(retryBoundary), [
+    {
+      type: "check-browser-session",
+      id: groupSelectionCapability,
+    },
+  ])
+})
 
-  // Assert the reload consumed this version and can restore both states.
-  assert.equal(original.reloads.length, 1)
-  const updated = await openFirefox(tabs, {
+test("when a popup retry proves the Firefox session, the updated add-on recovers its link and pause after restore proof", async () => {
+  // Arrange
+  const { original, outgoing, tabValues, tabs, linkedTab, pausedTab, terminal } =
+    await openFirefoxWithUnprovenUpdateSession()
+  await original.requestUpdate(updatedVersion)
+  await reportMissingBrowserSessionProof(outgoing)
+  original.openPopup(linkedTab.id)
+  await setImmediate()
+  await sendDelayedRestoreCapability(outgoing)
+  const updated = await openFirefoxAfterUpdate(tabs, {
     storage: original.reloads[0],
     tabValues,
-    installReason: "update",
-    previousVersion: manifest.version,
-    version: updatedVersion,
   })
   const [incoming] = updated.connections
-  assert.deepEqual(incoming.sent, [
+  const restoreRequests = incoming.sent.slice()
+  const linksBeforeProof = linkIds(updated, linkedTab.id)
+
+  // Act
+  await acknowledgeRestoredLink(incoming, terminal)
+
+  // Assert
+  assert.deepEqual(restoreRequests, [
     {
       type: "restore",
       id: terminal,
     },
   ])
-  incoming.receive.emit("restored", terminal, {
-    reverse: true,
-  })
-  await setImmediate()
-  assert.deepEqual(linkIds(updated, 2), [terminal])
-  assert.equal(updated.getPopupState(3).tetherEnabled, false)
+  assert.deepEqual(linksBeforeProof, [])
+  assert.deepEqual(linkIds(updated, linkedTab.id), [terminal])
+  assert.equal(updated.getPopupState(pausedTab.id).tetherEnabled, false)
 })
 
 test("when the helper cannot prove its Firefox session, a pause alone prevents reload without repeated rechecks", async () => {
