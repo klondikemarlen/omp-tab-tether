@@ -18,6 +18,7 @@ EXTENSION_ID = "tab-tether@klondikemarlen.github.io"
 EXTENSION_FILES = (
     "manifest.json",
     "fetch-pull-request-head.js",
+    "native-terminal-restore.js",
     "pull-request-views.js",
     "request-native-terminal-selection.js",
     "terminal-links.js",

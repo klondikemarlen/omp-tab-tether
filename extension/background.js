@@ -115,6 +115,11 @@ const terminalActivations = new Map()
 const automaticallyActiveTabs = new Map()
 const debugEntries = []
 const tetherState = new globalThis.TetherState()
+const nativeTerminalRestore = new globalThis.NativeTerminalRestore({
+  capabilityId: groupSelectionCapability,
+  ensureConnection: () => Boolean(port) || connectHost(),
+  postToHost,
+})
 const terminalLinks = new globalThis.TerminalLinks({
   getPullRequestView: (tabId) => eligibleTabs.get(tabId),
   forgetTerminal: (id) => sendToHost("forget", id),
@@ -129,7 +134,6 @@ let observationId = null
 let isLearningReady = false
 let isGroupSelectionReady = false
 let isSharedArmingReady = false
-let isRestoreReady = false
 let tetherRestore = null
 let isFirefoxStarting = false
 let savedTethersRestore
@@ -283,9 +287,8 @@ function readTetherGraph() {
 }
 
 function discardSavedTethers() {
-  const restore = tetherRestore
   tetherRestore = null
-  restore?.finish?.()
+  nativeTerminalRestore.endExchange()
   tetherState.clear()
 }
 
@@ -309,8 +312,6 @@ async function readRestoreTab(restore, record) {
 async function restoreSavedTethers() {
   const restore = {
     tabRevisions: new Map(),
-    terminalIds: new Set(),
-    provenTerminals: new Map(),
   }
   tetherRestore = restore
   activationVersion += 1
@@ -323,21 +324,20 @@ async function restoreSavedTethers() {
     for (const { tabId } of tabs) restore.tabRevisions.set(tabId, 0)
     const checkedTabs = await Promise.all(tabs.map((record) => readRestoreTab(restore, record)))
     if (tetherRestore !== restore) return
+    const terminalIds = new Set()
 
     for (const candidate of checkedTabs) {
       if (!candidate) continue
 
       const { tab, record } = candidate
-      for (const { id } of record.manualLinks) restore.terminalIds.add(id)
+      for (const { id } of record.manualLinks) terminalIds.add(id)
       const savedGroup = savedGroups[record.groupIndex]
       if (matchesSavedNaturalView(tab, record, savedGroup)) {
-        for (const { id } of savedGroup.links) restore.terminalIds.add(id)
+        for (const { id } of savedGroup.links) terminalIds.add(id)
       }
     }
 
-    if (restore.terminalIds.size && (port || connectHost())) {
-      await waitForSavedTerminals(restore)
-    }
+    const provenTerminals = await nativeTerminalRestore.requestProof(terminalIds)
     if (tetherRestore !== restore) return
 
     const liveTabs = await Promise.all(checkedTabs.map((candidate) => {
@@ -345,69 +345,17 @@ async function restoreSavedTethers() {
 
       return readRestoreTab(restore, candidate.record)
     }))
-    if (tetherRestore === restore) installSavedGraph(restore, liveTabs, savedGroups)
+    if (tetherRestore === restore) installSavedGraph(restore, liveTabs, savedGroups, provenTerminals)
   } catch {
     recordDebugEvent("Could not recover saved tethers after the Firefox add-on updated.")
   } finally {
     if (tetherRestore === restore) {
+      nativeTerminalRestore.endExchange()
       tetherRestore = null
       saveTethers()
       renderAllToolbars()
     }
   }
-}
-
-function waitForSavedTerminals(restore) {
-  return new Promise((resolve) => {
-    const timeout = setTimeout(() => restore.finish(), pairingTimeoutSeconds * 1000)
-    restore.finish = () => {
-      clearTimeout(timeout)
-      restore.finish = null
-      resolve()
-    }
-    requestSavedTerminals()
-  })
-}
-
-function requestSavedTerminals() {
-  const restore = tetherRestore
-  if (!isRestoreReady || !restore?.finish || restore.pendingTerminals) return
-
-  restore.pendingTerminals = new Set(restore.terminalIds)
-  for (const id of restore.terminalIds) {
-    if (!sendToHost("restore", id)) break
-  }
-}
-
-function handleSavedTerminalReply({ type, id, reverse, head }) {
-  const { pendingTerminals, provenTerminals, terminalIds } = tetherRestore
-  if (!pendingTerminals || !terminalIds.has(id)) return false
-
-  if (type === "natural-forgotten") {
-    const evidence = provenTerminals.get(id)
-    if (evidence) evidence.isLearned = false
-    return true
-  }
-  if (type === "expired" || type === "forgotten") {
-    provenTerminals.delete(id)
-  } else if (type === "restored") {
-    if (!tetherRestore.finish || !pendingTerminals.has(id)) return true
-
-    if (typeof reverse === "boolean") {
-      provenTerminals.set(id, {
-        reverse,
-        isLearned: typeof head?.repository === "string" &&
-          typeof head.branch === "string" &&
-          typeof head.sha === "string",
-      })
-    }
-  } else {
-    return false
-  }
-
-  pendingTerminals.delete(id)
-  if (!pendingTerminals.size) tetherRestore.finish?.()
-  return true
 }
 
 function matchesSavedNaturalView(tab, record, savedGroup) {
@@ -419,7 +367,7 @@ function matchesSavedNaturalView(tab, record, savedGroup) {
     commit.repository === savedGroup.pullRequest.split("#")[0]
 }
 
-function installSavedGraph(restore, liveTabs, savedGroups) {
+function installSavedGraph(restore, liveTabs, savedGroups, provenTerminals) {
   const installedGroups = new Set()
   for (const candidate of liveTabs) {
     if (!candidate) continue
@@ -447,7 +395,7 @@ function installSavedGraph(restore, liveTabs, savedGroups) {
     manualSequence = Math.max(manualSequence, terminalLinks.restoreTabLinks(
       target,
       record,
-      restore.provenTerminals,
+      provenTerminals,
     ))
     if (matchesNatural) {
       const view = eligibleTabs.get(tab.id)
@@ -457,7 +405,7 @@ function installSavedGraph(restore, liveTabs, savedGroups) {
         manualSequence = Math.max(manualSequence, terminalLinks.restoreGroupLinks(
           view.group,
           savedGroup.links,
-          restore.provenTerminals,
+          provenTerminals,
         ))
       }
       manualSequence = Math.max(manualSequence, terminalLinks.restoreViewLinks(view, record))
@@ -1390,11 +1338,7 @@ function resetConnection() {
   terminalSelectionTarget = null
   pendingBrowserRestore = null
   pendingNewTabSelection = null
-  isRestoreReady = false
-  if (tetherRestore) {
-    tetherRestore.provenTerminals.clear()
-    tetherRestore.finish?.()
-  }
+  nativeTerminalRestore.resetConnection()
   selectionVersion += 1
   clearDiscovery()
   isHostUnavailable = true
@@ -1423,13 +1367,11 @@ function resetConnection() {
 
 function handleHostMessage(message) {
   if (typeof message?.id !== "string") return
+  if (nativeTerminalRestore.handleMessage(message)) return
 
   const { type, id } = message
   if (id === groupSelectionCapability) {
-    if (type === "restore-ready") {
-      isRestoreReady = true
-      requestSavedTerminals()
-    } else if (type === "group-select-ready") {
+    if (type === "group-select-ready") {
       isGroupSelectionReady = true
       renderAllToolbars()
     } else if (type === "arm-shared-ready") {
@@ -1443,8 +1385,6 @@ function handleHostMessage(message) {
     }
     return
   }
-
-  if (tetherRestore && handleSavedTerminalReply(message)) return
 
   if (type === "selection-verified") {
     finishVerifiedBrowserRestore(id, message.visit)
