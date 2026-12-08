@@ -3662,7 +3662,7 @@ test("when a tab closes before its marker is saved, the add-on updates with the 
   assert.deepEqual(linkIds(updated, 2), [survivingTerminal])
 })
 
-test("when reading saved links fails temporarily, the add-on preserves the snapshot and restores it before updating", async () => {
+test("when Firefox cannot read a saved graph or a live tab marker, it retries without losing the link", async () => {
   // Arrange
   const storage = {}
   const tabValues = new Map()
@@ -3677,12 +3677,14 @@ test("when reading saved links fails temporarily, the add-on preserves the snaps
   const terminal = await original.pair(2)
   const savedSnapshot = structuredClone(storage)
   const failedStorageReads = new Set(["liveTethersV1"])
+  const failedTabValueReads = new Set()
 
   // Act while the saved graph is unreadable.
   const updated = await openFirefox(tabs, {
     storage,
     tabValues,
     failedStorageReads,
+    failedTabValueReads,
     installReason: "update",
   })
   const snapshotAfterFailedRestore = structuredClone(storage)
@@ -3695,8 +3697,17 @@ test("when reading saved links fails temporarily, the add-on preserves the snaps
   assert.deepEqual(updated.connections, [])
   assert.deepEqual(updated.reloads, [])
 
-  // Act after Firefox can read the graph again.
+  // A readable graph is not enough while its live tab marker cannot be checked.
+  failedTabValueReads.add(2)
   failedStorageReads.clear()
+  updated.requestUpdate()
+  await setImmediate()
+  assert.deepEqual(storage, savedSnapshot)
+  assert.deepEqual(updated.reloads, [])
+  assert.deepEqual(updated.connections, [])
+
+  // Act after both storage APIs recover.
+  failedTabValueReads.clear()
   updated.requestUpdate()
   await setImmediate()
   const [connection] = updated.connections
@@ -3789,6 +3800,7 @@ async function openFirefox(tabList, {
   sendError,
   storage = {},
   failedStorageReads = new Set(),
+  failedTabValueReads,
   fetchPullRequest,
   supportsLearning = true,
   supportsSharedArming = true,
@@ -3948,6 +3960,7 @@ async function openFirefox(tabList, {
         values.set(key, structuredClone(value))
       },
       async getTabValue(tabId, key) {
+        if (failedTabValueReads?.has(tabId)) throw new Error("Tab value read failed")
         return tabValues.get(tabId)?.get(key)
       },
     },

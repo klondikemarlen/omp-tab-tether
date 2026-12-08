@@ -27,9 +27,9 @@
         if (await browser.sessions.getTabValue(tabId, tabValueKey) !== marker) return null
 
         return tab
-      } catch {
-        // The saved tab may have closed or no longer be accessible.
-        return null
+      } catch (error) {
+        if (!await this.#isRegularTab(tabId)) return null
+        throw error
       }
     }
 
