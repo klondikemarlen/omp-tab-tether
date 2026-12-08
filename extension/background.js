@@ -886,6 +886,17 @@ async function getPopupActionTarget(tabId, actionToken) {
 
 async function runPairingAction(tabId, expectedAction, actionToken) {
   if (!expectedAction) return false
+  if (isApplyingUpdate) return false
+
+  if (tetherRestore || (restoreAwaitingCapability && !port)) {
+    const current = manualTabs.get(tabId)
+    if (!isPopupActionTarget(current, actionToken)) return false
+    if (getPairingState(tabId, current).action !== expectedAction) return false
+
+    // Retry the saved links before arming a replacement. The normal checks
+    // below revalidate both this gesture and the active tab after recovery.
+    await retrySavedTetherRestore()
+  }
 
   const target = await getPopupActionTarget(tabId, actionToken)
   if (!isPopupActionTarget(target, actionToken)) return false

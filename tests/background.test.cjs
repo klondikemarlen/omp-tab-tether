@@ -3522,7 +3522,7 @@ test("when the native connection fails or drops during restore, a later connecti
   assert.deepEqual(updated.reloads, [])
 
   nativeHost.available = true
-  updated.requestUpdate()
+  const interruptedGesture = updated.act(2, "pair")
   await setImmediate()
   const [interrupted] = updated.connections
   assert.deepEqual(interrupted.sent, [
@@ -3533,6 +3533,7 @@ test("when the native connection fails or drops during restore, a later connecti
   ])
   interrupted.onDisconnect.emit()
   await setImmediate()
+  assert.equal(await interruptedGesture, false)
   assert.deepEqual(storage, savedSnapshot)
   assert.deepEqual(updated.reloads, [])
 
@@ -3807,9 +3808,10 @@ test("when Firefox cannot read a saved graph or a live tab marker, it retries wi
   assert.deepEqual(updated.reloads, [])
   assert.deepEqual(updated.connections, [])
 
-  // Act after both storage APIs recover.
+  // Retry from the existing popup action, without waiting for a new update.
   failedTabValueReads.clear()
-  updated.requestUpdate()
+  const retryGesture = updated.act(2, "pair")
+  const concurrentGesture = updated.act(2, "pair")
   await setImmediate()
   const [connection] = updated.connections
   const restoreCommands = connection.sent.slice()
@@ -3819,8 +3821,12 @@ test("when Firefox cannot read a saved graph or a live tab marker, it retries wi
     reverse: true,
   })
   await setImmediate()
+  assert.equal(await retryGesture, false)
+  assert.equal(await concurrentGesture, false)
+  assert.equal(updated.connections.length, 1)
+  assert.deepEqual(updated.reloads, [])
 
-  // Assert that the next update waited to verify the link and preserved it.
+  // Recovery used the original link instead of arming a duplicate.
   assert.deepEqual(restoreCommands, [
     {
       type: "restore",
@@ -3830,6 +3836,8 @@ test("when Firefox cannot read a saved graph or a live tab marker, it retries wi
   assert.deepEqual(linksBeforeVerification, [])
   assert.equal(reloadsBeforeVerification, 0)
   assert.deepEqual(linkIds(updated, 2), [terminal])
+  updated.requestUpdate()
+  await setImmediate()
   assert.equal(updated.reloads.length, 1)
 
   const reloaded = await openFirefox(tabs, {
