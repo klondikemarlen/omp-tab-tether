@@ -9,11 +9,12 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
+from uuid import UUID
 
 from gi.repository import Gio, GLib
 
 from host.discovery import CheckoutMatches, Registration
-from host.restoration import RECORDS_FILE, STORE_DIRECTORY, PairingStore
+from host.restoration import STORE_DIRECTORY, PairingStore
 
 from host.tab_tether import (
     ACCESSIBLE_ROOT,
@@ -1038,6 +1039,59 @@ class RestorationTests(unittest.TestCase):
         })
         self.assertIsNone(host.pairings.binding(FIRST).automatic)
 
+    def test_delayed_automatic_restore_callback_rechecks_live_checkout(self):
+        self.save_automatic_pair()
+        host = self.connect()
+        delayed_check = Future()
+        fresh_check = Future()
+
+        with patch.object(host.natural.worker, "submit", side_effect=(delayed_check, fresh_check)):
+            host.handle_command("restore", FIRST)
+            self.finish_idle()
+            delayed_check.set_result({
+                HEAD: self.registration,
+            })
+            with patch("host.tab_tether.time.monotonic", return_value=float("inf")):
+                self.finish_idle()
+
+            self.events.assert_not_called()
+            with patch("host.tab_tether.time.monotonic", return_value=10):
+                fresh_check.set_result({
+                    HEAD: self.registration,
+                })
+                self.finish_idle()
+
+        self.events.assert_called_once()
+        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.events.call_args.kwargs["head"], HEAD)
+
+    def test_two_delayed_automatic_checks_leave_evidence_for_a_fresh_host(self):
+        self.save_automatic_pair()
+        host = self.connect()
+        delayed_check = Future()
+        delayed_retry = Future()
+
+        with patch.object(host.natural.worker, "submit", side_effect=(delayed_check, delayed_retry)):
+            host.handle_command("restore", FIRST)
+            self.finish_idle()
+            for proof in (delayed_check, delayed_retry):
+                proof.set_result({
+                    HEAD: self.registration,
+                })
+                with patch("host.tab_tether.time.monotonic", return_value=float("inf")):
+                    self.finish_idle()
+
+        self.events.assert_not_called()
+        host.stop()
+        replacement = self.connect()
+        with patch("host.tab_tether.time.monotonic", return_value=10):
+            self.request_automatic_restore(replacement)
+            self.finish_idle()
+
+        self.events.assert_called_once()
+        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.events.call_args.kwargs["head"], HEAD)
+
     def test_forget_while_automatic_recheck_is_in_flight_cannot_revive_record(self):
         self.save_automatic_pair()
         host = self.connect()
@@ -1061,34 +1115,87 @@ class RestorationTests(unittest.TestCase):
         self.assertIsNone(host.pairings.binding(FIRST))
         self.ptyxis.select.assert_not_called()
 
-    def test_private_runtime_records_evict_oldest_write_at_capacity(self):
-        store = PairingStore("desktop-a")
-        with patch("host.restoration.MAX_RECORDS", 2):
-            store.remember(FIRST, {
-                "reverse": PTYXIS_A,
-            })
-            store.remember(SECOND, {
-                "reverse": PTYXIS_B,
-            })
-            store.remember(THIRD, {
-                "reverse": None,
-            })
+    def test_fresh_host_keeps_oldest_live_learned_tether_past_former_capacity(self):
+        original = self.connect()
+        pairing_ids = []
+        live_terminals = set()
+        live_heads = {}
 
-        self.assertIsNone(store.get(FIRST))
-        self.assertEqual(store.get(SECOND)["reverse"], PTYXIS_B)
-        self.assertIsNone(store.get(THIRD)["reverse"])
+        for index in range(129):
+            pairing_id = str(UUID(int=index + 1, version=4))
+            tab_uuid = str(UUID(int=index + 1000, version=4))
+            terminal = (BUS, f"/terminal{index}")
+            head = (HEAD[0], HEAD[1], f"{index + 1:040x}")
+            registration = replace(self.registration, instance=f"{index + 1:032x}", pid=918 + index)
+            original.pairings.bind_automatically(
+                pairing_id,
+                Selection(FRAME, terminal, True),
+                ReverseTarget(OWNER, tab_uuid),
+                AutomaticBinding(head, registration),
+                index + 1,
+            )
+            pairing_ids.append(pairing_id)
+            live_terminals.add(terminal)
+            live_heads[head] = registration
+
+        original.stop()
+        self.events.reset_mock()
+        closed_id = pairing_ids[-1]
+        live_terminals.remove((BUS, "/terminal128"))
+        self.accessibility.confirms_restored_endpoint.side_effect = lambda pair: pair.terminal in live_terminals
+        self.match_live_heads.side_effect = lambda heads: {
+            head: live_heads[head]
+            for head in heads
+        }
+        host = self.connect()
+        future = Future()
+
+        # Ask for the oldest last, after both the former storage and queue limits.
+        oldest_id, *newer_ids = pairing_ids
+        with patch.object(host.natural.worker, "submit", return_value=future) as submit:
+            for pairing_id in (*newer_ids, oldest_id):
+                host.handle_command("restore", pairing_id)
+
+            self.finish_idle()
+
+        work, heads = submit.call_args.args
+        with patch("host.tab_tether.time.monotonic", return_value=10):
+            future.set_result(work(heads))
+            self.finish_idle()
+
+        expected_events = [("restored", pairing_id) for pairing_id in newer_ids[:-1]]
+        expected_events.extend([
+            ("expired", closed_id),
+            ("restored", oldest_id),
+        ])
+        self.assertEqual([event.args[1:] for event in self.events.call_args_list], expected_events)
+        self.assertFalse((self.runtime / STORE_DIRECTORY / f"{closed_id}.json").exists())
 
     def test_runtime_directory_and_records_are_private(self):
         self.save_manual_pair()
         directory = self.runtime / STORE_DIRECTORY
-        record = directory / RECORDS_FILE
+        record = directory / f"{FIRST}.json"
 
         self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(record.stat().st_mode), 0o600)
+        self.assertEqual(record.stat().st_uid, os.getuid())
+        self.assertEqual(json.loads(record.read_text())["scope"], "desktop-a")
 
         record.chmod(0o644)
         host = self.connect()
         host.handle_command("restore", FIRST)
+        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+
+    def test_symlinked_record_is_not_restored(self):
+        self.save_manual_pair()
+        record = self.runtime / STORE_DIRECTORY / f"{FIRST}.json"
+        target = record.rename(self.runtime / "evidence.json")
+        record.symlink_to(target)
+
+        host = self.connect()
+        host.handle_command("restore", FIRST)
+
+        self.events.assert_called_once()
         self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
 
 

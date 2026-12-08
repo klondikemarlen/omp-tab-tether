@@ -7,11 +7,12 @@ import struct
 import sys
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from importlib import import_module
+from itertools import islice
 from threading import Lock
 
 import gi
@@ -1785,9 +1786,8 @@ class NativeHost:
         self.accessibility = AccessibilitySession(self)
         self.ptyxis = PtyxisSession(self.accessibility.session_bus, self.owner_lost, self.owner_available)
         self.pairing_store = restoration.PairingStore(self.accessibility.restoration_scope())
-        self.restore_queue = {}
-        self.restore_scheduled = False
-        self.restoring = {}
+        self.restore_queue = OrderedDict()
+        self.restore_check_pending = False
 
     def stop(self):
         self.close_capture()
@@ -1952,7 +1952,7 @@ class NativeHost:
         self.pairing_store.remember(pair.id, PairingEvidence(owner, pair).encode())
 
     def restore_pairing(self, pairing_id):
-        if pairing_id in self.restoring or pairing_id in self.restore_queue:
+        if pairing_id in self.restore_queue:
             return
 
         record = self.pairing_store.get(pairing_id)
@@ -1963,44 +1963,62 @@ class NativeHost:
         if evidence.pair.automatic is None:
             self.finish_restoration(evidence, record, {})
             return
-        if len(self.restore_queue) == restoration.MAX_RECORDS:
-            self.emit("expired", pairing_id)
-            return
 
         self.restore_queue[pairing_id] = (evidence, record)
-        if not self.restore_scheduled and not self.restoring:
-            self.restore_scheduled = True
+        if not self.restore_check_pending:
+            self.restore_check_pending = True
             GLib.idle_add(self.check_restoration_heads)
 
-    def check_restoration_heads(self):
-        self.restore_scheduled = False
+    def check_restoration_heads(self, retry_size=None):
         if self.natural.stopped:
             return GLib.SOURCE_REMOVE
 
-        self.restoring = self.restore_queue
-        self.restore_queue = {}
-        heads = {evidence.pair.automatic.head for evidence, _record in self.restoring.values()}
+        batch_size = len(self.restore_queue)
+        if retry_size is not None:
+            batch_size = retry_size
+
+        heads = {
+            evidence.pair.automatic.head
+            for evidence, _record in islice(self.restore_queue.values(), batch_size)
+        }
         future = self.natural.worker.submit(matching_heads, heads)
         future.add_done_callback(
-            lambda result: GLib.idle_add(self.finish_restoration_batch, result, time.monotonic())
+            lambda result: GLib.idle_add(
+                self.finish_restoration_batch, result, batch_size, retry_size is not None, time.monotonic()
+            )
         )
         return GLib.SOURCE_REMOVE
 
-    def finish_restoration_batch(self, result, finished_at):
+    def finish_restoration_batch(self, result, batch_size, is_retry, finished_at):
         if self.natural.stopped:
             return GLib.SOURCE_REMOVE
 
-        matches = {}
-        if time.monotonic() - finished_at < ECHO_SECONDS:
-            matches = result.result()
-        for evidence, record in self.restoring.values():
+        matches = result.result()
+
+        for remaining in range(batch_size, 0, -1):
+            if time.monotonic() - finished_at >= ECHO_SECONDS:
+                if remaining < batch_size:
+                    self.check_restoration_heads()
+                    return GLib.SOURCE_REMOVE
+
+                if not is_retry:
+                    self.check_restoration_heads(retry_size=remaining)
+                    return GLib.SOURCE_REMOVE
+
+                # Two callbacks without fresh proof leave the exchange incomplete, not expired.
+                for _ in range(remaining):
+                    self.restore_queue.popitem(last=False)
+                break
+
+            _, (evidence, record) = self.restore_queue.popitem(last=False)
             self.finish_restoration(evidence, record, matches)
             if self.natural.stopped:
                 return GLib.SOURCE_REMOVE
 
-        self.restoring.clear()
         if self.restore_queue:
             self.check_restoration_heads()
+        else:
+            self.restore_check_pending = False
 
         return GLib.SOURCE_REMOVE
 

@@ -3,17 +3,16 @@
 import fcntl
 import json
 import os
+import re
 import stat
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
 
 STORE_DIRECTORY = "omp-tab-tether-pairings-v1"
-RECORDS_FILE = "pairings.json"
-STAGED_FILE = "pairings.tmp"
-MAX_RECORDS = 128
+_RECORD_NAME = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json")
+_STAGED_FILE = "pairing.tmp"
 MAX_RECORD_BYTES = 4096
-MAX_STORE_BYTES = MAX_RECORDS * (MAX_RECORD_BYTES + 64) + 2
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
@@ -21,11 +20,18 @@ def is_private(metadata, mode):
     return metadata.st_uid == os.getuid() and stat.S_IMODE(metadata.st_mode) == mode
 
 
+def _record_name(pairing_id):
+    name = f"{pairing_id}.json"
+    if _RECORD_NAME.fullmatch(name) is None:
+        raise OSError
+
+    return name
+
+
 class PairingStore:
     """Session-scoped records survive host exits, not a desktop replacement.
 
-    Forget and endpoint-loss events remove records. A global oldest-write cap
-    also reclaims records for sessions that ended without sending those events.
+    Forget and endpoint-loss events remove records without evicting live peers.
     """
 
     def __init__(self, scope):
@@ -33,55 +39,53 @@ class PairingStore:
 
     def get(self, pairing_id):
         try:
+            name = _record_name(pairing_id)
             with self.open_directory() as directory:
-                record = self.read(directory).get(pairing_id)
-                if record is not None and record.get("scope") == self.scope:
-                    return record.get("evidence")
+                return self._read_evidence(directory, name)
         except OSError:
             pass
 
         return None
 
     def remember(self, pairing_id, evidence):
-        record = {
-            "scope": self.scope,
-            "evidence": evidence,
-        }
-        if len(json.dumps(record)) > MAX_RECORD_BYTES:
-            self.forget(pairing_id)
-            return
-
         try:
+            name = _record_name(pairing_id)
             with self.open_directory(create=True) as directory:
-                records = self.read(directory)
-                records.pop(pairing_id, None)
-                records[pairing_id] = record
-                while len(records) > MAX_RECORDS:
-                    del records[next(iter(records))]
-
-                self.write(directory, records)
+                try:
+                    self._write_evidence(directory, name, evidence)
+                except OSError:
+                    # If the new evidence cannot be stored, do not leave older evidence for this id.
+                    self._forget(directory, name)
         except OSError:
             # Pairing in the current process does not require writable storage.
-            self.forget(pairing_id)
+            pass
 
     def forget(self, pairing_id):
-        self.forget_matching(lambda candidate, _evidence: candidate == pairing_id)
+        try:
+            name = _record_name(pairing_id)
+            with self.open_directory() as directory:
+                self._forget(directory, name)
+        except OSError:
+            pass
+
+    def _forget(self, directory, name):
+        if self._read_evidence(directory, name) is not None:
+            os.unlink(name, dir_fd=directory)
 
     def replace(self, pairing_id, previous, evidence):
         """Do not let a late restore callback overwrite a forget or new record."""
         try:
+            name = _record_name(pairing_id)
             with self.open_directory() as directory:
-                records = self.read(directory)
-                record = records.get(pairing_id)
-                if record is None or record.get("scope") != self.scope or record.get("evidence") != previous:
+                current = self._read_evidence(directory, name)
+                if current is None or current != previous:
                     return False
 
                 if evidence is None:
-                    del records[pairing_id]
+                    os.unlink(name, dir_fd=directory)
                 else:
-                    record["evidence"] = evidence
+                    self._write_evidence(directory, name, evidence)
 
-                self.write(directory, records)
                 return True
         except OSError:
             return False
@@ -89,21 +93,16 @@ class PairingStore:
     def forget_matching(self, matches):
         try:
             with self.open_directory() as directory:
-                records = self.read(directory)
-                removed = [
-                    pairing_id
-                    for pairing_id, record in records.items()
-                    if (
-                        record.get("scope") == self.scope
-                        and type(record.get("evidence")) is dict
-                        and matches(pairing_id, record["evidence"])
-                    )
-                ]
-                if removed:
-                    for pairing_id in removed:
-                        del records[pairing_id]
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        name_match = _RECORD_NAME.fullmatch(entry.name)
+                        if name_match is None:
+                            continue
 
-                    self.write(directory, records)
+                        evidence = self._read_evidence(directory, entry.name)
+                        if evidence is not None and matches(name_match[1], evidence):
+                            with suppress(OSError):
+                                os.unlink(entry.name, dir_fd=directory)
         except OSError:
             # Missing storage is normal before the first successful pairing.
             pass
@@ -134,58 +133,54 @@ class PairingStore:
         finally:
             os.close(runtime_fd)
 
-    def read(self, directory):
+    def _read_evidence(self, directory, name):
         try:
-            entry = os.open(RECORDS_FILE, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory)
-        except FileNotFoundError:
-            return {}
-
-        try:
-            metadata = os.fstat(entry)
-            if (
-                not stat.S_ISREG(metadata.st_mode)
-                or metadata.st_nlink != 1
-                or not is_private(metadata, 0o600)
-                or metadata.st_size > MAX_STORE_BYTES
-            ):
-                raise OSError
-
-            with open(f"/proc/self/fd/{entry}", "rb") as stream:
-                payload = stream.read(MAX_STORE_BYTES + 1)
-        finally:
-            os.close(entry)
-
-        try:
-            if len(payload) <= MAX_STORE_BYTES:
-                records = json.loads(payload)
+            entry = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=directory)
+            try:
+                metadata = os.fstat(entry)
                 if (
-                    type(records) is dict
-                    and len(records) <= MAX_RECORDS
-                    and all(type(record) is dict for record in records.values())
+                    not stat.S_ISREG(metadata.st_mode)
+                    or metadata.st_nlink != 1
+                    or not is_private(metadata, 0o600)
+                    or metadata.st_size > MAX_RECORD_BYTES
                 ):
-                    return records
-        except (ValueError, RecursionError):
+                    return None
+
+                with open(f"/proc/self/fd/{entry}", "rb") as stream:
+                    payload = stream.read(MAX_RECORD_BYTES + 1)
+            finally:
+                os.close(entry)
+
+            if len(payload) > MAX_RECORD_BYTES:
+                return None
+
+            record = json.loads(payload)
+            if type(record) is dict and record.get("scope") == self.scope:
+                evidence = record.get("evidence")
+                if type(evidence) is dict:
+                    return evidence
+        except (OSError, ValueError, RecursionError):
             pass
 
-        return {}
+        return None
 
-    def write(self, directory, records):
-        if not records:
-            os.unlink(RECORDS_FILE, dir_fd=directory)
-            return
-
-        payload = json.dumps(records).encode("ascii")
-        if len(payload) > MAX_STORE_BYTES:
+    def _write_evidence(self, directory, name, evidence):
+        record = {
+            "scope": self.scope,
+            "evidence": evidence,
+        }
+        payload = json.dumps(record).encode("ascii")
+        if len(payload) > MAX_RECORD_BYTES:
             raise OSError
 
         with suppress(FileNotFoundError):
-            os.unlink(STAGED_FILE, dir_fd=directory)
-        staged = os.open(STAGED_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+            os.unlink(_STAGED_FILE, dir_fd=directory)
+        staged = os.open(_STAGED_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
         try:
             with os.fdopen(staged, "wb") as stream:
                 stream.write(payload)
 
-            os.replace(STAGED_FILE, RECORDS_FILE, src_dir_fd=directory, dst_dir_fd=directory)
+            os.replace(_STAGED_FILE, name, src_dir_fd=directory, dst_dir_fd=directory)
         finally:
             with suppress(FileNotFoundError):
-                os.unlink(STAGED_FILE, dir_fd=directory)
+                os.unlink(_STAGED_FILE, dir_fd=directory)
