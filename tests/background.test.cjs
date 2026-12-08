@@ -3132,7 +3132,7 @@ test("switching away aborts an outstanding revalidation before explicit pairing"
   assert.equal(firefox.getPopupState(2).action, "add")
 })
 
-test("when the add-on updates with shared manual links, it restores verified links and pauses without switching tabs", async () => {
+test("when the add-on updates with shared manual links, it waits for proof and restores them without switching tabs", async () => {
   // Arrange
   const tabValues = new Map()
   const idleTab = prTab(1, nonPr)
@@ -3169,9 +3169,6 @@ test("when the add-on updates with shared manual links, it restores verified lin
   })
   await setImmediate()
 
-  const pausedLink = updated.getPopupState(linkedPrTab.id).links.find(({ id }) => id === alternate)
-  const pausedTab = updated.getPopupState(pausedPrTab.id)
-
   // Assert
   assert.deepEqual(connection.sent, [
     {
@@ -3186,7 +3183,72 @@ test("when the add-on updates with shared manual links, it restores verified lin
   assert.deepEqual(linksBeforeVerification, [])
   assert.deepEqual(updated.activations, [])
   assert.deepEqual(linkIds(updated, manualTab.id), [shared, alternate])
+})
+
+test("when an update restores a paused manual link shared with another tab, that link stays paused", async () => {
+  // Arrange
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const manualTab = prTab(2, "https://example.org/private-page")
+  const linkedPrTab = prTab(3, firstPr)
+  const tabs = [idleTab, manualTab, linkedPrTab]
+  const original = await openFirefox(tabs, {
+    tabValues,
+  })
+  const shared = await original.pair(manualTab.id)
+  await original.pair(linkedPrTab.id, shared)
+  const alternate = await original.pair(manualTab.id)
+  await original.pair(linkedPrTab.id, alternate)
+  await original.toggleLink(linkedPrTab.id, alternate, {
+    enabled: false,
+  })
+  original.selectTab(idleTab.id)
+  await setImmediate()
+
+  // Act
+  const updated = await reopenFirefoxAfterUpdate(original, tabs, tabValues)
+  const [connection] = updated.connections
+  connection.receive.emit("restored", alternate, {
+    reverse: true,
+  })
+  await setImmediate()
+  connection.receive.emit("restored", shared, {
+    reverse: true,
+  })
+  await setImmediate()
+
+  // Assert
+  const { links } = updated.getPopupState(linkedPrTab.id)
+  const pausedLink = links.find(({ id }) => id === alternate)
   assert.equal(pausedLink.isPaused, true)
+})
+
+test("when an update restores a tab whose tether is paused, the tab keeps its shared link without resuming", async () => {
+  // Arrange
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const manualTab = prTab(2, "https://example.org/private-page")
+  const pausedPrTab = prTab(4, secondPr)
+  const tabs = [idleTab, manualTab, pausedPrTab]
+  const original = await openFirefox(tabs, {
+    tabValues,
+  })
+  const shared = await original.pair(manualTab.id)
+  await original.pair(pausedPrTab.id, shared)
+  await original.toggleTether(pausedPrTab.id, false)
+  original.selectTab(idleTab.id)
+  await setImmediate()
+
+  // Act
+  const updated = await reopenFirefoxAfterUpdate(original, tabs, tabValues)
+  const [connection] = updated.connections
+  connection.receive.emit("restored", shared, {
+    reverse: true,
+  })
+  await setImmediate()
+
+  // Assert
+  const pausedTab = updated.getPopupState(pausedPrTab.id)
   assert.equal(pausedTab.tetherEnabled, false)
   assert.deepEqual(linkIds(updated, pausedPrTab.id), [shared])
 })
@@ -3203,10 +3265,14 @@ test("when an update saves a manual link to a non-PR page, the handoff keeps the
 
   // Assert
   const [handoff] = original.reloads
-  const savedTabLinks = handoff.liveTethersV1.tabs.map(({ tabId, manualLinks }) => ({
-    tabId,
-    terminalIds: manualLinks.map(({ id }) => id),
-  }))
+  const savedTabLinks = handoff.liveTethersV1.tabs.map(({ tabId, manualLinks }) => {
+    const terminalIds = manualLinks.map(({ id }) => id)
+
+    return {
+      tabId,
+      terminalIds,
+    }
+  })
   assert.deepEqual(savedTabLinks, [
     {
       tabId: manualTab.id,
@@ -3306,7 +3372,7 @@ async function reopenFirefoxAfterUpdate(original, tabs, tabValues) {
   })
 }
 
-test("when the add-on updates with verified learned links, it restores sibling PR views and standalone commits without rediscovery", async () => {
+test("when an update restores verified learned links, Firefox does not fetch PR metadata again", async () => {
   // Arrange
   const storage = {}
   const tabValues = new Map()
@@ -3319,30 +3385,22 @@ test("when the add-on updates with verified learned links, it restores sibling P
     tabValues,
     fetchPullRequest: () => publicPullRequestResponse("owner/project"),
   })
-  const learned = await original.learn(2)
+  const learned = await original.learn(learnedPrTab.id)
   const [oldConnection] = original.connections
   const { head } = oldConnection.sent.find(({ type }) => type === "visit")
   const commitTab = prTab(4, `https://github.com/owner/project/commit/${firstHeadSha}`)
-  original.openTab(commitTab, 2)
+  original.openTab(commitTab, learnedPrTab.id)
   await setImmediate()
-  await original.toggleLink(3, learned, {
+  await original.toggleLink(siblingPrTab.id, learned, {
     enabled: false,
     kind: "natural",
   })
-  original.close(2)
+  original.close(learnedPrTab.id)
   await original.setNaturalPairingEnabled(false)
-  original.selectTab(1)
+  original.selectTab(idleTab.id)
 
   // Act
-  await original.requestUpdate(updatedVersion)
-  const liveTabs = Array.from(original.tabs.values())
-  const updated = await openFirefox(liveTabs, {
-    storage,
-    tabValues,
-    installReason: "update",
-    previousVersion: manifest.version,
-    version: updatedVersion,
-  })
+  const updated = await reopenFirefoxWithStoredSettings(original, storage, tabValues)
   const [connection] = updated.connections
   connection.receive.emit("restored", learned, {
     reverse: true,
@@ -3350,22 +3408,109 @@ test("when the add-on updates with verified learned links, it restores sibling P
   })
   await setImmediate()
 
-  const activationsBeforeSelection = updated.activations.length
-  const requestsBeforeSelection = updated.requests.length
-  const sibling = updated.getPopupState(3)
-  const commit = updated.getPopupState(4)
+  // Assert
+  assert.equal(updated.requests.length, 0)
+})
 
+test("when an update restores a verified learned link on a paused sibling PR view, the link stays paused", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const learnedPrTab = prTab(2, firstPr)
+  const siblingPrTab = prTab(3, `${firstPr}/commits`)
+  const tabs = [idleTab, learnedPrTab, siblingPrTab]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const learned = await original.learn(learnedPrTab.id)
+  const [oldConnection] = original.connections
+  const { head } = oldConnection.sent.find(({ type }) => type === "visit")
+  await original.toggleLink(siblingPrTab.id, learned, {
+    enabled: false,
+    kind: "natural",
+  })
+  original.close(learnedPrTab.id)
+  await original.setNaturalPairingEnabled(false)
+  original.selectTab(idleTab.id)
+
+  // Act
+  const updated = await reopenFirefoxWithStoredSettings(original, storage, tabValues)
+  const [connection] = updated.connections
+  connection.receive.emit("restored", learned, {
+    reverse: true,
+    head,
+  })
+  await setImmediate()
+
+  // Assert
+  const sibling = updated.getPopupState(siblingPrTab.id)
+  assert.equal(sibling.naturalPairingEnabled, false)
+  assert.equal(sibling.links[0].id, learned)
+  assert.equal(sibling.links[0].isPaused, true)
+})
+
+test("when a verified learned terminal is selected after an update, Firefox activates the standalone commit", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const learnedPrTab = prTab(2, firstPr)
+  const siblingPrTab = prTab(3, `${firstPr}/commits`)
+  const tabs = [idleTab, learnedPrTab, siblingPrTab]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const learned = await original.learn(learnedPrTab.id)
+  const [oldConnection] = original.connections
+  const { head } = oldConnection.sent.find(({ type }) => type === "visit")
+  const commitTab = prTab(4, `https://github.com/owner/project/commit/${firstHeadSha}`)
+  original.openTab(commitTab, learnedPrTab.id)
+  await setImmediate()
+  await original.toggleLink(siblingPrTab.id, learned, {
+    enabled: false,
+    kind: "natural",
+  })
+  original.close(learnedPrTab.id)
+  await original.setNaturalPairingEnabled(false)
+  original.selectTab(idleTab.id)
+
+  const updated = await reopenFirefoxWithStoredSettings(original, storage, tabValues)
+  const [connection] = updated.connections
+  connection.receive.emit("restored", learned, {
+    reverse: true,
+    head,
+  })
+  await setImmediate()
+  const activationsBeforeSelection = updated.activations.length
+  const commit = updated.getPopupState(commitTab.id)
+
+  // Act
   connection.chooseTerminal(learned)
   await setImmediate()
 
   // Assert
   assert.equal(activationsBeforeSelection, 0)
-  assert.equal(requestsBeforeSelection, 0)
-  assert.equal(sibling.naturalPairingEnabled, false)
-  assert.equal(sibling.links[0].isPaused, true)
+  assert.equal(commit.links[0].id, learned)
   assert.equal(commit.links[0].kind, "natural")
-  assert.deepEqual(updated.activations, [[4, activateWithoutNavigating]])
+  assert.deepEqual(updated.activations, [[commitTab.id, activateWithoutNavigating]])
 })
+
+async function reopenFirefoxWithStoredSettings(original, storage, tabValues) {
+  await original.requestUpdate(updatedVersion)
+  const liveTabs = Array.from(original.tabs.values())
+  return openFirefox(liveTabs, {
+    storage,
+    tabValues,
+    installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
+  })
+}
 
 test("when the add-on updates after a user opts out of a PR, returning to the PR does not rediscover it", async () => {
   // Arrange
@@ -3581,13 +3726,13 @@ test("when a sibling marker read fails during restore, retry waits for the movin
     storage,
     tabValues,
   })
-  const movingTerminal = await original.pair(2)
-  const siblingTerminal = await original.pair(3)
+  const movingTerminal = await original.pair(movingTab.id)
+  const siblingTerminal = await original.pair(siblingTab.id)
   await original.requestUpdate(updatedVersion)
 
   const delayedMarkerRead = Promise.withResolvers()
-  const pausedTabValueReads = new Map([[2, delayedMarkerRead.promise]])
-  const failedTabValueReads = new Set([3])
+  const pausedTabValueReads = new Map([[movingTab.id, delayedMarkerRead.promise]])
+  const failedTabValueReads = new Set([siblingTab.id])
 
   // Act
   // The moving tab has already been looked up in the old window when its marker read pauses.
@@ -3600,31 +3745,24 @@ test("when a sibling marker read fails during restore, retry waits for the movin
     previousVersion: manifest.version,
     version: updatedVersion,
   })
-  updated.move(2, 20)
-  pausedTabValueReads.delete(2)
+  updated.move(movingTab.id, otherWindowTab.windowId)
+  pausedTabValueReads.delete(movingTab.id)
   failedTabValueReads.clear()
-  const earlyRetry = updated.act(3, "pair")
+  const earlyRetry = updated.act(siblingTab.id, "pair")
   await setImmediate()
   const connectionsBeforeDrain = updated.connections.length
   delayedMarkerRead.resolve()
   const earlyRetryAccepted = await earlyRetry
 
   // A fresh gesture can now verify the original claim using the current window.
-  const retry = updated.act(3, "pair")
-  await setImmediate()
-  const [connection] = updated.connections
-  connection.receive.emit("restored", movingTerminal, {
-    reverse: true,
-  })
-  connection.receive.emit("restored", siblingTerminal, {
-    reverse: true,
-  })
+  const retryAccepted = await retryRestoreWithNativeProof(updated, siblingTab.id, movingTerminal, siblingTerminal)
 
   // Assert
   assert.equal(connectionsBeforeDrain, 0)
   assert.equal(earlyRetryAccepted, false)
-  assert.equal(await retry, false)
+  assert.equal(retryAccepted, false)
   assert.deepEqual(updated.storageRemovals, ["liveTetherUpdateV1"])
+  const [connection] = updated.connections
   assert.deepEqual(connection.sent, [
     {
       type: "restore",
@@ -3635,16 +3773,74 @@ test("when a sibling marker read fails during restore, retry waits for the movin
       id: siblingTerminal,
     },
   ])
-  assert.deepEqual(linkIds(updated, 2), [movingTerminal])
-  assert.deepEqual(linkIds(updated, 3), [siblingTerminal])
-  assert.deepEqual(updated.activations, [])
-  assert.equal(updated.focusedWindowId, 10)
+  assert.deepEqual(linkIds(updated, movingTab.id), [movingTerminal])
+  assert.deepEqual(linkIds(updated, siblingTab.id), [siblingTerminal])
+})
 
-  // The first terminal gesture routes to the relocated tab, not its old window.
+test("when a marker-read retry restores a relocated tab, the next terminal selection activates that tab", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const movingTab = prTab(2, nonPr)
+  const siblingTab = prTab(3, nonPr)
+  const otherWindowTab = prTab(4, nonPr, 20)
+  const tabs = [idleTab, movingTab, siblingTab, otherWindowTab]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  const movingTerminal = await original.pair(movingTab.id)
+  const siblingTerminal = await original.pair(siblingTab.id)
+  await original.requestUpdate(updatedVersion)
+
+  const delayedMarkerRead = Promise.withResolvers()
+  const pausedTabValueReads = new Map([[movingTab.id, delayedMarkerRead.promise]])
+  const failedTabValueReads = new Set([siblingTab.id])
+  const updated = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    pausedTabValueReads,
+    failedTabValueReads,
+    installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
+  })
+  updated.move(movingTab.id, otherWindowTab.windowId)
+  pausedTabValueReads.delete(movingTab.id)
+  failedTabValueReads.clear()
+  const earlyRetry = updated.act(siblingTab.id, "pair")
+  await setImmediate()
+  delayedMarkerRead.resolve()
+  await earlyRetry
+
+  await retryRestoreWithNativeProof(updated, siblingTab.id, movingTerminal, siblingTerminal)
+  const [connection] = updated.connections
+  const activationsBeforeSelection = [...updated.activations]
+  const focusedWindowBeforeSelection = updated.focusedWindowId
+
+  // Act
   connection.chooseTerminal(movingTerminal)
   await setImmediate()
-  assert.deepEqual(updated.activations, [[2, activateWithoutNavigating]])
+
+  // Assert
+  assert.deepEqual(activationsBeforeSelection, [])
+  assert.equal(focusedWindowBeforeSelection, 10)
+  assert.deepEqual(updated.activations, [[movingTab.id, activateWithoutNavigating]])
 })
+
+async function retryRestoreWithNativeProof(updated, siblingTabId, movingTerminal, siblingTerminal) {
+  const retry = updated.act(siblingTabId, "pair")
+  await setImmediate()
+  const [connection] = updated.connections
+  connection.receive.emit("restored", movingTerminal, {
+    reverse: true,
+  })
+  connection.receive.emit("restored", siblingTerminal, {
+    reverse: true,
+  })
+  return retry
+}
 
 test("when a tab closes during restore verification, a delayed reply cannot restore it or link its replacement", async () => {
   // Arrange
