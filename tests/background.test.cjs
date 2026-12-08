@@ -3437,12 +3437,14 @@ test("when the add-on updates with a legacy helper, it skips restore and still a
     storage,
     tabValues,
   })
-  await original.pair(2)
+  const savedTerminal = await original.pair(2)
+  const savedSnapshot = structuredClone(storage)
 
   // Act
   const updated = await openFirefox(tabs, {
     storage,
     tabValues,
+    idPrefix: "updated",
     supportsRestore: false,
     installReason: "update",
   })
@@ -3459,6 +3461,28 @@ test("when the add-on updates with a legacy helper, it skips restore and still a
   assert.deepEqual(linksBeforePairing, [])
   assert.equal(pairingStarted, true)
   assert.equal(connection.sent.at(-1).type, "arm-shared")
+  const manualTerminal = connection.sent.at(-1).id
+  assert.notEqual(manualTerminal, savedTerminal)
+  connection.receive.emit("paired", manualTerminal)
+  await setImmediate()
+  assert.deepEqual(linkIds(updated, 2), [manualTerminal])
+  updated.requestUpdate()
+  await setImmediate()
+  assert.deepEqual(storage, savedSnapshot)
+  assert.deepEqual(updated.reloads, [])
+
+  // If the helper was delayed rather than old, its readiness resumes verification.
+  connection.receive.emit("restore-ready", groupSelectionCapability)
+  await setImmediate()
+  assert.deepEqual(connection.sent.at(-1), {
+    type: "restore",
+    id: savedTerminal,
+  })
+  connection.receive.emit("restored", savedTerminal, {
+    reverse: true,
+  })
+  await setImmediate()
+  assert.deepEqual(new Set(linkIds(updated, 2)), new Set([manualTerminal, savedTerminal]))
 })
 
 test("when the native connection fails or drops during restore, a later connection can recover the same links", async () => {
@@ -3880,6 +3904,7 @@ function prTab(id, url, windowId = 10) {
 async function openFirefox(tabList, {
   sendError,
   nativeHost,
+  idPrefix = "pair",
   storage = {},
   failedStorageReads = new Set(),
   failedTabValueReads,
@@ -4128,7 +4153,7 @@ async function openFirefox(tabList, {
       return fetchPullRequest(url, options)
     },
     crypto: {
-      randomUUID: () => `pair-${++uuidCount}`,
+      randomUUID: () => `${idPrefix}-${++uuidCount}`,
     },
     performance: {
       now: () => elapsedMs,

@@ -135,6 +135,7 @@ let isLearningReady = false
 let isGroupSelectionReady = false
 let isSharedArmingReady = false
 let tetherRestore = null
+let restoreAwaitingCapability = null
 let isFirefoxStarting = false
 let isApplyingUpdate = false
 let terminalSelectionTarget = null
@@ -219,7 +220,7 @@ async function applyAvailableUpdate() {
   selectionVersion += 1
   try {
     await retrySavedTetherRestore()
-    if (!tetherRestore) {
+    if (!tetherRestore && !restoreAwaitingCapability) {
       saveTethers()
       if (await tetherState.flush()) {
         await browser.runtime.reload()
@@ -239,9 +240,14 @@ function isPersistedGroup(group) {
 }
 
 function saveTethers() {
-  if (tetherRestore) return
+  if (tetherRestore || restoreAwaitingCapability) return
 
   tetherState.save(readTetherGraph)
+}
+
+function flushSavedTethers() {
+  if (tetherRestore || restoreAwaitingCapability) return false
+  return tetherState.flush()
 }
 
 function readTetherGraph() {
@@ -301,6 +307,7 @@ function readTetherGraph() {
 
 function discardSavedTethers() {
   tetherRestore = null
+  restoreAwaitingCapability = null
   nativeTerminalRestore.endExchange()
   tetherState.clear()
 }
@@ -323,6 +330,11 @@ async function readRestoreTab(restore, record) {
 }
 
 function retrySavedTetherRestore() {
+  if (restoreAwaitingCapability) {
+    if (port && !nativeTerminalRestore.isReady) return
+    tetherRestore = restoreAwaitingCapability
+    restoreAwaitingCapability = null
+  }
   const restore = tetherRestore
   if (!restore) return
 
@@ -360,8 +372,19 @@ async function restoreSavedTethers(restore) {
     }
 
     const provenTerminals = await nativeTerminalRestore.requestProof(terminalIds)
-    if (!provenTerminals) return
     if (tetherRestore !== restore) return
+    if (!provenTerminals) {
+      if (port && !nativeTerminalRestore.isReady) {
+        // Older helpers still support live manual pairing. Keep the snapshot
+        // untouched unless a helper actually becomes ready to verify it.
+        restoreAwaitingCapability = restore
+        tetherRestore = null
+        restore.attempt = null
+        nativeTerminalRestore.endExchange()
+        renderAllToolbars()
+      }
+      return
+    }
 
     const liveTabs = await Promise.all(checkedTabs.map((candidate) => {
       if (!candidate) return null
@@ -890,7 +913,7 @@ async function removeTerminalLink(tabId, id, actionToken, kind = "manual") {
   if (kind === "manual") {
     if (!terminalLinks.removeManualLink(target, id)) return false
 
-    return tetherState.flush()
+    return flushSavedTethers()
   }
   if (kind !== "natural") return false
 
@@ -900,7 +923,7 @@ async function removeTerminalLink(tabId, id, actionToken, kind = "manual") {
 
   group.blocksDiscovery = true
   terminalLinks.removeNaturalLink(terminal)
-  return tetherState.flush()
+  return flushSavedTethers()
 }
 
 async function setTerminalLinkEnabled(tabId, id, actionToken, options) {
@@ -911,7 +934,7 @@ async function setTerminalLinkEnabled(tabId, id, actionToken, options) {
 
   renderToolbar(target)
   saveTethers()
-  return tetherState.flush()
+  return flushSavedTethers()
 }
 
 async function setTetherEnabled(tabId, enabled, actionToken) {
@@ -941,7 +964,7 @@ async function setTetherEnabled(tabId, enabled, actionToken) {
   }
   renderToolbar(target)
   saveTethers()
-  return tetherState.flush()
+  return flushSavedTethers()
 }
 
 async function initializeNaturalPairing() {
@@ -1395,7 +1418,10 @@ function resetConnection() {
 
 function handleHostMessage(message) {
   if (typeof message?.id !== "string") return
-  if (nativeTerminalRestore.handleMessage(message)) return
+  if (nativeTerminalRestore.handleMessage(message)) {
+    if (restoreAwaitingCapability && nativeTerminalRestore.isReady) retrySavedTetherRestore()
+    return
+  }
 
   const { type, id } = message
   if (id === groupSelectionCapability) {

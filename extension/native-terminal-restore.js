@@ -20,6 +20,10 @@
       this.#postToHost = postToHost
     }
 
+    get isReady() {
+      return this.#isReady
+    }
+
     requestProof(terminalIds) {
       const provenTerminals = new Map()
       if (!terminalIds.size) return Promise.resolve(provenTerminals)
@@ -33,9 +37,8 @@
       }
       this.#exchange = exchange
       return new Promise((resolve) => {
-        // A connected legacy host never advertises restore. Once requests have
-        // been sent, silence is not evidence that the missing links expired.
-        const timeout = setTimeout(() => exchange.settle(!this.#isReady), restoreTimeoutMs)
+        // Silence is never a completed proof, even before the first capability announcement.
+        const timeout = setTimeout(() => exchange.settle(false), restoreTimeoutMs)
         exchange.settle = (complete = true) => {
           clearTimeout(timeout)
           exchange.settle = null
