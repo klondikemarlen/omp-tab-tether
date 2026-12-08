@@ -4858,8 +4858,7 @@ test("when an update arrives during an unlink, the add-on waits to reload and do
   assert.deepEqual(linkIds(updated, 3), [shared])
 })
 
-test("when saving a shared unlink fails, Firefox delays the update until storage recovers", async () => {
-  // Arrange
+async function openFirefoxWithSharedLinkForUpdate() {
   const tabValues = new Map()
   const idleTab = prTab(1, nonPr)
   const unlinkingPrTab = prTab(2, firstPr)
@@ -4870,6 +4869,19 @@ test("when saving a shared unlink fails, Firefox delays the update until storage
   })
   const shared = await original.pair(unlinkingPrTab.id)
   await original.pair(survivingPrTab.id, shared)
+  return {
+    original,
+    tabs,
+    tabValues,
+    unlinkingPrTab,
+    survivingPrTab,
+    shared,
+  }
+}
+
+test("when saving a shared unlink fails, Firefox delays the update until storage recovers", async () => {
+  // Arrange
+  const { original, unlinkingPrTab, shared } = await openFirefoxWithSharedLinkForUpdate()
   const restoreStorageWrites = original.rejectStorageWrites()
 
   // Act: retry the update after storage recovers, without unlinking again.
@@ -4885,26 +4897,40 @@ test("when saving a shared unlink fails, Firefox delays the update until storage
   assert.equal(original.reloads.length, 1)
 })
 
-test("after retrying an update that could not save a shared unlink, choosing the terminal switches only to the still-linked PR tab", async () => {
+test("when an update retries saving a shared unlink, only the surviving PR tab keeps the link", async () => {
   // Arrange
-  const tabValues = new Map()
-  const idleTab = prTab(1, nonPr)
-  const unlinkingPrTab = prTab(2, firstPr)
-  const survivingPrTab = prTab(3, secondPr)
-  const tabs = [idleTab, unlinkingPrTab, survivingPrTab]
-  const original = await openFirefox(tabs, {
+  const { original, tabs, tabValues, unlinkingPrTab, survivingPrTab, shared } =
+    await openFirefoxWithSharedLinkForUpdate()
+  const restoreStorageWrites = original.rejectStorageWrites()
+  await original.unpair(unlinkingPrTab.id, shared)
+  await original.requestUpdate(updatedVersion)
+  restoreStorageWrites()
+
+  // Act
+  await original.requestUpdate(updatedVersion)
+  const [reloadSnapshot] = original.reloads
+  const updated = await openFirefoxAfterUpdate(tabs, {
+    storage: reloadSnapshot,
     tabValues,
   })
-  const shared = await original.pair(unlinkingPrTab.id)
-  await original.pair(survivingPrTab.id, shared)
+  const [connection] = updated.connections
+  await acknowledgeRestoredLink(connection, shared)
+
+  // Assert
+  assert.deepEqual(linkIds(updated, unlinkingPrTab.id), [])
+  assert.deepEqual(linkIds(updated, survivingPrTab.id), [shared])
+})
+
+test("when an update retries saving a shared unlink, choosing the terminal activates the surviving PR tab", async () => {
+  // Arrange
+  const { original, tabs, tabValues, unlinkingPrTab, survivingPrTab, shared } =
+    await openFirefoxWithSharedLinkForUpdate()
   const restoreStorageWrites = original.rejectStorageWrites()
-  const unlinkResult = await original.unpair(unlinkingPrTab.id, shared)
-  assert.equal(unlinkResult, false)
+  await original.unpair(unlinkingPrTab.id, shared)
   await original.requestUpdate(updatedVersion)
   restoreStorageWrites()
   await original.requestUpdate(updatedVersion)
   const [reloadSnapshot] = original.reloads
-  assert.ok(reloadSnapshot, "the update retry must provide a snapshot for restart")
   const updated = await openFirefoxAfterUpdate(tabs, {
     storage: reloadSnapshot,
     tabValues,
@@ -4917,8 +4943,6 @@ test("after retrying an update that could not save a shared unlink, choosing the
   await setImmediate()
 
   // Assert
-  assert.deepEqual(linkIds(updated, unlinkingPrTab.id), [])
-  assert.deepEqual(linkIds(updated, survivingPrTab.id), [shared])
   assert.deepEqual(updated.activations, [[survivingPrTab.id, activateWithoutNavigating]])
 })
 
@@ -5113,7 +5137,8 @@ test("when Firefox restores the link after retrying a rejected handoff write, it
   assert.deepEqual(updated.activations, [])
 })
 
-async function openFirefoxWithRejectedHandoffRemoval() {
+test("when Firefox retries a rejected handoff claim, the handoff remains intact until its removal completes", async () => {
+  // Arrange
   const { original, tabs, tabValues, pairedPrTab, terminal } = await openPairedFirefoxForUpdate()
   await original.requestUpdate(updatedVersion)
   const [storage] = original.reloads
@@ -5126,21 +5151,6 @@ async function openFirefoxWithRejectedHandoffRemoval() {
     failedStorageRemovals,
     pausedStorageRemoval: delayedHandoffRemoval.promise,
   })
-  return {
-    updated,
-    storage,
-    savedSnapshot,
-    failedStorageRemovals,
-    delayedHandoffRemoval,
-    pairedPrTab,
-    terminal,
-  }
-}
-
-test("when Firefox retries a rejected handoff claim, the handoff remains intact until its removal completes", async () => {
-  // Arrange
-  const { updated, storage, savedSnapshot, failedStorageRemovals, delayedHandoffRemoval, pairedPrTab, terminal } =
-    await openFirefoxWithRejectedHandoffRemoval()
   const rejectedRemovals = updated.storageRemovals.slice()
   const storageAfterRejection = structuredClone(storage)
 
@@ -5167,8 +5177,17 @@ test("when Firefox retries a rejected handoff claim, the handoff remains intact 
 
 test("when the handoff removal fails and then stays pending, Firefox waits before asking the helper for proof", async () => {
   // Arrange
-  const { updated, failedStorageRemovals, delayedHandoffRemoval, pairedPrTab, terminal } =
-    await openFirefoxWithRejectedHandoffRemoval()
+  const { original, tabs, tabValues, pairedPrTab, terminal } = await openPairedFirefoxForUpdate()
+  await original.requestUpdate(updatedVersion)
+  const [storage] = original.reloads
+  const failedStorageRemovals = new Set(["liveTetherUpdateV1"])
+  const delayedHandoffRemoval = Promise.withResolvers()
+  const updated = await openFirefoxAfterUpdate(tabs, {
+    storage,
+    tabValues,
+    failedStorageRemovals,
+    pausedStorageRemoval: delayedHandoffRemoval.promise,
+  })
   const connectionsAfterRejection = updated.connections.slice()
 
   // Act
@@ -5196,8 +5215,17 @@ test("when the handoff removal fails and then stays pending, Firefox waits befor
 
 test("when Firefox finally claims a rejected handoff, the popup shows the original link only after native proof", async () => {
   // Arrange
-  const { updated, failedStorageRemovals, delayedHandoffRemoval, pairedPrTab, terminal } =
-    await openFirefoxWithRejectedHandoffRemoval()
+  const { original, tabs, tabValues, pairedPrTab, terminal } = await openPairedFirefoxForUpdate()
+  await original.requestUpdate(updatedVersion)
+  const [storage] = original.reloads
+  const failedStorageRemovals = new Set(["liveTetherUpdateV1"])
+  const delayedHandoffRemoval = Promise.withResolvers()
+  const updated = await openFirefoxAfterUpdate(tabs, {
+    storage,
+    tabValues,
+    failedStorageRemovals,
+    pausedStorageRemoval: delayedHandoffRemoval.promise,
+  })
   const linksAfterRejection = linkIds(updated, pairedPrTab.id)
   failedStorageRemovals.clear()
   const retryGesture = updated.act(pairedPrTab.id, "pair")
@@ -5220,8 +5248,9 @@ test("when Firefox finally claims a rejected handoff, the popup shows the origin
   assert.deepEqual(linkIds(updated, pairedPrTab.id), [terminal])
 })
 
-async function openFirefoxWithUnreadableSavedGraph() {
-  const { original, storage, tabs, tabValues, pairedPrTab, terminal } = await openPairedFirefoxForUpdate()
+test("when the graph read fails and then the tab marker read fails, Firefox does not overwrite the saved graph", async () => {
+  // Arrange
+  const { original, storage, tabs, tabValues, pairedPrTab } = await openPairedFirefoxForUpdate()
   await original.requestUpdate(updatedVersion)
   const savedSnapshot = structuredClone(storage)
   const failedStorageReads = new Set(["liveTethersV1"])
@@ -5232,32 +5261,6 @@ async function openFirefoxWithUnreadableSavedGraph() {
     failedStorageReads,
     failedTabValueReads,
   })
-  return {
-    updated,
-    storage,
-    savedSnapshot,
-    tabs,
-    tabValues,
-    pairedPrTab,
-    terminal,
-    failedStorageReads,
-    failedTabValueReads,
-  }
-}
-
-function makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads) {
-  failedStorageReads.add("liveTethersV1")
-  storage.liveTethersV1 = {
-    tabs: [],
-    groups: [],
-  }
-  failedTabValueReads.clear()
-}
-
-test("when the graph read fails and then the tab marker read fails, Firefox does not overwrite the saved graph", async () => {
-  // Arrange
-  const { updated, storage, savedSnapshot, pairedPrTab, failedStorageReads, failedTabValueReads } =
-    await openFirefoxWithUnreadableSavedGraph()
   const snapshotAfterFailedRestore = structuredClone(storage)
   const claimedSnapshot = structuredClone(savedSnapshot)
   delete claimedSnapshot.liveTetherUpdateV1
@@ -5279,8 +5282,16 @@ test("when the graph read fails and then the tab marker read fails, Firefox does
 
 test("when graph and marker reads fail, the staged update waits for a new request after native proof", async () => {
   // Arrange
-  const { updated, storage, pairedPrTab, terminal, failedStorageReads, failedTabValueReads } =
-    await openFirefoxWithUnreadableSavedGraph()
+  const { original, storage, tabs, tabValues, pairedPrTab, terminal } = await openPairedFirefoxForUpdate()
+  await original.requestUpdate(updatedVersion)
+  const failedStorageReads = new Set(["liveTethersV1"])
+  const failedTabValueReads = new Set()
+  const updated = await openFirefoxAfterUpdate(tabs, {
+    storage,
+    tabValues,
+    failedStorageReads,
+    failedTabValueReads,
+  })
 
   // Act
   updated.requestUpdate(laterVersion)
@@ -5292,7 +5303,12 @@ test("when graph and marker reads fail, the staged update waits for a new reques
   await setImmediate()
   const reloadsWithUnreadableMarker = updated.reloads.slice()
 
-  makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads)
+  failedStorageReads.add("liveTethersV1")
+  storage.liveTethersV1 = {
+    tabs: [],
+    groups: [],
+  }
+  failedTabValueReads.clear()
   const retryGesture = updated.act(pairedPrTab.id, "pair")
   const concurrentGesture = updated.act(pairedPrTab.id, "pair")
   await setImmediate()
@@ -5316,8 +5332,16 @@ test("when graph and marker reads fail, the staged update waits for a new reques
 
 test("when concurrent popup gestures retry failed graph and marker reads, only one native proof request is sent", async () => {
   // Arrange
-  const { updated, storage, pairedPrTab, terminal, failedStorageReads, failedTabValueReads } =
-    await openFirefoxWithUnreadableSavedGraph()
+  const { original, storage, tabs, tabValues, pairedPrTab, terminal } = await openPairedFirefoxForUpdate()
+  await original.requestUpdate(updatedVersion)
+  const failedStorageReads = new Set(["liveTethersV1"])
+  const failedTabValueReads = new Set()
+  const updated = await openFirefoxAfterUpdate(tabs, {
+    storage,
+    tabValues,
+    failedStorageReads,
+    failedTabValueReads,
+  })
   updated.requestUpdate(laterVersion)
   await setImmediate()
   const connectionsWithUnreadableGraph = updated.connections.slice()
@@ -5326,7 +5350,12 @@ test("when concurrent popup gestures retry failed graph and marker reads, only o
   updated.requestUpdate(laterVersion)
   await setImmediate()
   const connectionsWithUnreadableMarker = updated.connections.slice()
-  makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads)
+  failedStorageReads.add("liveTethersV1")
+  storage.liveTethersV1 = {
+    tabs: [],
+    groups: [],
+  }
+  failedTabValueReads.clear()
 
   // Act
   const retryGesture = updated.act(pairedPrTab.id, "pair")
@@ -5351,15 +5380,28 @@ test("when concurrent popup gestures retry failed graph and marker reads, only o
 
 test("when native proof completes recovery from failed graph and marker reads, the popup shows the original link", async () => {
   // Arrange
-  const { updated, storage, pairedPrTab, terminal, failedStorageReads, failedTabValueReads } =
-    await openFirefoxWithUnreadableSavedGraph()
+  const { original, storage, tabs, tabValues, pairedPrTab, terminal } = await openPairedFirefoxForUpdate()
+  await original.requestUpdate(updatedVersion)
+  const failedStorageReads = new Set(["liveTethersV1"])
+  const failedTabValueReads = new Set()
+  const updated = await openFirefoxAfterUpdate(tabs, {
+    storage,
+    tabValues,
+    failedStorageReads,
+    failedTabValueReads,
+  })
   updated.requestUpdate(laterVersion)
   await setImmediate()
   failedTabValueReads.add(pairedPrTab.id)
   failedStorageReads.clear()
   updated.requestUpdate(laterVersion)
   await setImmediate()
-  makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads)
+  failedStorageReads.add("liveTethersV1")
+  storage.liveTethersV1 = {
+    tabs: [],
+    groups: [],
+  }
+  failedTabValueReads.clear()
   const retryGesture = updated.act(pairedPrTab.id, "pair")
   const concurrentGesture = updated.act(pairedPrTab.id, "pair")
   await setImmediate()
@@ -5378,15 +5420,28 @@ test("when native proof completes recovery from failed graph and marker reads, t
 
 test("when a second update reloads after failed graph and marker reads recover, the original terminal still routes to its tab", async () => {
   // Arrange
-  const { updated, storage, tabs, tabValues, pairedPrTab, terminal, failedStorageReads, failedTabValueReads } =
-    await openFirefoxWithUnreadableSavedGraph()
+  const { original, storage, tabs, tabValues, pairedPrTab, terminal } = await openPairedFirefoxForUpdate()
+  await original.requestUpdate(updatedVersion)
+  const failedStorageReads = new Set(["liveTethersV1"])
+  const failedTabValueReads = new Set()
+  const updated = await openFirefoxAfterUpdate(tabs, {
+    storage,
+    tabValues,
+    failedStorageReads,
+    failedTabValueReads,
+  })
   updated.requestUpdate(laterVersion)
   await setImmediate()
   failedTabValueReads.add(pairedPrTab.id)
   failedStorageReads.clear()
   updated.requestUpdate(laterVersion)
   await setImmediate()
-  makeSavedGraphUnreadableAgain(storage, failedStorageReads, failedTabValueReads)
+  failedStorageReads.add("liveTethersV1")
+  storage.liveTethersV1 = {
+    tabs: [],
+    groups: [],
+  }
+  failedTabValueReads.clear()
   const retryGesture = updated.act(pairedPrTab.id, "pair")
   const concurrentGesture = updated.act(pairedPrTab.id, "pair")
   await setImmediate()
