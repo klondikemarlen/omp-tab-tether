@@ -3134,31 +3134,43 @@ test("switching away aborts an outstanding revalidation before explicit pairing"
 
 test("when the add-on updates with shared manual links, it restores verified links and pauses without switching tabs", async () => {
   // Arrange
-  const { original, tabs, tabValues, shared, alternate } = await prepareSharedManualLinks()
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const manualTab = prTab(2, "https://example.org/private-page")
+  const linkedPrTab = prTab(3, firstPr)
+  const pausedPrTab = prTab(4, secondPr)
+  const tabs = [idleTab, manualTab, linkedPrTab, pausedPrTab]
+  const original = await openFirefox(tabs, {
+    tabValues,
+  })
+  const shared = await original.pair(manualTab.id)
+  await original.pair(linkedPrTab.id, shared)
+  await original.pair(pausedPrTab.id, shared)
+  const alternate = await original.pair(manualTab.id)
+  await original.pair(linkedPrTab.id, alternate)
+  await original.toggleLink(linkedPrTab.id, alternate, {
+    enabled: false,
+  })
+  await original.toggleTether(pausedPrTab.id, false)
+  original.selectTab(idleTab.id)
+  await setImmediate()
 
   // Act
-  await original.requestUpdate(updatedVersion)
-  const updated = await openFirefox(tabs, {
-    storage: original.reloads[0],
-    tabValues,
-    installReason: "update",
-    previousVersion: manifest.version,
-    version: updatedVersion,
-  })
+  const updated = await reopenFirefoxAfterUpdate(original, tabs, tabValues)
   const [connection] = updated.connections
   connection.receive.emit("selected", shared)
   connection.receive.emit("restored", alternate, {
     reverse: true,
   })
   await setImmediate()
-  const linksBeforeVerification = linkIds(updated, 2)
+  const linksBeforeVerification = linkIds(updated, manualTab.id)
   connection.receive.emit("restored", shared, {
     reverse: true,
   })
   await setImmediate()
 
-  const pausedLink = updated.getPopupState(3).links.find(({ id }) => id === alternate)
-  const pausedTab = updated.getPopupState(4)
+  const pausedLink = updated.getPopupState(linkedPrTab.id).links.find(({ id }) => id === alternate)
+  const pausedTab = updated.getPopupState(pausedPrTab.id)
 
   // Assert
   assert.deepEqual(connection.sent, [
@@ -3173,10 +3185,10 @@ test("when the add-on updates with shared manual links, it restores verified lin
   ])
   assert.deepEqual(linksBeforeVerification, [])
   assert.deepEqual(updated.activations, [])
-  assert.deepEqual(linkIds(updated, 2), [shared, alternate])
+  assert.deepEqual(linkIds(updated, manualTab.id), [shared, alternate])
   assert.equal(pausedLink.isPaused, true)
   assert.equal(pausedTab.tetherEnabled, false)
-  assert.deepEqual(linkIds(updated, 4), [shared])
+  assert.deepEqual(linkIds(updated, pausedPrTab.id), [shared])
 })
 
 test("when an update saves a manual link to a non-PR page, the handoff omits the page address", async () => {
@@ -3195,92 +3207,92 @@ test("when an update saves a manual link to a non-PR page, the handoff omits the
 
 test("when a shared terminal is selected after an update, Firefox restores its preferred tab", async () => {
   // Arrange
-  const { updated, connection, shared } = await restoreSharedManualLinks()
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const otherLinkedTab = prTab(2, "https://example.org/private-page")
+  const preferredTab = prTab(3, firstPr)
+  const tabs = [idleTab, otherLinkedTab, preferredTab]
+  const original = await openFirefox(tabs, {
+    tabValues,
+  })
+  const shared = await original.pair(preferredTab.id)
+  await original.pair(otherLinkedTab.id, shared)
+
+  original.selectTab(preferredTab.id)
+  await setImmediate()
+  original.selectTab(idleTab.id)
+  await setImmediate()
+
+  const updated = await reopenFirefoxAfterUpdate(original, tabs, tabValues)
+  const [connection] = updated.connections
+  connection.receive.emit("restored", shared, {
+    reverse: true,
+  })
+  await setImmediate()
 
   // Act
   connection.chooseTerminal(shared)
   await setImmediate()
 
   // Assert
-  assert.deepEqual(updated.activations, [[3, activateWithoutNavigating]])
+  assert.deepEqual(updated.activations, [[preferredTab.id, activateWithoutNavigating]])
 })
 
 test("when a tab with two restored manual links is selected, Firefox prefers its last selected terminal", async () => {
   // Arrange
-  const { updated, connection, shared, alternate } = await restoreSharedManualLinks()
-  connection.receive.emit("group-select-ready", groupSelectionCapability)
-
-  // Act
-  updated.selectTab(2)
-  await setImmediate()
-
-  // Assert
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "select-group",
-    id: shared,
-    siblings: [alternate],
-  })
-})
-
-async function prepareSharedManualLinks() {
   const tabValues = new Map()
   const idleTab = prTab(1, nonPr)
-  const manualTab = prTab(2, "https://example.org/private-page")
-  const preferredPrTab = prTab(3, firstPr)
-  const pausedPrTab = prTab(4, secondPr)
-  const tabs = [idleTab, manualTab, preferredPrTab, pausedPrTab]
+  const linkedTab = prTab(2, "https://example.org/private-page")
+  const tabs = [idleTab, linkedTab]
   const original = await openFirefox(tabs, {
     tabValues,
   })
-  const shared = await original.pair(2)
-  await original.pair(3, shared)
-  await original.pair(4, shared)
-  const alternate = await original.pair(2)
-  await original.pair(3, alternate)
-  await original.toggleLink(3, alternate, {
-    enabled: false,
-  })
-  await original.toggleTether(4, false)
-  original.selectTab(2)
-  original.connections[0].chooseTerminal(shared)
-  await setImmediate()
-  original.selectTab(3)
-  await setImmediate()
-  original.selectTab(1)
-  return {
-    original,
-    tabs,
-    tabValues,
-    shared,
-    alternate,
-  }
-}
+  const preferredTerminal = await original.pair(linkedTab.id)
+  const alternateTerminal = await original.pair(linkedTab.id)
+  const [originalConnection] = original.connections
 
-async function restoreSharedManualLinks() {
-  const { original, tabs, tabValues, shared, alternate } = await prepareSharedManualLinks()
+  originalConnection.chooseTerminal(preferredTerminal)
+  await setImmediate()
+  original.selectTab(idleTab.id)
+  await setImmediate()
+
+  const updated = await reopenFirefoxAfterUpdate(original, tabs, tabValues)
+  const [connection] = updated.connections
+  connection.receive.emit("restored", alternateTerminal, {
+    reverse: true,
+  })
+  await setImmediate()
+  connection.receive.emit("restored", preferredTerminal, {
+    reverse: true,
+  })
+  await setImmediate()
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+
+  // Act
+  const beforeSelection = connection.sent.length
+  updated.selectTab(linkedTab.id)
+  await setImmediate()
+
+  // Assert
+  const selections = connection.sent.slice(beforeSelection).filter(({ type }) => type.startsWith("select"))
+  assert.deepEqual(selections, [
+    {
+      type: "select-group",
+      id: preferredTerminal,
+      siblings: [alternateTerminal],
+    },
+  ])
+})
+
+async function reopenFirefoxAfterUpdate(original, tabs, tabValues) {
   await original.requestUpdate(updatedVersion)
-  const updated = await openFirefox(tabs, {
+  return openFirefox(tabs, {
     storage: original.reloads[0],
     tabValues,
     installReason: "update",
     previousVersion: manifest.version,
     version: updatedVersion,
   })
-  const [connection] = updated.connections
-  connection.receive.emit("restored", alternate, {
-    reverse: true,
-  })
-  await setImmediate()
-  connection.receive.emit("restored", shared, {
-    reverse: true,
-  })
-  await setImmediate()
-  return {
-    updated,
-    connection,
-    shared,
-    alternate,
-  }
 }
 
 test("when the add-on updates with verified learned links, it restores sibling PR views and standalone commits without rediscovery", async () => {

@@ -861,7 +861,7 @@ class BrowserSessionTests(unittest.TestCase):
     def setUp(self):
         self.proc = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch("host.restoration._PROC_ROOT", self.proc))
-        self.parent_pid = self.enterContext(patch("host.restoration.os.getppid", return_value=32))
+        self.mock_getppid = self.enterContext(patch("host.restoration.os.getppid", return_value=32))
         self.enterContext(patch("host.restoration.time.monotonic", return_value=100))
         self.stdio = self.proc / "self/fd"
         self.stdio.mkdir(parents=True)
@@ -898,9 +898,9 @@ class BrowserSessionTests(unittest.TestCase):
         self.process(201, "/home/qa/firefox-developer/firefox", self.stdin_pipe, self.stdout_pipe)
 
         proxied_session = browser_session(0, 1)
-        self.parent_pid.return_value = 55
+        self.mock_getppid.return_value = 55
         traced_session = browser_session(0, 1)
-        self.parent_pid.return_value = 201
+        self.mock_getppid.return_value = 201
         direct_session = browser_session(0, 1)
 
         self.assertRegex(proxied_session, r"^[0-9a-f]{64}$")
@@ -943,7 +943,7 @@ class BrowserSessionTests(unittest.TestCase):
         self.process(67, "/usr/lib/firefox/firefox", self.stdin_pipe, self.stdout_pipe)
         first_session = browser_session(0, 1)
 
-        self.parent_pid.return_value = 67
+        self.mock_getppid.return_value = 67
         other_session = browser_session(0, 1)
 
         self.assertRegex(first_session, r"^[0-9a-f]{64}$")
