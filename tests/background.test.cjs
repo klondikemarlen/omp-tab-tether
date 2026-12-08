@@ -1610,10 +1610,9 @@ test("when a disconnect invalidates live and pending pairs, the next gesture sta
 
   // Assert
   assert.deepEqual(firefox.activations, [])
-  assert.deepEqual(firefox.connections[1].sent, [{
-    type: "arm-shared",
-    id: "pair-3",
-  }])
+  const [newConnection] = firefox.connections.slice(1)
+  assert.equal(newConnection.sent.at(-1).type, "arm-shared")
+  assert.notEqual(newConnection.sent.at(-1).id, pairId)
 })
 
 test("when native startup fails, the popup offers a retry instead of leaving the tab armed", async () => {
@@ -3061,6 +3060,376 @@ test("switching away aborts an outstanding revalidation before explicit pairing"
   assert.equal(firefox.getPopupState(2).action, "add")
 })
 
+test("a live add-on update restores shared manual links, per-tab pauses and both routing preferences", async () => {
+  const storage = {}
+  const tabValues = new Map()
+  const tabs = [
+    prTab(1, nonPr),
+    prTab(2, "https://example.org/private-page"),
+    prTab(3, firstPr),
+    prTab(4, secondPr),
+  ]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  const shared = await original.pair(2)
+  await original.pair(3, shared)
+  await original.pair(4, shared)
+  const alternate = await original.pair(2)
+  await original.pair(3, alternate)
+  await original.toggleLink(3, alternate, {
+    enabled: false,
+  })
+  await original.toggleTether(4, false)
+  original.selectTab(2)
+  original.connections[0].chooseTerminal(shared)
+  await setImmediate()
+  original.selectTab(3)
+  await setImmediate()
+  original.selectTab(1)
+
+  const updated = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    installReason: "update",
+  })
+  const [connection] = updated.connections
+  assert.deepEqual(connection.sent, [
+    {
+      type: "restore",
+      id: shared,
+    },
+    {
+      type: "restore",
+      id: alternate,
+    },
+  ])
+  connection.receive.emit("selected", shared)
+  connection.receive.emit("restored", alternate, {
+    reverse: true,
+  })
+  assert.deepEqual(linkIds(updated, 2), [])
+  connection.receive.emit("restored", shared, {
+    reverse: true,
+  })
+  await setImmediate()
+
+  assert.deepEqual(updated.activations, [])
+  assert.deepEqual(linkIds(updated, 2), [shared, alternate])
+  assert.equal(updated.getPopupState(3).links.find(({ id }) => id === alternate).isPaused, true)
+  assert.equal(updated.getPopupState(4).tetherEnabled, false)
+  assert.deepEqual(linkIds(updated, 4), [shared])
+  assert.doesNotMatch(JSON.stringify(storage), /https?:|private-page/)
+
+  connection.chooseTerminal(shared)
+  await setImmediate()
+  assert.deepEqual(updated.activations, [[3, activateWithoutNavigating]])
+
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  updated.selectTab(2)
+  await setImmediate()
+  assert.deepEqual(connection.sent.at(-1), {
+    type: "select-group",
+    id: shared,
+    siblings: [alternate],
+  })
+})
+
+test("a live add-on update restores verified learned siblings and standalone commits without discovering again", async () => {
+  const storage = {}
+  const tabValues = new Map()
+  const tabs = [
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+    prTab(3, `${firstPr}/commits`),
+  ]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const learned = await original.learn(2)
+  const [oldConnection] = original.connections
+  const { head } = oldConnection.sent.find(({ type }) => type === "visit")
+  original.openTab(prTab(4, `https://github.com/owner/project/commit/${firstHeadSha}`), 2)
+  await setImmediate()
+  await original.toggleLink(3, learned, {
+    enabled: false,
+    kind: "natural",
+  })
+  original.close(2)
+  await original.setNaturalPairingEnabled(false)
+  original.selectTab(1)
+
+  const updated = await openFirefox([...original.tabs.values()], {
+    storage,
+    tabValues,
+    installReason: "update",
+  })
+  const [connection] = updated.connections
+  connection.receive.emit("restored", learned, {
+    reverse: true,
+    head,
+  })
+  await setImmediate()
+
+  assert.deepEqual(updated.activations, [])
+  assert.deepEqual(updated.requests, [])
+  assert.equal(updated.getPopupState(3).naturalPairingEnabled, false)
+  assert.equal(updated.getPopupState(3).links[0].isPaused, true)
+  assert.equal(updated.getPopupState(4).links[0].kind, "natural")
+  connection.chooseTerminal(learned)
+  await setImmediate()
+  assert.deepEqual(updated.activations, [[4, activateWithoutNavigating]])
+})
+
+test("a live add-on update keeps an opted-out PR from being rediscovered after navigation", async () => {
+  const storage = {}
+  const tabValues = new Map()
+  const original = await openFirefox([
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+  ], {
+    storage,
+    tabValues,
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const learned = await original.learn(2)
+  await original.unpair(2, learned, "natural")
+  original.navigate(2, nonPr)
+  await setImmediate()
+
+  const updated = await openFirefox([...original.tabs.values()], {
+    storage,
+    tabValues,
+    installReason: "update",
+  })
+  updated.navigate(2, firstPr)
+  updated.selectTab(2)
+  await setImmediate()
+
+  assert.deepEqual(updated.requests, [])
+  assert.deepEqual(linkIds(updated, 2), [])
+  assert.deepEqual(updated.connections[0].sent.map(({ type }) => type), ["observe"])
+})
+
+test("an add-on update rejects replaced tabs, private tabs and expired terminal evidence", async () => {
+  const storage = {}
+  const tabValues = new Map()
+  const original = await openFirefox([
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+    prTab(3, secondPr),
+    prTab(4, nonPr),
+    prTab(5, nonPr),
+  ], {
+    storage,
+    tabValues,
+  })
+  const shared = await original.pair(2)
+  await original.pair(3, shared)
+  await original.unpair(3, shared)
+  const expired = await original.pair(4)
+  await original.pair(5)
+  const privateValues = tabValues.get(5)
+  const reopenedValues = tabValues.get(2)
+  tabValues.delete(2)
+  tabValues.set(6, reopenedValues)
+
+  const updated = await openFirefox([
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+    prTab(3, secondPr),
+    prTab(4, nonPr),
+    {
+      ...prTab(5, nonPr),
+      incognito: true,
+    },
+    prTab(6, firstPr),
+  ], {
+    storage,
+    tabValues,
+    installReason: "update",
+  })
+  const [connection] = updated.connections
+  assert.deepEqual(connection.sent, [{
+    type: "restore",
+    id: expired,
+  }])
+  connection.receive.emit("expired", expired)
+  connection.receive.emit("restored", expired, {
+    reverse: true,
+  })
+  await setImmediate()
+
+  assert.deepEqual(updated.activations, [])
+  for (const tabId of [2, 3, 4, 5, 6]) assert.deepEqual(linkIds(updated, tabId), [])
+  assert.deepEqual(tabValues.get(5), privateValues)
+})
+
+test("a tab closed while the helper verifies it cannot be restored by a delayed reply", async () => {
+  const storage = {}
+  const tabValues = new Map()
+  const tabs = [
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+  ]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  const terminal = await original.pair(2)
+  const updated = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    installReason: "update",
+  })
+  const [connection] = updated.connections
+  const resumeLookup = updated.pauseLookup(2)
+  connection.receive.emit("restored", terminal, {
+    reverse: true,
+  })
+  await setImmediate()
+  updated.close(2)
+  updated.openTab(prTab(3, firstPr))
+  resumeLookup()
+  await setImmediate()
+  connection.chooseTerminal(terminal)
+  await setImmediate()
+
+  assert.deepEqual(updated.activations, [])
+  assert.deepEqual(linkIds(updated, 3), [])
+})
+
+test("Firefox startup invalidates tab markers and IDs carried into a new process", async () => {
+  const storage = {}
+  const tabValues = new Map()
+  const tabs = [
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+  ]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  await original.pair(2)
+  const restarted = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    firefoxStartup: true,
+    installReason: "browser_update",
+  })
+  const updated = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    installReason: "update",
+  })
+
+  assert.deepEqual(restarted.connections, [])
+  assert.deepEqual(updated.connections, [])
+  assert.deepEqual(linkIds(updated, 2), [])
+})
+
+test("an update without learned terminal evidence keeps only the surviving direct edge", async () => {
+  const storage = {}
+  const tabValues = new Map()
+  const tabs = [
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+    prTab(3, `${firstPr}/files`),
+  ]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+  })
+  const learned = await original.learn(2)
+  await original.pair(2, learned)
+  const updated = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    installReason: "update",
+  })
+  updated.connections[0].receive.emit("restored", learned, {
+    reverse: true,
+  })
+  await setImmediate()
+
+  const directLinks = updated.getPopupState(2).links
+  assert.deepEqual(Array.from(directLinks, (link) => [link.kind, link.id]), [["manual", learned]])
+  assert.deepEqual(linkIds(updated, 3), [])
+  assert.deepEqual(updated.activations, [])
+})
+
+test("an update never asks a legacy helper to restore and leaves pairing available", async () => {
+  const storage = {}
+  const tabValues = new Map()
+  const tabs = [
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+  ]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  await original.pair(2)
+  const updated = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    supportsRestore: false,
+    installReason: "update",
+  })
+  const [connection] = updated.connections
+  assert.deepEqual(connection.sent, [])
+
+  updated.advanceTime(30_000)
+  await setImmediate()
+  assert.deepEqual(linkIds(updated, 2), [])
+  assert.equal(await updated.act(2, "pair"), true)
+  assert.equal(connection.sent.at(-1).type, "arm-shared")
+})
+
+test("an available update waits for an in-flight unlink before reloading", async () => {
+  const storage = {}
+  const tabValues = new Map()
+  const tabs = [
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+    prTab(3, secondPr),
+  ]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  const shared = await original.pair(2)
+  await original.pair(3, shared)
+  const finishWrite = original.pauseStorageWrite()
+  const unlink = original.unpair(2, shared)
+  await setImmediate()
+
+  original.requestUpdate()
+  await setImmediate()
+  assert.equal(original.reloads.length, 0)
+  finishWrite()
+  await unlink
+  await setImmediate()
+  assert.equal(original.reloads.length, 1)
+
+  const updated = await openFirefox(tabs, {
+    storage: original.reloads[0],
+    tabValues,
+    installReason: "update",
+  })
+  updated.connections[0].receive.emit("restored", shared, {
+    reverse: true,
+  })
+  await setImmediate()
+
+  assert.deepEqual(linkIds(updated, 2), [])
+  assert.deepEqual(linkIds(updated, 3), [shared])
+})
+
 function challengeVisit(connection, { id, head, visit }) {
   connection.receive.emit("confirm", id, {
     head,
@@ -3117,6 +3486,10 @@ async function openFirefox(tabList, {
   fetchPullRequest,
   supportsLearning = true,
   supportsSharedArming = true,
+  supportsRestore = true,
+  tabValues = new Map(),
+  firefoxStartup = false,
+  installReason,
 } = {}) {
   const tabs = new Map(tabList.map((tab) => [tab.id, tab]))
   const titles = new Map()
@@ -3126,6 +3499,8 @@ async function openFirefox(tabList, {
   const pausedLookups = new Map()
   const inaccessiblePrivateWindows = new Set()
   const pendingTimers = new Map()
+  const reloads = []
+  let pausedStorageWrite
   const requests = []
   const onPermissionAdded = extensionEvent()
   const onPermissionRemoved = extensionEvent()
@@ -3143,6 +3518,9 @@ async function openFirefox(tabList, {
   const onAttached = extensionEvent()
   const onActivated = extensionEvent()
   const onFocusChanged = extensionEvent()
+  const onStartup = extensionEvent()
+  const onInstalled = extensionEvent()
+  const onUpdateAvailable = extensionEvent()
   const browser = {
     browserAction: {
       async setTitle({ tabId, title }) {
@@ -3153,6 +3531,12 @@ async function openFirefox(tabList, {
       },
     },
     runtime: {
+      onStartup,
+      onInstalled,
+      onUpdateAvailable,
+      async reload() {
+        reloads.push(structuredClone(storage))
+      },
       connectNative(name) {
         const onMessage = extensionEvent()
         const onDisconnect = extensionEvent()
@@ -3181,6 +3565,12 @@ async function openFirefox(tabList, {
         if (supportsSharedArming) {
           queueMicrotask(() => onMessage.emit({
             type: "arm-shared-ready",
+            id: groupSelectionCapability,
+          }))
+        }
+        if (supportsRestore) {
+          queueMicrotask(() => onMessage.emit({
+            type: "restore-ready",
             id: groupSelectionCapability,
           }))
         }
@@ -3221,8 +3611,28 @@ async function openFirefox(tabList, {
           }
         },
         async set(values) {
-          Object.assign(storage, values)
+          await pausedStorageWrite
+          Object.assign(storage, structuredClone(values))
         },
+        async remove(key) {
+          delete storage[key]
+        },
+      },
+    },
+    sessions: {
+      async setTabValue(tabId, key, value) {
+        const tab = tabs.get(tabId)
+        if (!tab || tab.incognito) throw new Error("Invalid tab")
+
+        let values = tabValues.get(tabId)
+        if (!values) {
+          values = new Map()
+          tabValues.set(tabId, values)
+        }
+        values.set(key, structuredClone(value))
+      },
+      async getTabValue(tabId, key) {
+        return tabValues.get(tabId)?.get(key)
       },
     },
     windows: {
@@ -3324,6 +3734,12 @@ async function openFirefox(tabList, {
     script.runInContext(background)
   }
 
+  if (firefoxStartup) onStartup.emit()
+  if (installReason) {
+    onInstalled.emit({
+      reason: installReason,
+    })
+  }
   selectTab(tabList[0].id)
   await setImmediate()
 
@@ -3385,6 +3801,20 @@ async function openFirefox(tabList, {
     activations,
     connections,
     requests,
+    reloads,
+    requestUpdate() {
+      onUpdateAvailable.emit()
+    },
+    pauseStorageWrite() {
+      let resolve
+      pausedStorageWrite = new Promise((done) => {
+        resolve = done
+      })
+      return () => {
+        pausedStorageWrite = null
+        resolve()
+      }
+    },
     focusWindow,
     focusPrivateWindowWithoutAccess(windowId) {
       inaccessiblePrivateWindows.add(windowId)
