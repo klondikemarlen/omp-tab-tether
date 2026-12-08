@@ -1293,7 +1293,7 @@ class RestorationTests(unittest.TestCase):
         self.assertIsNone(host.pairings.binding(FIRST))
         self.ptyxis.select.assert_not_called()
 
-    def test_restores_oldest_learned_tether_when_requests_exceed_former_capacity(self):
+    def save_129_automatic_pairs(self):
         original = self.connect()
         pairing_ids = []
         live_terminals = set()
@@ -1316,10 +1316,18 @@ class RestorationTests(unittest.TestCase):
             live_heads[head] = registration
 
         original.stop()
+        return pairing_ids, live_terminals, live_heads
+
+    def test_persists_all_129_learned_tethers(self):
         directory = self.runtime / STORE_DIRECTORY
+
+        pairing_ids, _, _ = self.save_129_automatic_pairs()
+
         persisted_ids = {record.stem for record in directory.glob("*.json")}
         self.assertEqual(persisted_ids, set(pairing_ids))
 
+    def test_restores_oldest_learned_tether_last_in_a_batch_of_129_after_restart(self):
+        pairing_ids, live_terminals, live_heads = self.save_129_automatic_pairs()
         self.mock_write_event.reset_mock()
         closed_id = pairing_ids[-1]
         live_terminals.remove((BUS, "/terminal128"))
