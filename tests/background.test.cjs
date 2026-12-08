@@ -3578,6 +3578,7 @@ test("when a sibling marker read fails during restore, retry waits for the movin
   const pausedTabValueReads = new Map([[2, delayedMarkerRead.promise]])
   const failedTabValueReads = new Set([3])
 
+  // Act
   // The moving tab has already been looked up in the old window when its marker read pauses.
   const updated = await openFirefox(tabs, {
     storage,
@@ -3595,9 +3596,7 @@ test("when a sibling marker read fails during restore, retry waits for the movin
   await setImmediate()
   const connectionsBeforeDrain = updated.connections.length
   delayedMarkerRead.resolve()
-
-  assert.equal(connectionsBeforeDrain, 0)
-  assert.equal(await earlyRetry, false)
+  const earlyRetryAccepted = await earlyRetry
 
   // A fresh gesture can now verify the original claim using the current window.
   const retry = updated.act(3, "pair")
@@ -3610,7 +3609,9 @@ test("when a sibling marker read fails during restore, retry waits for the movin
     reverse: true,
   })
 
-  // Assert that recovery does not consume a new handoff or select anything.
+  // Assert
+  assert.equal(connectionsBeforeDrain, 0)
+  assert.equal(earlyRetryAccepted, false)
   assert.equal(await retry, false)
   assert.deepEqual(updated.storageRemovals, ["liveTetherUpdateV1"])
   assert.deepEqual(connection.sent, [
