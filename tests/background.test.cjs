@@ -4574,6 +4574,7 @@ test("when Firefox cannot claim the handoff, native proof waits until Firefox co
       id: terminal,
     },
   ])
+  assert.equal(Object.hasOwn(storage, "liveTetherUpdateV1"), false)
   connection.receive.emit("restored", terminal, {
     reverse: true,
   })
