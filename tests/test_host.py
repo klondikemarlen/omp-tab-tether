@@ -1,14 +1,19 @@
 import io
 import json
+import os
+import stat
 import unittest
 from concurrent.futures import Future
 from contextlib import ExitStack, nullcontext
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from gi.repository import Gio, GLib
 
 from host.discovery import CheckoutMatches, Registration
+from host.restoration import RECORDS_FILE, STORE_DIRECTORY, PairingStore
 
 from host.tab_tether import (
     ACCESSIBLE_ROOT,
@@ -26,6 +31,7 @@ from host.tab_tether import (
     REMOVE_NOTIFICATION,
     AccessibilitySession,
     Atspi,
+    AutomaticBinding,
     CommandDecoder,
     FocusCapture,
     InvalidMessage,
@@ -99,6 +105,15 @@ class FramingTests(unittest.TestCase):
             list(CommandDecoder().feed(native_frame("arm-shared", FIRST, url="https://example.org/")))
         with self.assertRaises(InvalidMessage):
             list(CommandDecoder().feed(native_frame("arm-shared", GROUP_SELECT_CAPABILITY_ID)))
+
+    def test_restore_accepts_only_an_opaque_pairing_id(self):
+        self.assertEqual(list(CommandDecoder().feed(native_frame("restore", FIRST))), [
+            ("restore", FIRST),
+        ])
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(native_frame("restore", FIRST, url="https://example.org/")))
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(native_frame("restore", GROUP_SELECT_CAPABILITY_ID)))
 
     def test_select_uses_the_existing_opaque_pairing_id(self):
         self.assertEqual(list(CommandDecoder().feed(native_frame("select", FIRST))), [
@@ -254,6 +269,17 @@ class FramingTests(unittest.TestCase):
             "id": FIRST,
             "visit": FIRST_VISIT,
             "reason": "no-matching-checkout",
+        })
+
+    def test_restored_event_contains_only_pairing_id_and_verified_capabilities(self):
+        stream = io.BytesIO()
+
+        write_event(stream, "restored", FIRST, reverse=False)
+
+        self.assertEqual(json.loads(stream.getvalue()[HEADER.size:]), {
+            "type": "restored",
+            "id": FIRST,
+            "reverse": False,
         })
 
 
@@ -559,6 +585,7 @@ class ReverseSelectionTests(unittest.TestCase):
         self.host = NativeHost.__new__(NativeHost)
         self.host.staged_group = None
         self.host.pairings = Pairings(lambda *event: self.events.append(event), clock=lambda: 0)
+        self.host.pairing_store = PairingStore(None)
         self.host.capture = None
         self.host.passive_capture = None
         self.host.natural = Mock()
@@ -826,6 +853,237 @@ class FocusRegistrationTests(unittest.TestCase):
             self.assertEqual(registration_for_focus(focus, 9_000_000_000), (None, "ambiguous-focus-registration"))
 
 
+class RestorationTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {
+            "XDG_RUNTIME_DIR": str(self.runtime),
+        }))
+        self.accessibility = self.enterContext(patch("host.tab_tether.AccessibilitySession")).return_value
+        self.accessibility.restoration_scope.return_value = "desktop-a"
+        self.accessibility.limit_automatic_queries.side_effect = nullcontext
+        self.accessibility.confirms_owner.return_value = True
+        self.accessibility.confirms_restored_endpoint.return_value = True
+        self.ptyxis = self.enterContext(patch("host.tab_tether.PtyxisSession")).return_value
+        self.ptyxis.verified_owner.return_value = OWNER
+        self.events = self.enterContext(patch("host.tab_tether.write_event"))
+        self.idle_callbacks = []
+        self.enterContext(patch("host.tab_tether.GLib.idle_add", side_effect=self.queue_idle))
+        self.registration = Registration(OMP_INSTANCE, 918, "2401", 900, 2)
+        self.match_live_heads = self.enterContext(patch("host.tab_tether.matching_heads", return_value={
+            HEAD: self.registration,
+        }))
+
+    def queue_idle(self, callback, *args):
+        self.idle_callbacks.append((callback, args))
+        return 1
+
+    def finish_idle(self):
+        callback, args = self.idle_callbacks.pop(0)
+        callback(*args)
+
+    def connect(self):
+        host = NativeHost()
+        self.addCleanup(host.stop)
+        return host
+
+    def save_manual_pair(self, *, reverse=True):
+        host = self.connect()
+        reverse_target = None
+        if reverse:
+            reverse_target = ReverseTarget(OWNER, PTYXIS_A)
+
+        host.pairings.arm(FIRST, float("inf"), None)
+        host.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _selection: reverse_target)
+        host.stop()
+        self.events.reset_mock()
+
+    def save_automatic_pair(self, *, share_manual=False):
+        host = self.connect()
+        reverse = ReverseTarget(OWNER, PTYXIS_A)
+        automatic = AutomaticBinding(HEAD, self.registration)
+        host.pairings.bind_automatically(FIRST, FOCUSED, reverse, automatic, FIRST_VISIT)
+        if share_manual:
+            host.pairings.arm(SECOND, float("inf"), None, share_existing=True)
+            host.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _selection: reverse)
+
+        host.stop()
+        self.events.reset_mock()
+
+    def request_automatic_restore(self, host):
+        future = Future()
+        with patch.object(host.natural.worker, "submit", return_value=future) as submit:
+            host.handle_command("restore", FIRST)
+            self.finish_idle()
+
+        work, heads = submit.call_args.args
+        future.set_result(work(heads))
+
+    def test_fresh_host_restores_manual_pair_without_focus_or_selection_echo(self):
+        self.save_manual_pair()
+        host = self.connect()
+
+        host.handle_command("restore", FIRST)
+        host.pairings.observe(FOCUSED, set(), set())
+
+        self.events.assert_called_once()
+        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.events.call_args.kwargs, {
+            "head": None,
+            "reverse": True,
+        })
+        self.ptyxis.select.assert_not_called()
+        self.accessibility.selection.assert_not_called()
+
+        host.pairings.observe(FOCUSED, set(), {TERMINAL})
+        self.assertEqual(self.events.call_args.args[1:], ("selected", FIRST))
+
+    def test_fresh_host_restores_forward_only_pair_without_inventing_reverse(self):
+        self.save_manual_pair(reverse=False)
+        host = self.connect()
+
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
+        self.assertFalse(self.events.call_args.kwargs["reverse"])
+
+    def test_record_from_another_desktop_session_is_not_a_capability(self):
+        self.save_manual_pair()
+        self.accessibility.restoration_scope.return_value = "desktop-b"
+        host = self.connect()
+
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.assertIsNone(host.pairings.binding(FIRST))
+
+    def test_replaced_ptyxis_owner_expires_old_pair_even_with_same_pid(self):
+        self.save_manual_pair()
+        self.ptyxis.verified_owner.return_value = PtyxisOwner(":1.89", OWNER.pid)
+        host = self.connect()
+
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.assertIsNone(host.pairings.binding(FIRST))
+        self.assertIsNone(host.pairing_store.get(FIRST))
+
+    def test_unknown_forget_deletes_record_before_restore_on_fresh_host(self):
+        self.save_manual_pair()
+        host = self.connect()
+
+        host.handle_command("forget", FIRST)
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.assertIsNone(host.pairings.binding(FIRST))
+
+    def test_endpoint_removal_deletes_unloaded_record(self):
+        self.save_manual_pair()
+        host = self.connect()
+
+        host.terminal_removed(TERMINAL)
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.assertIsNone(host.pairings.binding(FIRST))
+
+    def test_automatic_restore_rechecks_local_checkout_and_retains_motion_guards(self):
+        self.save_automatic_pair()
+        self.match_live_heads.return_value = {
+            HEAD: replace(self.registration, sequence=7, focus_ns=1100),
+        }
+        host = self.connect()
+
+        self.request_automatic_restore(host)
+        self.finish_idle()
+
+        self.match_live_heads.assert_called_once_with({HEAD})
+        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.events.call_args.kwargs["head"], HEAD)
+
+        self.match_live_heads.return_value = {}
+        future = Future()
+        with patch.object(host.natural.worker, "submit", return_value=future) as submit:
+            host.handle_command("select", FIRST)
+
+        work, heads = submit.call_args.args
+        future.set_result(work(heads))
+        self.finish_idle()
+        self.assertEqual(self.events.call_args.args[1:], ("forgotten", FIRST))
+        self.ptyxis.select.assert_not_called()
+
+    def test_automatic_restore_with_replaced_registration_keeps_shared_manual_pair_only(self):
+        self.save_automatic_pair(share_manual=True)
+        self.match_live_heads.return_value = {
+            HEAD: replace(self.registration, start_ticks="2402"),
+        }
+        host = self.connect()
+
+        self.request_automatic_restore(host)
+        self.finish_idle()
+
+        self.assertEqual(self.events.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.events.call_args.kwargs, {
+            "head": None,
+            "reverse": True,
+        })
+        self.assertIsNone(host.pairings.binding(FIRST).automatic)
+
+    def test_forget_while_automatic_recheck_is_in_flight_cannot_revive_record(self):
+        self.save_automatic_pair()
+        host = self.connect()
+
+        self.request_automatic_restore(host)
+        host.handle_command("forget", FIRST)
+        self.finish_idle()
+
+        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.assertIsNone(host.pairings.binding(FIRST))
+        self.assertIsNone(host.pairing_store.get(FIRST))
+
+    def test_terminal_unverifiable_after_native_host_restart_expires_pair(self):
+        self.save_manual_pair()
+        self.accessibility.confirms_restored_endpoint.return_value = False
+        host = self.connect()
+
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+        self.assertIsNone(host.pairings.binding(FIRST))
+        self.ptyxis.select.assert_not_called()
+
+    def test_private_runtime_records_evict_oldest_write_at_capacity(self):
+        store = PairingStore("desktop-a")
+        with patch("host.restoration.MAX_RECORDS", 2):
+            store.remember(FIRST, {
+                "reverse": PTYXIS_A,
+            })
+            store.remember(SECOND, {
+                "reverse": PTYXIS_B,
+            })
+            store.remember(THIRD, {
+                "reverse": None,
+            })
+
+        self.assertIsNone(store.get(FIRST))
+        self.assertEqual(store.get(SECOND)["reverse"], PTYXIS_B)
+        self.assertIsNone(store.get(THIRD)["reverse"])
+
+    def test_runtime_directory_and_records_are_private(self):
+        self.save_manual_pair()
+        directory = self.runtime / STORE_DIRECTORY
+        record = directory / RECORDS_FILE
+
+        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(record.stat().st_mode), 0o600)
+
+        record.chmod(0o644)
+        host = self.connect()
+        host.handle_command("restore", FIRST)
+        self.assertEqual(self.events.call_args.args[1:], ("expired", FIRST))
+
+
 class NaturalPairingTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.0
@@ -853,6 +1111,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.accessibility = mocks.enter_context(patch("host.tab_tether.AccessibilitySession")).return_value
         self.accessibility.confirms_owner.return_value = True
         self.accessibility.can_select_tab.return_value = True
+        self.accessibility.restoration_scope.return_value = None
         self.accessibility.focused_selection.side_effect = self.focused_selection
         self.accessibility.limit_automatic_queries.side_effect = nullcontext
         self.ptyxis = mocks.enter_context(patch("host.tab_tether.PtyxisSession")).return_value
@@ -1815,6 +2074,45 @@ def showing():
 
 
 class TreeTests(unittest.TestCase):
+    def test_restore_verifies_hidden_terminal_without_requiring_focus_or_showing_state(self):
+        panel = (BUS, "/hidden_panel")
+        tree = AccessibleTree(
+            roles={
+                FRAME: Atspi.Role.FRAME,
+                TERMINAL: Atspi.Role.TERMINAL,
+            },
+            children={
+                (BUS, ACCESSIBLE_ROOT): [FRAME],
+                FRAME: [panel],
+                panel: [TERMINAL],
+            },
+            states={
+                FRAME: showing(),
+                panel: [0, 0],
+                TERMINAL: [0, 0],
+            },
+        )
+
+        self.assertTrue(tree.confirms_restored_endpoint(Pairing(FIRST, FRAME, TERMINAL, None)))
+
+    def test_restore_rejects_frame_duplicated_in_accessibility_tree(self):
+        tree = AccessibleTree(
+            roles={
+                FRAME: Atspi.Role.FRAME,
+                TERMINAL: Atspi.Role.TERMINAL,
+            },
+            children={
+                (BUS, ACCESSIBLE_ROOT): [FRAME, FRAME],
+                FRAME: [TERMINAL],
+            },
+            states={
+                FRAME: showing(),
+                TERMINAL: showing(),
+            },
+        )
+
+        self.assertFalse(tree.confirms_restored_endpoint(Pairing(FIRST, FRAME, TERMINAL, None)))
+
     def test_focused_terminal_is_verified_in_its_showing_frame_without_scanning_siblings(self):
         panel = (BUS, "/panel")
         frame_states = showing()
