@@ -1354,7 +1354,7 @@ class NaturalPairingTests(unittest.TestCase):
 
         self.assertEqual(self.learning_statuses, [])
 
-    def test_startup_negotiates_native_selection_and_shared_arming_without_observing_passively(self):
+    def test_startup_advertises_supported_commands_without_observing_or_selecting(self):
         self.host.loop = Mock()
         with patch("host.tab_tether.GLib.io_add_watch"):
             self.host.run()
@@ -1362,9 +1362,11 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events, [
             ("group-select-ready", GROUP_SELECT_CAPABILITY_ID),
             ("arm-shared-ready", GROUP_SELECT_CAPABILITY_ID),
+            ("restore-ready", GROUP_SELECT_CAPABILITY_ID),
         ])
         self.assertIsNone(self.host.natural.observed_after)
         self.ptyxis.capture_focus.assert_not_called()
+        self.ptyxis.select.assert_not_called()
 
     def test_replayed_shared_request_cannot_restart_capture_or_occupy_another_terminal(self):
         capture = self.arm_shared(FIRST)
