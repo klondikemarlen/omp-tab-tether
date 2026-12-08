@@ -4224,17 +4224,16 @@ test("when saved-link proof is pending, the tab cannot be paused", async () => {
   assert.equal(updated.getPopupState(pairedPrTab.id).tetherEnabled, true)
 })
 
-test("when saved-link proof is pending, the tab cannot be resumed", async () => {
+test("when saved-link proof is pending, an enable request for an already enabled tab is rejected", async () => {
   // Arrange
   const { updated, pairedPrTab } = await openFirefoxAwaitingPausedLinkProof()
   await updated.pair(pairedPrTab.id)
-  await updated.toggleTether(pairedPrTab.id, false)
 
   // Act
-  const resumeAccepted = await updated.toggleTether(pairedPrTab.id, true)
+  const enableAccepted = await updated.toggleTether(pairedPrTab.id, true)
 
   // Assert
-  assert.equal(resumeAccepted, false)
+  assert.equal(enableAccepted, false)
   assert.equal(updated.getPopupState(pairedPrTab.id).tetherEnabled, true)
 })
 
@@ -4256,23 +4255,22 @@ test("when saved-link proof is pending, the manually paired link cannot be pause
   assert.equal(manualLink?.isPaused, false)
 })
 
-test("when saved-link proof is pending, the manually paired link cannot be resumed", async () => {
+test("when saved-link proof is pending, an enable request for an already enabled manual link is rejected", async () => {
   // Arrange
   const { updated, pairedPrTab } = await openFirefoxAwaitingPausedLinkProof()
   const manualTerminal = await updated.pair(pairedPrTab.id)
-  await updated.toggleLink(pairedPrTab.id, manualTerminal, {
-    enabled: false,
-    kind: "manual",
-  })
 
   // Act
-  const resumeAccepted = await updated.toggleLink(pairedPrTab.id, manualTerminal, {
+  const enableAccepted = await updated.toggleLink(pairedPrTab.id, manualTerminal, {
     enabled: true,
     kind: "manual",
   })
 
   // Assert
-  assert.equal(resumeAccepted, false)
+  const { links } = updated.getPopupState(pairedPrTab.id)
+  const manualLink = links.find(({ id }) => id === manualTerminal)
+  assert.equal(enableAccepted, false)
+  assert.equal(manualLink?.isPaused, false)
 })
 
 test("when saved-link proof is pending, the manually paired link cannot be removed", async () => {
