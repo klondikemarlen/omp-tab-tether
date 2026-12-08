@@ -32,7 +32,9 @@ Check the add-on version in `about:addons` and the helper version with `dpkg-que
 
 Manual links belong to the individual Firefox tab. To follow a PR automatically across its overview, diff and commit views, use natural pairing below. Open commits from the PR’s **Commits** tab: a standalone `…/commit/<sha>` URL alone cannot tell Tab Tether which PR you meant.
 
-Starting with 0.9.0 of both the Firefox add-on and Linux helper, keep your paired Firefox and Ptyxis tabs open during add-on updates. You don’t need to pair them again just because the add-on updated. This does not reopen a closed tab or find a replacement terminal. Earlier versions did not save links, so after upgrading from 0.8.1, pair once more. For normal updates, use Firefox’s Add-ons Manager; the temporary preview is only for testing before Mozilla publishes a release.
+Starting with 0.9.0 of both the Firefox add-on and Linux helper, keep your paired tabs open when Firefox updates the add-on. Tab Tether restores a link only if it can verify both the original Firefox tab and the original Ptyxis terminal. For a learned link, the same OMP session must still match the public PR’s head. If a link is missing, choose **Pair with terminal** and select the terminal again. Updates never reopen a closed tab.
+
+Upgrading from 0.8.1 or earlier? Pair once more: those versions kept links only in memory. Use Firefox’s Add-ons Manager for normal updates; the temporary preview is only for testing before Mozilla publishes a release.
 
 ### Let matching tabs pair automatically
 
