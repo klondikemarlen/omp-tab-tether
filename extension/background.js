@@ -187,9 +187,10 @@ browser.runtime.onInstalled.addListener(({ reason }) => {
   // Firefox can restore a closed tab's session values on startup. Only an
   // in-process add-on upgrade may reuse its live tab IDs alongside the markers.
   if (reason === "update" && !isFirefoxStarting) {
+    const tabRevisions = new Map()
     tetherRestore = {
       attempt: null,
-      tabRevisions: new Map(),
+      tabRevisions,
     }
     retrySavedTetherRestore()
   } else {
@@ -447,23 +448,18 @@ function installSavedGraph(restore, liveTabs, savedGroups, provenTerminals) {
     const target = manualTabs.get(tab.id)
     tetherState.keepMarker(target, record.marker)
     if (record.isDisabled) disabledTabs.add(tab.id)
-    manualSequence = Math.max(manualSequence, terminalLinks.restoreTabLinks(
-      target,
-      record,
-      provenTerminals,
-    ))
+    const tabLinkOrder = terminalLinks.restoreTabLinks(target, record, provenTerminals)
+    manualSequence = Math.max(manualSequence, tabLinkOrder)
     if (matchesNatural) {
       const view = eligibleTabs.get(tab.id)
       if (!installedGroups.has(view.group)) {
         installedGroups.add(view.group)
         view.group.blocksDiscovery = savedGroup.blocksDiscovery
-        manualSequence = Math.max(manualSequence, terminalLinks.restoreGroupLinks(
-          view.group,
-          savedGroup.links,
-          provenTerminals,
-        ))
+        const groupLinkOrder = terminalLinks.restoreGroupLinks(view.group, savedGroup.links, provenTerminals)
+        manualSequence = Math.max(manualSequence, groupLinkOrder)
       }
-      manualSequence = Math.max(manualSequence, terminalLinks.restoreViewLinks(view, record))
+      const viewLinkOrder = terminalLinks.restoreViewLinks(view, record)
+      manualSequence = Math.max(manualSequence, viewLinkOrder)
     }
     for (const index of record.returningGroups) {
       const returning = savedGroups[index]

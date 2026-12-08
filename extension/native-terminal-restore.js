@@ -95,11 +95,12 @@
         if (!exchange.settle || !pendingTerminals.has(id)) return true
 
         if (typeof reverse === "boolean") {
+          const isLearned = typeof head?.repository === "string" &&
+            typeof head.branch === "string" &&
+            typeof head.sha === "string"
           provenTerminals.set(id, {
             reverse,
-            isLearned: typeof head?.repository === "string" &&
-              typeof head.branch === "string" &&
-              typeof head.sha === "string",
+            isLearned,
           })
         }
       } else {
