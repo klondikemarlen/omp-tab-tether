@@ -228,7 +228,7 @@ function saveTethers() {
 function readTetherGraph() {
   const savedGroups = []
   const groupIndexes = new Map()
-  const returningGroupsByTab = new Map()
+  const returningGroupIndexesByTab = new Map()
   for (const group of groups.values()) {
     if (!isPersistedGroup(group)) continue
 
@@ -242,12 +242,12 @@ function readTetherGraph() {
     })
     groupIndexes.set(group, index)
     if (group.returningTabId !== null) {
-      let returningGroups = returningGroupsByTab.get(group.returningTabId)
-      if (!returningGroups) {
-        returningGroups = []
-        returningGroupsByTab.set(group.returningTabId, returningGroups)
+      let returningGroupIndexes = returningGroupIndexesByTab.get(group.returningTabId)
+      if (!returningGroupIndexes) {
+        returningGroupIndexes = []
+        returningGroupIndexesByTab.set(group.returningTabId, returningGroupIndexes)
       }
-      returningGroups.push(index)
+      returningGroupIndexes.push(index)
     }
   }
 
@@ -256,10 +256,10 @@ function readTetherGraph() {
     const { tabId } = target
     const view = eligibleTabs.get(tabId)
     const groupIndex = groupIndexes.get(view?.group)
-    const returningGroups = returningGroupsByTab.get(tabId) ?? []
+    const returningGroupIndexes = returningGroupIndexesByTab.get(tabId) ?? []
     const isDisabled = disabledTabs.has(tabId)
     if (!isDisabled && !terminalLinks.hasManualLinks(target) &&
-        groupIndex === undefined && !returningGroups.length) continue
+        groupIndex === undefined && !returningGroupIndexes.length) continue
 
     const opening = commitOpenings.get(tabId)
     let commitSha
@@ -269,7 +269,7 @@ function readTetherGraph() {
       target,
       isDisabled,
       groupIndex,
-      returningGroups,
+      returningGroupIndexes,
       commitSha,
       ...links,
     })
@@ -331,7 +331,7 @@ function installSavedGraph(candidates, savedGroups, provenTerminals) {
       const viewLinkOrder = terminalLinks.restoreViewLinks(view, record)
       manualSequence = Math.max(manualSequence, viewLinkOrder)
     }
-    for (const index of record.returningGroups) {
+    for (const index of record.returningGroupIndexes) {
       const returning = savedGroups[index]
       if (firefoxContext(tab) !== returning.context) continue
 
