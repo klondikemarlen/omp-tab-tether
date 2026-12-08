@@ -4,7 +4,7 @@
 
 ## 0.9.0
 
-- Firefox add-on updates keep links that Tab Tether can still verify. Learned links also require the same OMP session and the checkout recorded when the link was learned. If a link is missing, pair the tabs manually. Links made with 0.8.1 or earlier need to be paired again once.
+- Normal Firefox add-on updates keep verified pairings between still-open tabs without changing focus. A manual reinstall starts unpaired. After upgrading from 0.8.1 or earlier, pair once more: those versions kept links only in memory.
 
 ## 0.8.1
 
