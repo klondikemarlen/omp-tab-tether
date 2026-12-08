@@ -3912,7 +3912,7 @@ test("when the helper restores a terminal without learned evidence, the add-on k
   assert.deepEqual(updated.activations, [])
 })
 
-test("when the add-on updates with a legacy helper, it skips restore and still allows manual pairing", async () => {
+test("when the helper delays saved-link proof, manual pairing works but pause and unlink wait for recovery", async () => {
   // Arrange
   const storage = {}
   const tabValues = new Map()
@@ -3924,6 +3924,7 @@ test("when the add-on updates with a legacy helper, it skips restore and still a
     tabValues,
   })
   const savedTerminal = await original.pair(2)
+  await original.toggleTether(2, false)
   await original.requestUpdate(updatedVersion)
   const savedSnapshot = structuredClone(storage)
   delete savedSnapshot.liveTetherUpdateV1
@@ -3945,36 +3946,85 @@ test("when the add-on updates with a legacy helper, it skips restore and still a
   const commandsBeforePairing = connection.sent.slice()
   const linksBeforePairing = linkIds(updated, 2)
   const pairingStarted = await updated.act(2, "pair")
+  const armCommand = connection.sent.at(-1)
+  const manualTerminal = armCommand.id
+  connection.receive.emit("paired", manualTerminal)
+  await setImmediate()
+
+  const pauseAccepted = await updated.toggleTether(2, false)
+  const afterPause = updated.getPopupState(2)
+  const resumeAccepted = await updated.toggleTether(2, true)
+  const linkPauseAccepted = await updated.toggleLink(2, manualTerminal, {
+    enabled: false,
+    kind: "manual",
+  })
+  const afterLinkPause = updated.getPopupState(2)
+  const linkResumeAccepted = await updated.toggleLink(2, manualTerminal, {
+    enabled: true,
+    kind: "manual",
+  })
+  const unlinkAccepted = await updated.unpair(2, manualTerminal)
+  const duringDelay = updated.getPopupState(2)
+  await updated.requestUpdate(laterVersion)
 
   // Assert
   assert.deepEqual(commandsBeforePairing, [])
   assert.deepEqual(linksBeforePairing, [])
   assert.equal(pairingStarted, true)
-  assert.equal(connection.sent.at(-1).type, "arm-shared")
-  const manualTerminal = connection.sent.at(-1).id
+  assert.equal(armCommand.type, "arm-shared")
   assert.notEqual(manualTerminal, savedTerminal)
-  connection.receive.emit("paired", manualTerminal)
-  await setImmediate()
+  assert.equal(pauseAccepted, false)
+  assert.equal(resumeAccepted, false)
+  assert.equal(afterPause.tetherEnabled, true)
+  assert.equal(linkPauseAccepted, false)
+  assert.equal(linkResumeAccepted, false)
+  assert.equal(afterLinkPause.links.find(({ id }) => id === manualTerminal)?.isPaused, false)
+  assert.equal(unlinkAccepted, false)
+  assert.equal(duringDelay.canEditTethers, false)
+  assert.equal(duringDelay.tetherEnabled, true)
   assert.deepEqual(linkIds(updated, 2), [manualTerminal])
-  updated.requestUpdate(laterVersion)
-  await setImmediate()
   assert.deepEqual(storage, savedSnapshot)
   assert.deepEqual(updated.reloads, [])
 
-  // If the helper was delayed rather than old, its readiness resumes verification.
+  // Act when the helper proves the previously paused tab's saved link.
   connection.receive.emit("restore-ready", groupSelectionCapability, {
     browserSession: "original-browser",
   })
   await setImmediate()
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "restore",
-    id: savedTerminal,
-  })
+  const restoreCommand = connection.sent.at(-1)
   connection.receive.emit("restored", savedTerminal, {
     reverse: true,
   })
   await setImmediate()
-  assert.deepEqual(new Set(linkIds(updated, 2)), new Set([manualTerminal, savedTerminal]))
+  const afterRecovery = updated.getPopupState(2)
+  updated.selectTab(idleTab.id)
+  connection.chooseTerminal(manualTerminal)
+  await setImmediate()
+  const activationsWhilePaused = updated.activations.slice()
+
+  const resumeAfterRecoveryAccepted = await updated.toggleTether(2, true)
+  updated.selectTab(idleTab.id)
+  connection.chooseTerminal(manualTerminal)
+  await setImmediate()
+  updated.selectTab(idleTab.id)
+  connection.chooseTerminal(savedTerminal)
+  await setImmediate()
+
+  // Assert both links route after the recovered pause is durably cleared.
+  assert.deepEqual(restoreCommand, {
+    type: "restore",
+    id: savedTerminal,
+  })
+  assert.equal(afterRecovery.canEditTethers, true)
+  assert.equal(afterRecovery.tetherEnabled, false)
+  assert.deepEqual(new Set(afterRecovery.links.map(({ id }) => id)), new Set([manualTerminal, savedTerminal]))
+  assert.deepEqual(activationsWhilePaused, [])
+  assert.equal(resumeAfterRecoveryAccepted, true)
+  assert.equal(storage.liveTethersV1.tabs.find(({ tabId }) => tabId === pairedPrTab.id)?.isDisabled, false)
+  assert.deepEqual(updated.activations, [
+    [pairedPrTab.id, activateWithoutNavigating],
+    [pairedPrTab.id, activateWithoutNavigating],
+  ])
 })
 
 test("when reopening the popup lets the helper prove its Firefox session, the staged update preserves links and pauses", async () => {

@@ -225,11 +225,6 @@ function saveTethers() {
   tetherState.save(readTetherGraph)
 }
 
-function flushSavedTethers() {
-  if (!managedTetherUpdate.canSaveLiveGraph) return false
-  return tetherState.flush()
-}
-
 function readTetherGraph() {
   const savedGroups = []
   const groupIndexes = new Map()
@@ -728,6 +723,7 @@ function getPopupState(tabId) {
     actionToken: popupActionToken(target),
     tetherEnabled: !isDisabled,
     canToggleTether,
+    canEditTethers: managedTetherUpdate.canEditTethers,
     naturalPairingEnabled,
     debugEnabled,
     debugLog: getDebugLog(),
@@ -794,12 +790,13 @@ async function runPairingAction(tabId, expectedAction, actionToken) {
 
 async function removeTerminalLink(tabId, id, actionToken, kind = "manual") {
   const target = await getPopupActionTarget(tabId, actionToken)
+  if (!managedTetherUpdate.canEditTethers) return false
   if (!isPopupActionTarget(target, actionToken)) return false
 
   if (kind === "manual") {
     if (!terminalLinks.removeManualLink(target, id)) return false
 
-    return flushSavedTethers()
+    return tetherState.flush()
   }
   if (kind !== "natural") return false
 
@@ -809,22 +806,24 @@ async function removeTerminalLink(tabId, id, actionToken, kind = "manual") {
 
   group.blocksDiscovery = true
   terminalLinks.removeNaturalLink(terminal)
-  return flushSavedTethers()
+  return tetherState.flush()
 }
 
 async function setTerminalLinkEnabled(tabId, id, actionToken, options) {
   const target = await getPopupActionTarget(tabId, actionToken)
+  if (!managedTetherUpdate.canEditTethers) return false
   if (!isPopupActionTarget(target, actionToken)) return false
 
   if (!terminalLinks.setLinkEnabled(target, id, options)) return false
 
   renderToolbar(target)
   saveTethers()
-  return flushSavedTethers()
+  return tetherState.flush()
 }
 
 async function setTetherEnabled(tabId, enabled, actionToken) {
   const target = await getPopupActionTarget(tabId, actionToken)
+  if (!managedTetherUpdate.canEditTethers) return false
   if (!isPopupActionTarget(target, actionToken)) return false
 
   const isEnabled = !disabledTabs.has(tabId)
@@ -850,7 +849,7 @@ async function setTetherEnabled(tabId, enabled, actionToken) {
   }
   renderToolbar(target)
   saveTethers()
-  return flushSavedTethers()
+  return tetherState.flush()
 }
 
 async function initializeNaturalPairing() {

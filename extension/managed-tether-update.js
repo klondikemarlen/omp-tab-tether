@@ -45,6 +45,10 @@
       return !this.#restore
     }
 
+    get canEditTethers() {
+      return this.canSaveLiveGraph && !this.#isApplyingUpdate
+    }
+
     get canRouteLiveGesture() {
       return !this.#activeRestore && !this.#isApplyingUpdate
     }
@@ -79,12 +83,13 @@
       }
 
       const version = browser.runtime.getManifest().version
+      const tabStates = new Map()
       this.#restore = {
         previousVersion,
         version,
         attempt: null,
         graph: null,
-        tabStates: new Map(),
+        tabStates,
         isDeferred: false,
       }
       this.retrySavedLinks()

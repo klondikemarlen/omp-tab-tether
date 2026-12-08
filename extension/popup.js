@@ -11,6 +11,7 @@ const pairingAction = document.getElementById("pairing-action")
 const pairingHint = document.getElementById("pairing-hint")
 const tetherAction = document.getElementById("tether-action")
 const tetherHint = document.getElementById("tether-hint")
+const defaultTetherHint = tetherHint.textContent
 const pairingFeedback = document.getElementById("pairing-feedback")
 const manualTerminalList = document.getElementById("manual-terminals")
 const naturalTerminalList = document.getElementById("natural-terminals")
@@ -227,6 +228,7 @@ function createTerminalRow(id, kind) {
 
 function updateButtonAvailability() {
   const canUseControls = Boolean(popupState) && !isChangingState
+  const canEditTethers = canUseControls && popupState.canEditTethers
   const hasPairingAction = Boolean(popupState?.action)
   const hasTetherAction = Boolean(popupState?.canToggleTether)
   const canStartPairing = popupState?.action === "pair" || popupState?.action === "add"
@@ -242,6 +244,11 @@ function updateButtonAvailability() {
   pairingHint.hidden = !canStartPairing
   tetherAction.hidden = !hasTetherAction
   tetherHint.hidden = !hasTetherAction
+  if (hasTetherAction && !popupState.canEditTethers) {
+    setText(tetherHint, "Pause, resume, and unlink are unavailable until Tab Tether finishes checking saved links.")
+  } else {
+    setText(tetherHint, defaultTetherHint)
+  }
   if (canStartPairing) {
     setAttribute(pairingAction, "aria-describedby", "pairing-hint")
   } else {
@@ -249,14 +256,14 @@ function updateButtonAvailability() {
   }
 
   pairingAction.setAttribute("aria-disabled", String(!canUseControls))
-  tetherAction.setAttribute("aria-disabled", String(!canUseControls))
+  tetherAction.setAttribute("aria-disabled", String(!canEditTethers))
   naturalPairingAction.setAttribute("aria-disabled", String(!canUseControls))
   debugAction.setAttribute("aria-disabled", String(!canUseControls))
   copyLog.setAttribute("aria-disabled", String(!canUseControls || !popupState.debugLog))
 
   for (const { pauseButton, unlinkButton } of terminalRows.values()) {
-    setAttribute(pauseButton, "aria-disabled", String(!canUseControls))
-    setAttribute(unlinkButton, "aria-disabled", String(!canUseControls))
+    setAttribute(pauseButton, "aria-disabled", String(!canEditTethers))
+    setAttribute(unlinkButton, "aria-disabled", String(!canEditTethers))
   }
 }
 
@@ -304,7 +311,7 @@ function handlePairingAction() {
 }
 
 function handleRemoveTerminalLink(terminalId, kind) {
-  if (isChangingState) return
+  if (isChangingState || !popupState?.canEditTethers) return
 
   const link = popupState?.links.find(({ id, kind: linkKind }) => id === terminalId && linkKind === kind)
   if (!link) return
@@ -325,7 +332,7 @@ function handleRemoveTerminalLink(terminalId, kind) {
 }
 
 function handleTerminalPauseAction(terminalId, kind) {
-  if (isChangingState) return
+  if (isChangingState || !popupState?.canEditTethers) return
 
   const link = popupState?.links.find(({ id, kind: linkKind }) => id === terminalId && linkKind === kind)
   if (!link) return
@@ -350,7 +357,7 @@ function handleTerminalPauseAction(terminalId, kind) {
 }
 
 function handleTetherAction() {
-  if (isChangingState || !popupState?.canToggleTether) {
+  if (isChangingState || !popupState?.canEditTethers || !popupState.canToggleTether) {
     return
   }
 
