@@ -5,6 +5,7 @@
 
   class NativeTerminalRestore {
     #capabilityId
+    #hasConnection
     #ensureConnection
     #postToHost
     #isReady = false
@@ -13,16 +14,18 @@
 
     constructor({
       capabilityId,
+      hasConnection,
       ensureConnection,
       postToHost,
     }) {
       this.#capabilityId = capabilityId
+      this.#hasConnection = hasConnection
       this.#ensureConnection = ensureConnection
       this.#postToHost = postToHost
     }
 
-    get isReady() {
-      return this.#isReady
+    get canRetryDeferredProof() {
+      return this.#isReady || !this.#hasConnection()
     }
 
     get browserSession() {
@@ -30,8 +33,14 @@
     }
 
     requestProof(terminalIds, browserSession) {
+      this.endExchange()
+      if (!this.#ensureConnection()) {
+        return Promise.resolve({
+          disposition: "interrupted",
+        })
+      }
+
       const provenTerminals = new Map()
-      if (!this.#ensureConnection()) return Promise.resolve(null)
 
       const exchange = {
         terminalIds,
@@ -39,27 +48,38 @@
         provenTerminals,
         pendingTerminals: null,
         settle: null,
+        result: null,
       }
       this.#exchange = exchange
       return new Promise((resolve) => {
         // Silence is never a completed proof, even before the first capability announcement.
-        const timeout = setTimeout(() => exchange.settle(false), restoreTimeoutMs)
-        exchange.settle = (complete = true) => {
+        const timeout = setTimeout(() => {
+          if (this.#isReady) {
+            exchange.settle("interrupted")
+          } else {
+            exchange.settle("deferred")
+          }
+        }, restoreTimeoutMs)
+        exchange.settle = (disposition) => {
           clearTimeout(timeout)
           exchange.settle = null
-          // The proof stays live until the graph owner finishes rechecking its tabs.
-          if (complete) {
-            resolve(provenTerminals)
-          } else {
-            resolve(null)
+          const result = {
+            disposition,
           }
+          if (disposition === "verified") result.provenTerminals = provenTerminals
+
+          // The proof stays live until the graph owner finishes rechecking its tabs.
+          exchange.result = result
+          resolve(result)
         }
         this.#sendRequests()
       })
     }
 
-    ownsProof(provenTerminals) {
-      return this.#exchange?.provenTerminals === provenTerminals
+    isCurrentResult(result) {
+      if (this.#exchange?.result !== result) return false
+
+      return result.disposition !== "deferred" || !this.#isReady
     }
 
     endExchange() {
@@ -68,7 +88,7 @@
 
       this.#exchange = null
       exchange.provenTerminals.clear()
-      exchange.settle?.(false)
+      exchange.settle?.("interrupted")
     }
 
     resetConnection() {
@@ -79,27 +99,34 @@
 
     handleMessage({ type, id, reverse, head, browserSession }) {
       if (id === this.#capabilityId) {
-        if (type !== "restore-ready") return false
+        if (type !== "restore-ready") return null
 
+        const reportedBrowserSession = browserSession || null
+        if (
+          reportedBrowserSession !== this.#browserSession &&
+          this.#exchange?.result?.disposition === "verified"
+        ) {
+          this.endExchange()
+        }
         this.#isReady = true
-        this.#browserSession = browserSession || null
+        this.#browserSession = reportedBrowserSession
         this.#sendRequests()
-        return true
+        return "ready"
       }
 
       const exchange = this.#exchange
-      if (!exchange?.pendingTerminals || !exchange.terminalIds.has(id)) return false
+      if (!exchange?.pendingTerminals || !exchange.terminalIds.has(id)) return null
 
       const { pendingTerminals, provenTerminals } = exchange
       if (type === "natural-forgotten") {
         const proof = provenTerminals.get(id)
         if (proof) proof.isLearned = false
-        return true
+        return "handled"
       }
       if (type === "expired" || type === "forgotten") {
         provenTerminals.delete(id)
       } else if (type === "restored") {
-        if (!exchange.settle || !pendingTerminals.has(id)) return true
+        if (!exchange.settle || !pendingTerminals.has(id)) return "handled"
 
         if (typeof reverse === "boolean") {
           const isLearned = typeof head?.repository === "string" &&
@@ -111,22 +138,27 @@
           })
         }
       } else {
-        return false
+        return null
       }
 
       pendingTerminals.delete(id)
-      if (!pendingTerminals.size) exchange.settle?.()
-      return true
+      if (!pendingTerminals.size) exchange.settle?.("verified")
+      return "handled"
     }
 
     #sendRequests() {
       const exchange = this.#exchange
-      if (!this.#isReady || !exchange?.settle || exchange.pendingTerminals) return
+      if (!this.#isReady || !exchange?.settle) return
 
       // An unclaimed ticket can survive a failed storage cleanup at startup.
       // Never query its terminal IDs in a different Firefox process.
-      if (exchange.browserSession !== this.#browserSession || !exchange.terminalIds.size) {
-        exchange.settle()
+      if (exchange.browserSession !== this.#browserSession) {
+        exchange.settle("declined")
+        return
+      }
+      if (exchange.pendingTerminals) return
+      if (!exchange.terminalIds.size) {
+        exchange.settle("verified")
         return
       }
 

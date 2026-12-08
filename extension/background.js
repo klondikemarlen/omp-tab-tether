@@ -117,6 +117,7 @@ const debugEntries = []
 const tetherState = new globalThis.TetherState()
 const nativeTerminalRestore = new globalThis.NativeTerminalRestore({
   capabilityId: groupSelectionCapability,
+  hasConnection: () => Boolean(port),
   ensureConnection: () => Boolean(port) || connectHost(),
   postToHost,
 })
@@ -374,7 +375,7 @@ function pendingRestoreTabReads(tabStates) {
 
 function retrySavedTetherRestore() {
   if (restoreAwaitingCapability) {
-    if (port && !nativeTerminalRestore.isReady) return
+    if (!nativeTerminalRestore.canRetryDeferredProof) return
     tetherRestore = restoreAwaitingCapability
     restoreAwaitingCapability = null
   }
@@ -437,23 +438,22 @@ async function restoreSavedTethers(restore) {
       return
     }
 
-    const provenTerminals = await nativeTerminalRestore.requestProof(terminalIds, restore.graph.browserSession)
+    const proof = await nativeTerminalRestore.requestProof(terminalIds, restore.graph.browserSession)
     if (tetherRestore !== restore) return
-    if (!provenTerminals) {
-      if (port && !nativeTerminalRestore.isReady) {
-        // Older helpers still support manual pairing. Hold the claimed graph
-        // until a helper actually becomes ready to verify it.
-        restoreAwaitingCapability = restore
-        tetherRestore = null
-        restore.attempt = null
-        nativeTerminalRestore.endExchange()
-        renderAllToolbars()
-      }
+    if (proof.disposition === "interrupted") return
+    if (!nativeTerminalRestore.isCurrentResult(proof)) return
+
+    if (proof.disposition === "deferred") {
+      // Older helpers still support manual pairing. Hold the claimed graph
+      // until a helper actually becomes ready to verify it.
+      restoreAwaitingCapability = restore
+      tetherRestore = null
+      restore.attempt = null
+      nativeTerminalRestore.endExchange()
+      renderAllToolbars()
       return
     }
-
-    if (!nativeTerminalRestore.ownsProof(provenTerminals)) return
-    if (nativeTerminalRestore.browserSession !== restore.graph.browserSession) {
+    if (proof.disposition === "declined") {
       didFinish = true
       return
     }
@@ -467,9 +467,9 @@ async function restoreSavedTethers(restore) {
       await reads
     }
     if (tetherRestore !== restore) return
-    if (!nativeTerminalRestore.ownsProof(provenTerminals)) return
+    if (!nativeTerminalRestore.isCurrentResult(proof)) return
 
-    installSavedGraph(candidates, savedGroups, provenTerminals)
+    installSavedGraph(candidates, savedGroups, proof.provenTerminals)
     didFinish = true
   } catch {
     recordDebugEvent("Could not recover saved tethers after the Firefox add-on updated.")
@@ -959,7 +959,7 @@ async function runPairingAction(tabId, expectedAction, actionToken) {
   if (!expectedAction) return false
   if (isApplyingUpdate) return false
 
-  if (tetherRestore || (restoreAwaitingCapability && !port)) {
+  if (tetherRestore || (restoreAwaitingCapability && nativeTerminalRestore.canRetryDeferredProof)) {
     const current = manualTabs.get(tabId)
     if (!isPopupActionTarget(current, actionToken)) return false
     if (getPairingState(tabId, current).action !== expectedAction) return false
@@ -1496,8 +1496,9 @@ function resetConnection() {
 
 function handleHostMessage(message) {
   if (typeof message?.id !== "string") return
-  if (nativeTerminalRestore.handleMessage(message)) {
-    if (restoreAwaitingCapability && nativeTerminalRestore.isReady) retrySavedTetherRestore()
+  const restoreEvent = nativeTerminalRestore.handleMessage(message)
+  if (restoreEvent) {
+    if (restoreEvent === "ready" && restoreAwaitingCapability) retrySavedTetherRestore()
     return
   }
 
