@@ -3557,6 +3557,83 @@ test("when a marked tab moves to another Firefox window during restore verificat
   assert.equal(updated.focusedWindowId, 10)
 })
 
+test("when a sibling marker read fails during restore, retry waits for the moving tab's pending read", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const movingTab = prTab(2, nonPr)
+  const siblingTab = prTab(3, nonPr)
+  const otherWindowTab = prTab(4, nonPr, 20)
+  const tabs = [idleTab, movingTab, siblingTab, otherWindowTab]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  const movingTerminal = await original.pair(2)
+  const siblingTerminal = await original.pair(3)
+  await original.requestUpdate(updatedVersion)
+
+  const delayedMarkerRead = Promise.withResolvers()
+  const pausedTabValueReads = new Map([[2, delayedMarkerRead.promise]])
+  const failedTabValueReads = new Set([3])
+
+  // The moving tab has already been looked up in the old window when its marker read pauses.
+  const updated = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    pausedTabValueReads,
+    failedTabValueReads,
+    installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
+  })
+  updated.move(2, 20)
+  pausedTabValueReads.delete(2)
+  failedTabValueReads.clear()
+  const earlyRetry = updated.act(3, "pair")
+  await setImmediate()
+  const connectionsBeforeDrain = updated.connections.length
+  delayedMarkerRead.resolve()
+
+  assert.equal(connectionsBeforeDrain, 0)
+  assert.equal(await earlyRetry, false)
+
+  // A fresh gesture can now verify the original claim using the current window.
+  const retry = updated.act(3, "pair")
+  await setImmediate()
+  const [connection] = updated.connections
+  connection.receive.emit("restored", movingTerminal, {
+    reverse: true,
+  })
+  connection.receive.emit("restored", siblingTerminal, {
+    reverse: true,
+  })
+
+  // Assert that recovery does not consume a new handoff or select anything.
+  assert.equal(await retry, false)
+  assert.deepEqual(updated.storageRemovals, ["liveTetherUpdateV1"])
+  assert.deepEqual(connection.sent, [
+    {
+      type: "restore",
+      id: movingTerminal,
+    },
+    {
+      type: "restore",
+      id: siblingTerminal,
+    },
+  ])
+  assert.deepEqual(linkIds(updated, 2), [movingTerminal])
+  assert.deepEqual(linkIds(updated, 3), [siblingTerminal])
+  assert.deepEqual(updated.activations, [])
+  assert.equal(updated.focusedWindowId, 10)
+
+  // The first terminal gesture routes to the relocated tab, not its old window.
+  connection.chooseTerminal(movingTerminal)
+  await setImmediate()
+  assert.deepEqual(updated.activations, [[2, activateWithoutNavigating]])
+})
+
 test("when a tab closes during restore verification, a delayed reply cannot restore it or link its replacement", async () => {
   // Arrange
   const storage = {}
@@ -4435,6 +4512,7 @@ async function openFirefox(tabList, {
   failedStorageReads = new Set(),
   failedStorageRemovals = new Set(),
   failedTabValueReads,
+  pausedTabValueReads,
   fetchPullRequest,
   supportsLearning = true,
   supportsSharedArming = true,
@@ -4618,6 +4696,9 @@ async function openFirefox(tabList, {
         values.set(key, structuredClone(value))
       },
       async getTabValue(tabId, key) {
+        const pausedRead = pausedTabValueReads?.get(tabId)
+        if (pausedRead) await pausedRead
+
         if (failedTabValueReads?.has(tabId)) throw new Error("Tab value read failed")
         return tabValues.get(tabId)?.get(key)
       },

@@ -350,14 +350,16 @@ async function readRestoreTab(state) {
     return
   }
 
-  state.checkedRevision = state.revision
+  const revision = state.revision
+  state.checkedRevision = revision
   state.tab = null
   if (state.isInvalidated) return
 
   try {
-    state.tab = await tetherState.readTab(state.record)
+    const tab = await tetherState.readTab(state.record)
+    if (state.revision === revision) state.tab = tab
   } catch (error) {
-    if (state.checkedRevision === state.revision) throw error
+    if (state.revision === revision) throw error
   }
 }
 
@@ -369,8 +371,13 @@ function pendingRestoreTabReads(tabStates) {
     reads ??= []
     reads.push(readRestoreTab(state))
   }
-  if (reads) return Promise.all(reads)
-  return null
+  if (!reads) return null
+
+  return Promise.all(reads).catch(async (error) => {
+    // Keep the attempt in charge of its tab states until every read finishes.
+    await Promise.allSettled(reads)
+    throw error
+  })
 }
 
 function retrySavedTetherRestore() {
