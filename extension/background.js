@@ -136,7 +136,6 @@ let isGroupSelectionReady = false
 let isSharedArmingReady = false
 let tetherRestore = null
 let isFirefoxStarting = false
-let savedTethersRestore
 let isApplyingUpdate = false
 let terminalSelectionTarget = null
 let discovery = null
@@ -187,7 +186,11 @@ browser.runtime.onInstalled.addListener(({ reason }) => {
   // Firefox can restore a closed tab's session values on startup. Only an
   // in-process add-on upgrade may reuse its live tab IDs alongside the markers.
   if (reason === "update" && !isFirefoxStarting) {
-    savedTethersRestore = restoreSavedTethers()
+    tetherRestore = {
+      attempt: null,
+      tabRevisions: new Map(),
+    }
+    retrySavedTetherRestore()
   } else {
     discardSavedTethers()
   }
@@ -210,14 +213,18 @@ const naturalPairingInitialized = initializeNaturalPairing()
 initializeToolbar()
 
 async function applyAvailableUpdate() {
+  if (isApplyingUpdate) return
+
   isApplyingUpdate = true
   selectionVersion += 1
   try {
-    await savedTethersRestore
-    saveTethers()
-    if (await tetherState.flush()) {
-      await browser.runtime.reload()
-      return
+    await retrySavedTetherRestore()
+    if (!tetherRestore) {
+      saveTethers()
+      if (await tetherState.flush()) {
+        await browser.runtime.reload()
+        return
+      }
     }
   } catch {
     // Firefox can also reject the reload itself.
@@ -276,13 +283,14 @@ function readTetherGraph() {
     const opening = commitOpenings.get(tabId)
     let commitSha
     if (groupIndex !== undefined && opening?.isVerified) commitSha = opening.commit.sha
+    const links = terminalLinks.saveTabLinks(target, view)
     tabs.push({
       target,
       isDisabled,
       groupIndex,
       returningGroups,
       commitSha,
-      ...terminalLinks.saveTabLinks(target, view),
+      ...links,
     })
   }
   return {
@@ -314,17 +322,26 @@ async function readRestoreTab(restore, record) {
   }
 }
 
-async function restoreSavedTethers() {
-  const restore = {
-    tabRevisions: new Map(),
-  }
-  tetherRestore = restore
+function retrySavedTetherRestore() {
+  const restore = tetherRestore
+  if (!restore) return
+
+  restore.attempt ??= restoreSavedTethers(restore)
+  return restore.attempt
+}
+
+async function restoreSavedTethers(restore) {
   activationVersion += 1
   pendingNewTabSelection = null
 
+  let didRestore = false
   try {
     const { tabs, groups: savedGroups } = await tetherState.read()
-    if (!tabs.length || tetherRestore !== restore) return
+    if (tetherRestore !== restore) return
+    if (!tabs.length) {
+      didRestore = true
+      return
+    }
 
     for (const { tabId } of tabs) restore.tabRevisions.set(tabId, 0)
     const checkedTabs = await Promise.all(tabs.map((record) => readRestoreTab(restore, record)))
@@ -350,14 +367,21 @@ async function restoreSavedTethers() {
 
       return readRestoreTab(restore, candidate.record)
     }))
-    if (tetherRestore === restore) installSavedGraph(restore, liveTabs, savedGroups, provenTerminals)
+    if (tetherRestore !== restore) return
+
+    installSavedGraph(restore, liveTabs, savedGroups, provenTerminals)
+    didRestore = true
   } catch {
     recordDebugEvent("Could not recover saved tethers after the Firefox add-on updated.")
   } finally {
     if (tetherRestore === restore) {
       nativeTerminalRestore.endExchange()
-      tetherRestore = null
-      saveTethers()
+      restore.attempt = null
+      // Keep saves blocked until the previous graph has been accounted for.
+      if (didRestore) {
+        tetherRestore = null
+        saveTethers()
+      }
       renderAllToolbars()
     }
   }
@@ -383,8 +407,9 @@ function installSavedGraph(restore, liveTabs, savedGroups, provenTerminals) {
     const savedGroup = savedGroups[record.groupIndex]
     const matchesNatural = matchesSavedNaturalView(tab, record, savedGroup)
     if (matchesNatural && record.commitSha) {
+      const commit = standaloneCommitFromUrl(tab.url)
       commitOpenings.set(tab.id, {
-        commit: standaloneCommitFromUrl(tab.url),
+        commit,
         pullRequest: savedGroup.pullRequest,
         context: savedGroup.context,
         isVerified: true,
