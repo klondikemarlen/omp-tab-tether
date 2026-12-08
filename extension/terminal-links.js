@@ -62,9 +62,11 @@
 
     saveTabLinks(target, view) {
       const { manualLinks, pausedNaturalLinks } = this.#tabEdges.get(target)
-      const manualLinkRecords = Array.from(manualLinks.values(), ({ terminal, ...edge }) => ({
-        id: terminal.id,
-        ...edge,
+      const manualLinkRecords = Array.from(manualLinks.values(), (link) => ({
+        id: link.terminal.id,
+        isPaused: link.isPaused,
+        firefoxSelectionOrder: link.firefoxSelectionOrder,
+        terminalSelectionOrder: link.terminalSelectionOrder,
       }))
       const pausedNaturalLinkIds = [...pausedNaturalLinks]
       const naturalViewOrder = this.#naturalViewOrders.get(view) ?? 0

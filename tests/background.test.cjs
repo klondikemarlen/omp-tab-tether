@@ -3858,21 +3858,29 @@ test("when an update reads a different graph from the same version, the managed 
   await original.pair(2)
   const ordinaryGraph = structuredClone(storage.liveTethersV1)
   await original.requestUpdate(updatedVersion)
-  const interruptedStorage = original.reloads[0]
-  interruptedStorage.liveTethersV1 = ordinaryGraph
+  const stagedStorage = original.reloads[0]
+  const otherUpdateGraph = {
+    ...ordinaryGraph,
+    updateId: "different-managed-update",
+  }
 
-  // Act
-  const updated = await openFirefox(tabs, {
-    storage: interruptedStorage,
-    tabValues,
-    installReason: "update",
-    previousVersion: manifest.version,
-    version: updatedVersion,
-  })
+  for (const graph of [ordinaryGraph, otherUpdateGraph]) {
+    const interruptedStorage = structuredClone(stagedStorage)
+    interruptedStorage.liveTethersV1 = graph
 
-  // Assert
-  assert.deepEqual(updated.connections, [])
-  assert.deepEqual(linkIds(updated, 2), [])
+    // Act
+    const updated = await openFirefox(tabs, {
+      storage: interruptedStorage,
+      tabValues,
+      installReason: "update",
+      previousVersion: manifest.version,
+      version: updatedVersion,
+    })
+
+    // Assert
+    assert.deepEqual(updated.connections, [])
+    assert.deepEqual(linkIds(updated, 2), [])
+  }
 })
 
 test("when the helper restores a terminal without learned evidence, the add-on keeps only the surviving direct link", async () => {
