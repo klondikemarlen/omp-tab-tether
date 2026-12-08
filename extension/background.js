@@ -360,6 +360,7 @@ async function restoreSavedTethers(restore) {
     }
 
     const provenTerminals = await nativeTerminalRestore.requestProof(terminalIds)
+    if (!provenTerminals) return
     if (tetherRestore !== restore) return
 
     const liveTabs = await Promise.all(checkedTabs.map((candidate) => {
@@ -368,6 +369,7 @@ async function restoreSavedTethers(restore) {
       return readRestoreTab(restore, candidate.record)
     }))
     if (tetherRestore !== restore) return
+    if (terminalIds.size && !nativeTerminalRestore.ownsProof(provenTerminals)) return
 
     installSavedGraph(restore, liveTabs, savedGroups, provenTerminals)
     didRestore = true

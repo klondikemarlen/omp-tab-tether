@@ -77,10 +77,13 @@
     }
 
     saveGroupLinks(group) {
-      return Array.from(group.links.values(), (terminal) => ({
-        id: terminal.id,
-        order: this.#terminalEdges.get(terminal).naturalSelectionOrder,
-      }))
+      return Array.from(group.links.values(), (terminal) => {
+        const { naturalSelectionOrder } = this.#terminalEdges.get(terminal)
+        return {
+          id: terminal.id,
+          order: naturalSelectionOrder,
+        }
+      })
     }
 
     restoreTabLinks(target, record, provenTerminals) {

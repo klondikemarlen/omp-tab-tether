@@ -3447,18 +3447,99 @@ test("when the add-on updates with a legacy helper, it skips restore and still a
     installReason: "update",
   })
   const [connection] = updated.connections
-  const commandsBeforePairing = connection.sent.length
 
   updated.advanceTime(30_000)
   await setImmediate()
+  const commandsBeforePairing = connection.sent.slice()
   const linksBeforePairing = linkIds(updated, 2)
   const pairingStarted = await updated.act(2, "pair")
 
   // Assert
-  assert.equal(commandsBeforePairing, 0)
+  assert.deepEqual(commandsBeforePairing, [])
   assert.deepEqual(linksBeforePairing, [])
   assert.equal(pairingStarted, true)
   assert.equal(connection.sent.at(-1).type, "arm-shared")
+})
+
+test("when the native connection fails or drops during restore, a later connection can recover the same links", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const tabs = [
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+  ]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  const terminal = await original.pair(2)
+  const savedSnapshot = structuredClone(storage)
+  const nativeHost = {
+    available: false,
+  }
+
+  // Act
+  const updated = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    nativeHost,
+    installReason: "update",
+  })
+  updated.requestUpdate()
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(storage, savedSnapshot)
+  assert.deepEqual(updated.connections, [])
+  assert.deepEqual(updated.reloads, [])
+
+  nativeHost.available = true
+  updated.requestUpdate()
+  await setImmediate()
+  const [interrupted] = updated.connections
+  assert.deepEqual(interrupted.sent, [
+    {
+      type: "restore",
+      id: terminal,
+    },
+  ])
+  interrupted.onDisconnect.emit()
+  await setImmediate()
+  assert.deepEqual(storage, savedSnapshot)
+  assert.deepEqual(updated.reloads, [])
+
+  updated.requestUpdate()
+  await setImmediate()
+  const healthy = updated.connections.at(-1)
+  assert.notEqual(healthy, interrupted)
+  updated.advanceTime(30_000)
+  await setImmediate()
+  assert.deepEqual(storage, savedSnapshot)
+  assert.deepEqual(updated.reloads, [])
+
+  updated.requestUpdate()
+  await setImmediate()
+  healthy.receive.emit("restored", terminal, {
+    reverse: true,
+  })
+  await setImmediate()
+  assert.equal(updated.reloads.length, 1)
+  assert.deepEqual(linkIds(updated, 2), [terminal])
+
+  const reloaded = await openFirefox(tabs, {
+    storage: updated.reloads[0],
+    tabValues,
+    installReason: "update",
+  })
+  const [reconnected] = reloaded.connections
+  reconnected.receive.emit("restored", terminal, {
+    reverse: true,
+  })
+  await setImmediate()
+  reconnected.chooseTerminal(terminal)
+  await setImmediate()
+  assert.deepEqual(reloaded.activations, [[2, activateWithoutNavigating]])
 })
 
 test("when an update arrives during an unlink, the add-on waits to reload and does not restore the removed link", async () => {
@@ -3798,6 +3879,7 @@ function prTab(id, url, windowId = 10) {
 
 async function openFirefox(tabList, {
   sendError,
+  nativeHost,
   storage = {},
   failedStorageReads = new Set(),
   failedTabValueReads,
@@ -3859,6 +3941,8 @@ async function openFirefox(tabList, {
         reloads.push(structuredClone(storage))
       },
       connectNative(name) {
+        if (nativeHost?.available === false) throw new Error("Native host unavailable")
+
         const onMessage = extensionEvent()
         const onDisconnect = extensionEvent()
         const sent = []

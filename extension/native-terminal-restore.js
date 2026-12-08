@@ -22,9 +22,8 @@
 
     requestProof(terminalIds) {
       const provenTerminals = new Map()
-      if (!terminalIds.size || !this.#ensureConnection()) {
-        return Promise.resolve(provenTerminals)
-      }
+      if (!terminalIds.size) return Promise.resolve(provenTerminals)
+      if (!this.#ensureConnection()) return Promise.resolve(null)
 
       const exchange = {
         terminalIds,
@@ -34,15 +33,25 @@
       }
       this.#exchange = exchange
       return new Promise((resolve) => {
-        const timeout = setTimeout(() => exchange.settle(), restoreTimeoutMs)
-        exchange.settle = () => {
+        // A connected legacy host never advertises restore. Once requests have
+        // been sent, silence is not evidence that the missing links expired.
+        const timeout = setTimeout(() => exchange.settle(!this.#isReady), restoreTimeoutMs)
+        exchange.settle = (complete = true) => {
           clearTimeout(timeout)
           exchange.settle = null
           // The proof stays live until the graph owner finishes rechecking its tabs.
-          resolve(provenTerminals)
+          if (complete) {
+            resolve(provenTerminals)
+          } else {
+            resolve(null)
+          }
         }
         this.#sendRequests()
       })
+    }
+
+    ownsProof(provenTerminals) {
+      return this.#exchange?.provenTerminals === provenTerminals
     }
 
     endExchange() {
@@ -51,7 +60,7 @@
 
       this.#exchange = null
       exchange.provenTerminals.clear()
-      exchange.settle?.()
+      exchange.settle?.(false)
     }
 
     resetConnection() {
