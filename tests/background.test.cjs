@@ -3113,6 +3113,7 @@ test("when the add-on updates with shared manual links, it restores the links, p
   connection.receive.emit("restored", alternate, {
     reverse: true,
   })
+  await setImmediate()
   const linksBeforeVerification = linkIds(updated, 2)
   connection.receive.emit("restored", shared, {
     reverse: true,
@@ -3501,6 +3502,61 @@ test("when an update arrives during an unlink, the add-on waits to reload and do
   assert.deepEqual(linkIds(updated, 3), [shared])
 })
 
+test("when saving a shared unlink fails, the add-on refuses to reload until it can save the removal", async () => {
+  // Arrange
+  const tabValues = new Map()
+  const tabs = [
+    prTab(1, nonPr),
+    prTab(2, firstPr),
+    prTab(3, secondPr),
+  ]
+  const original = await openFirefox(tabs, {
+    tabValues,
+  })
+  const shared = await original.pair(2)
+  await original.pair(3, shared)
+  const restoreStorageWrites = original.rejectStorageWrites()
+
+  try {
+    // Act
+    const unlinkResult = await original.unpair(2, shared)
+    original.requestUpdate()
+    await setImmediate()
+
+    // Assert
+    assert.equal(unlinkResult, false)
+    assert.equal(original.reloads.length, 0)
+  } finally {
+    restoreStorageWrites()
+  }
+
+  // Act after storage recovers, without repeating the unlink.
+  original.requestUpdate()
+  await setImmediate()
+
+  // Assert that the healthy update actually reloaded.
+  assert.equal(original.reloads.length, 1)
+
+  // Act on the snapshot Firefox had at reload.
+  const updated = await openFirefox(tabs, {
+    storage: original.reloads[0],
+    tabValues,
+    installReason: "update",
+  })
+  const [connection] = updated.connections
+  connection.receive.emit("restored", shared, {
+    reverse: true,
+  })
+  await setImmediate()
+  connection.chooseTerminal(shared)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(linkIds(updated, 2), [])
+  assert.deepEqual(linkIds(updated, 3), [shared])
+  assert.deepEqual(updated.activations, [[3, activateWithoutNavigating]])
+})
+
 function challengeVisit(connection, { id, head, visit }) {
   connection.receive.emit("confirm", id, {
     head,
@@ -3572,6 +3628,7 @@ async function openFirefox(tabList, {
   const pendingTimers = new Map()
   const reloads = []
   let pausedStorageWrite
+  let rejectStorageWrites = false
   const requests = []
   const onPermissionAdded = extensionEvent()
   const onPermissionRemoved = extensionEvent()
@@ -3683,6 +3740,8 @@ async function openFirefox(tabList, {
         },
         async set(values) {
           await pausedStorageWrite
+          if (rejectStorageWrites) throw new Error("Storage write failed")
+
           Object.assign(storage, structuredClone(values))
         },
         async remove(key) {
@@ -3884,6 +3943,12 @@ async function openFirefox(tabList, {
       return () => {
         pausedStorageWrite = null
         resolve()
+      }
+    },
+    rejectStorageWrites() {
+      rejectStorageWrites = true
+      return () => {
+        rejectStorageWrites = false
       }
     },
     focusWindow,
