@@ -22,6 +22,8 @@ const firstHeadSha = "a".repeat(40)
 const secondHeadSha = "b".repeat(40)
 const nonPr = "https://github.com/owner/project/issues/12"
 const groupSelectionCapability = "00000000-0000-4000-8000-000000000000"
+const updatedVersion = "90.0"
+const laterVersion = "91.0"
 const activateWithoutNavigating = {
   active: true,
 }
@@ -3105,10 +3107,13 @@ test("when the add-on updates with shared manual links, it restores the links, p
   original.selectTab(1)
 
   // Act
+  await original.requestUpdate(updatedVersion)
   const updated = await openFirefox(tabs, {
-    storage,
+    storage: original.reloads[0],
     tabValues,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
   const [connection] = updated.connections
   connection.receive.emit("selected", shared)
@@ -3192,11 +3197,14 @@ test("when the add-on updates with verified learned links, it restores sibling P
   original.selectTab(1)
 
   // Act
+  await original.requestUpdate(updatedVersion)
   const liveTabs = Array.from(original.tabs.values())
   const updated = await openFirefox(liveTabs, {
     storage,
     tabValues,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
   const [connection] = updated.connections
   connection.receive.emit("restored", learned, {
@@ -3239,11 +3247,14 @@ test("when the add-on updates after a user opts out of a PR, returning to the PR
   await setImmediate()
 
   // Act
+  await original.requestUpdate(updatedVersion)
   const liveTabs = Array.from(original.tabs.values())
   const updated = await openFirefox(liveTabs, {
     storage,
     tabValues,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
   updated.navigate(2, firstPr)
   updated.selectTab(2)
@@ -3274,6 +3285,7 @@ test("when an add-on update encounters replaced tabs, private tabs or expired te
   await original.unpair(3, shared)
   const expired = await original.pair(4)
   await original.pair(5)
+  await original.requestUpdate(updatedVersion)
   const privateValues = structuredClone(tabValues.get(5))
   const reopenedValues = tabValues.get(2)
   tabValues.delete(2)
@@ -3303,6 +3315,8 @@ test("when an add-on update encounters replaced tabs, private tabs or expired te
     storage,
     tabValues,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
   const [connection] = updated.connections
   const restoreCommands = connection.sent.slice()
@@ -3340,10 +3354,13 @@ test("when a tab closes during restore verification, a delayed reply cannot rest
   const terminal = await original.pair(2)
 
   // Act
+  await original.requestUpdate(updatedVersion)
   const updated = await openFirefox(tabs, {
     storage,
     tabValues,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
   const [connection] = updated.connections
   const resumeLookup = updated.pauseLookup(2)
@@ -3376,6 +3393,7 @@ test("when Firefox starts a new process, a later add-on update cannot reuse the 
     tabValues,
   })
   await original.pair(2)
+  await original.requestUpdate(updatedVersion)
 
   // Act
   const restarted = await openFirefox(tabs, {
@@ -3388,10 +3406,157 @@ test("when Firefox starts a new process, a later add-on update cannot reuse the 
     storage,
     tabValues,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
 
   // Assert
   assert.deepEqual(restarted.connections, [])
+  assert.deepEqual(updated.connections, [])
+  assert.deepEqual(linkIds(updated, 2), [])
+})
+
+test("a direct replacement cannot restore a previous Firefox session after startup storage removal fails", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const pairedPrTab = prTab(2, firstPr)
+  const tabs = [idleTab, pairedPrTab]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  const terminal = await original.pair(2)
+  const savedSnapshot = structuredClone(storage)
+  const originalTabValues = structuredClone(tabValues)
+  const failedStorageRemovals = new Set(["liveTethersV1"])
+  const restarted = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    failedStorageRemovals,
+    firefoxStartup: true,
+  })
+  failedStorageRemovals.clear()
+
+  // Act
+  const replacement = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
+  })
+  for (const connection of replacement.connections) {
+    connection.receive.emit("restored", terminal, {
+      reverse: true,
+    })
+  }
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(restarted.storageRemovals, [["liveTethersV1", "liveTetherUpdateV1"]])
+  assert.deepEqual(storage, savedSnapshot)
+  assert.deepEqual(tabValues, originalTabValues)
+  assert.deepEqual(replacement.connections, [])
+  assert.deepEqual(linkIds(replacement, 2), [])
+  assert.deepEqual(replacement.activations, [])
+})
+
+test("a managed handoff does not authorize a different Firefox version transition", async () => {
+  // Arrange
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const pairedPrTab = prTab(2, firstPr)
+  const tabs = [idleTab, pairedPrTab]
+  const original = await openFirefox(tabs, {
+    tabValues,
+  })
+  await original.pair(2)
+  await original.requestUpdate(updatedVersion)
+
+  for (const [previousVersion, version] of [
+    [manifest.version, laterVersion],
+    ["89.0", updatedVersion],
+  ]) {
+    // Act
+    const replacement = await openFirefox(tabs, {
+      storage: structuredClone(original.reloads[0]),
+      tabValues,
+      installReason: "update",
+      previousVersion,
+      version,
+    })
+
+    // Assert
+    assert.deepEqual(replacement.connections, [])
+    assert.deepEqual(linkIds(replacement, 2), [])
+  }
+})
+
+test("a claimed graph cannot be replayed by a later load of the same version transition", async () => {
+  // Arrange
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const pairedPrTab = prTab(2, firstPr)
+  const tabs = [idleTab, pairedPrTab]
+  const original = await openFirefox(tabs, {
+    tabValues,
+  })
+  const terminal = await original.pair(2)
+  await original.requestUpdate(updatedVersion)
+  const storage = original.reloads[0]
+  const incoming = {
+    storage,
+    tabValues,
+    installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
+  }
+  const updated = await openFirefox(tabs, incoming)
+  const [connection] = updated.connections
+  assert.deepEqual(connection.sent, [
+    {
+      type: "restore",
+      id: terminal,
+    },
+  ])
+
+  // Act while the first claimant still has the graph and native proof is pending.
+  const replay = await openFirefox(tabs, incoming)
+
+  // Assert
+  assert.deepEqual(replay.connections, [])
+  assert.deepEqual(linkIds(replay, 2), [])
+})
+
+test("a managed handoff cannot authorize a different graph from the same version", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const pairedPrTab = prTab(2, firstPr)
+  const tabs = [idleTab, pairedPrTab]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  await original.pair(2)
+  const ordinaryGraph = structuredClone(storage.liveTethersV1)
+  await original.requestUpdate(updatedVersion)
+  const interruptedStorage = original.reloads[0]
+  interruptedStorage.liveTethersV1 = ordinaryGraph
+
+  // Act
+  const updated = await openFirefox(tabs, {
+    storage: interruptedStorage,
+    tabValues,
+    installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
+  })
+
+  // Assert
   assert.deepEqual(updated.connections, [])
   assert.deepEqual(linkIds(updated, 2), [])
 })
@@ -3413,10 +3578,13 @@ test("when the helper restores a terminal without learned evidence, the add-on k
   await original.pair(2, learned)
 
   // Act
+  await original.requestUpdate(updatedVersion)
   const updated = await openFirefox(tabs, {
     storage,
     tabValues,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
   updated.connections[0].receive.emit("restored", learned, {
     reverse: true,
@@ -3442,7 +3610,9 @@ test("when the add-on updates with a legacy helper, it skips restore and still a
     tabValues,
   })
   const savedTerminal = await original.pair(2)
+  await original.requestUpdate(updatedVersion)
   const savedSnapshot = structuredClone(storage)
+  delete savedSnapshot.liveTetherUpdateV1
 
   // Act
   const updated = await openFirefox(tabs, {
@@ -3451,6 +3621,8 @@ test("when the add-on updates with a legacy helper, it skips restore and still a
     idPrefix: "updated",
     supportsRestore: false,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
   const [connection] = updated.connections
 
@@ -3470,7 +3642,7 @@ test("when the add-on updates with a legacy helper, it skips restore and still a
   connection.receive.emit("paired", manualTerminal)
   await setImmediate()
   assert.deepEqual(linkIds(updated, 2), [manualTerminal])
-  updated.requestUpdate()
+  updated.requestUpdate(laterVersion)
   await setImmediate()
   assert.deepEqual(storage, savedSnapshot)
   assert.deepEqual(updated.reloads, [])
@@ -3501,7 +3673,9 @@ test("when the native connection fails or drops during restore, a later connecti
     tabValues,
   })
   const terminal = await original.pair(2)
+  await original.requestUpdate(updatedVersion)
   const savedSnapshot = structuredClone(storage)
+  delete savedSnapshot.liveTetherUpdateV1
   const nativeHost = {
     available: false,
   }
@@ -3512,8 +3686,10 @@ test("when the native connection fails or drops during restore, a later connecti
     tabValues,
     nativeHost,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
-  updated.requestUpdate()
+  updated.requestUpdate(laterVersion)
   await setImmediate()
 
   // Assert
@@ -3537,7 +3713,7 @@ test("when the native connection fails or drops during restore, a later connecti
   assert.deepEqual(storage, savedSnapshot)
   assert.deepEqual(updated.reloads, [])
 
-  updated.requestUpdate()
+  updated.requestUpdate(laterVersion)
   await setImmediate()
   const healthy = updated.connections.at(-1)
   assert.notEqual(healthy, interrupted)
@@ -3546,7 +3722,7 @@ test("when the native connection fails or drops during restore, a later connecti
   assert.deepEqual(storage, savedSnapshot)
   assert.deepEqual(updated.reloads, [])
 
-  updated.requestUpdate()
+  updated.requestUpdate(laterVersion)
   await setImmediate()
   healthy.receive.emit("restored", terminal, {
     reverse: true,
@@ -3559,6 +3735,8 @@ test("when the native connection fails or drops during restore, a later connecti
     storage: updated.reloads[0],
     tabValues,
     installReason: "update",
+    previousVersion: updatedVersion,
+    version: laterVersion,
   })
   const [reconnected] = reloaded.connections
   reconnected.receive.emit("restored", terminal, {
@@ -3589,7 +3767,7 @@ test("when an update arrives during an unlink, the add-on waits to reload and do
   await setImmediate()
 
   // Act
-  original.requestUpdate()
+  original.requestUpdate(updatedVersion)
   await setImmediate()
   const reloadsBeforeUnlink = original.reloads.length
   finishWrite()
@@ -3601,6 +3779,8 @@ test("when an update arrives during an unlink, the add-on waits to reload and do
     storage: original.reloads[0],
     tabValues,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
   updated.connections[0].receive.emit("restored", shared, {
     reverse: true,
@@ -3631,7 +3811,7 @@ test("when saving a shared unlink fails, the add-on refuses to reload until it c
   try {
     // Act
     const unlinkResult = await original.unpair(2, shared)
-    original.requestUpdate()
+    original.requestUpdate(updatedVersion)
     await setImmediate()
 
     // Assert
@@ -3642,7 +3822,7 @@ test("when saving a shared unlink fails, the add-on refuses to reload until it c
   }
 
   // Act after storage recovers, without repeating the unlink.
-  original.requestUpdate()
+  original.requestUpdate(updatedVersion)
   await setImmediate()
 
   // Assert that the healthy update actually reloaded.
@@ -3653,6 +3833,8 @@ test("when saving a shared unlink fails, the add-on refuses to reload until it c
     storage: original.reloads[0],
     tabValues,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
   const [connection] = updated.connections
   connection.receive.emit("restored", shared, {
@@ -3686,7 +3868,7 @@ test("when saving a live tab marker fails, the add-on waits to update until it c
 
   // Act while Firefox cannot save the marker.
   await original.pair(3, shared)
-  original.requestUpdate()
+  original.requestUpdate(updatedVersion)
   await setImmediate()
 
   // Assert that the failure preserves the live link and previously saved graph.
@@ -3696,13 +3878,15 @@ test("when saving a live tab marker fails, the add-on waits to update until it c
 
   // Act after Firefox can save the marker again, without pairing again.
   allowTabValueWrites()
-  original.requestUpdate()
+  original.requestUpdate(updatedVersion)
   await setImmediate()
   assert.equal(original.reloads.length, 1)
   const updated = await openFirefox(tabs, {
     storage: original.reloads[0],
     tabValues,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
   const [connection] = updated.connections
   connection.receive.emit("restored", shared, {
@@ -3735,7 +3919,7 @@ test("when a tab closes before its marker is saved, the add-on updates with the 
     deferEvent: true,
   })
   finishTabValueWrite()
-  original.requestUpdate()
+  original.requestUpdate(updatedVersion)
   await setImmediate()
 
   // Assert that an actually closed tab does not block the update.
@@ -3747,6 +3931,8 @@ test("when a tab closes before its marker is saved, the add-on updates with the 
     storage: original.reloads[0],
     tabValues,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
   const [connection] = updated.connections
   const restoreCommands = connection.sent.slice()
@@ -3765,7 +3951,7 @@ test("when a tab closes before its marker is saved, the add-on updates with the 
   assert.deepEqual(linkIds(updated, 2), [survivingTerminal])
 })
 
-test("when Firefox cannot read a saved graph or a live tab marker, it retries without losing the link", async () => {
+test("a staged update does not reload until Firefox durably saves its handoff", async () => {
   // Arrange
   const storage = {}
   const tabValues = new Map()
@@ -3778,6 +3964,107 @@ test("when Firefox cannot read a saved graph or a live tab marker, it retries wi
   })
   const terminal = await original.pair(2)
   const savedSnapshot = structuredClone(storage)
+  const allowHandoffWrite = original.rejectStorageWrites("liveTetherUpdateV1")
+
+  // Act while the handoff write fails.
+  await original.requestUpdate(updatedVersion)
+
+  // Assert
+  assert.deepEqual(storage, savedSnapshot)
+  assert.deepEqual(original.reloads, [])
+  assert.deepEqual(linkIds(original, 2), [terminal])
+
+  // Retry after storage recovers, without pairing again.
+  allowHandoffWrite()
+  await original.requestUpdate(updatedVersion)
+  assert.equal(original.reloads.length, 1)
+  const updated = await openFirefox(tabs, {
+    storage: original.reloads[0],
+    tabValues,
+    installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
+  })
+  const [connection] = updated.connections
+  assert.deepEqual(connection.sent, [
+    {
+      type: "restore",
+      id: terminal,
+    },
+  ])
+  connection.receive.emit("restored", terminal, {
+    reverse: true,
+  })
+  await setImmediate()
+  assert.deepEqual(linkIds(updated, 2), [terminal])
+  assert.deepEqual(updated.activations, [])
+})
+
+test("a failed handoff claim blocks native proof until Firefox can consume the same handoff", async () => {
+  // Arrange
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const pairedPrTab = prTab(2, firstPr)
+  const tabs = [idleTab, pairedPrTab]
+  const original = await openFirefox(tabs, {
+    tabValues,
+  })
+  const terminal = await original.pair(2)
+  await original.requestUpdate(updatedVersion)
+  const storage = original.reloads[0]
+  const savedSnapshot = structuredClone(storage)
+  const failedStorageRemovals = new Set(["liveTetherUpdateV1"])
+
+  // Act while the handoff cannot be consumed.
+  const updated = await openFirefox(tabs, {
+    storage,
+    tabValues,
+    failedStorageRemovals,
+    installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
+  })
+
+  // Assert
+  assert.deepEqual(updated.storageRemovals, ["liveTetherUpdateV1"])
+  assert.deepEqual(storage, savedSnapshot)
+  assert.deepEqual(updated.connections, [])
+  assert.deepEqual(linkIds(updated, 2), [])
+
+  // Retry through the popup after the claim can succeed.
+  failedStorageRemovals.clear()
+  const retryGesture = updated.act(2, "pair")
+  await setImmediate()
+  const [connection] = updated.connections
+  assert.deepEqual(connection.sent, [
+    {
+      type: "restore",
+      id: terminal,
+    },
+  ])
+  connection.receive.emit("restored", terminal, {
+    reverse: true,
+  })
+  assert.equal(await retryGesture, false)
+  assert.deepEqual(linkIds(updated, 2), [terminal])
+})
+
+test("when Firefox cannot read a saved graph or a live tab marker, it retries without losing the link", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const pairedPrTab = prTab(2, firstPr)
+  const tabs = [idleTab, pairedPrTab]
+  const original = await openFirefox(tabs, {
+    storage,
+    tabValues,
+  })
+  const terminal = await original.pair(2)
+  await original.requestUpdate(updatedVersion)
+  const savedSnapshot = structuredClone(storage)
+  const claimedSnapshot = structuredClone(savedSnapshot)
+  delete claimedSnapshot.liveTetherUpdateV1
   const failedStorageReads = new Set(["liveTethersV1"])
   const failedTabValueReads = new Set()
 
@@ -3788,9 +4075,11 @@ test("when Firefox cannot read a saved graph or a live tab marker, it retries wi
     failedStorageReads,
     failedTabValueReads,
     installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
   })
   const snapshotAfterFailedRestore = structuredClone(storage)
-  updated.requestUpdate()
+  updated.requestUpdate(laterVersion)
   await setImmediate()
 
   // Assert that neither the failed restore nor the next update overwrites the graph.
@@ -3802,13 +4091,18 @@ test("when Firefox cannot read a saved graph or a live tab marker, it retries wi
   // A readable graph is not enough while its live tab marker cannot be checked.
   failedTabValueReads.add(2)
   failedStorageReads.clear()
-  updated.requestUpdate()
+  updated.requestUpdate(laterVersion)
   await setImmediate()
-  assert.deepEqual(storage, savedSnapshot)
+  assert.deepEqual(storage, claimedSnapshot)
   assert.deepEqual(updated.reloads, [])
   assert.deepEqual(updated.connections, [])
 
   // Retry from the existing popup action, without waiting for a new update.
+  failedStorageReads.add("liveTethersV1")
+  storage.liveTethersV1 = {
+    tabs: [],
+    groups: [],
+  }
   failedTabValueReads.clear()
   const retryGesture = updated.act(2, "pair")
   const concurrentGesture = updated.act(2, "pair")
@@ -3835,7 +4129,7 @@ test("when Firefox cannot read a saved graph or a live tab marker, it retries wi
   assert.deepEqual(linksBeforeVerification, [])
   assert.equal(reloadsBeforeVerification, 0)
   assert.deepEqual(linkIds(updated, 2), [terminal])
-  updated.requestUpdate()
+  updated.requestUpdate(laterVersion)
   await setImmediate()
   assert.equal(updated.reloads.length, 1)
 
@@ -3843,6 +4137,8 @@ test("when Firefox cannot read a saved graph or a live tab marker, it retries wi
     storage: updated.reloads[0],
     tabValues,
     installReason: "update",
+    previousVersion: updatedVersion,
+    version: laterVersion,
   })
   const [reconnected] = reloaded.connections
   reconnected.receive.emit("restored", terminal, {
@@ -3910,6 +4206,7 @@ async function openFirefox(tabList, {
   idPrefix = "pair",
   storage = {},
   failedStorageReads = new Set(),
+  failedStorageRemovals = new Set(),
   failedTabValueReads,
   fetchPullRequest,
   supportsLearning = true,
@@ -3918,6 +4215,8 @@ async function openFirefox(tabList, {
   tabValues = new Map(),
   firefoxStartup = false,
   installReason,
+  previousVersion,
+  version = manifest.version,
 } = {}) {
   const tabs = new Map(tabList.map((tab) => [tab.id, tab]))
   const titles = new Map()
@@ -3928,8 +4227,10 @@ async function openFirefox(tabList, {
   const inaccessiblePrivateWindows = new Set()
   const pendingTimers = new Map()
   const reloads = []
+  const storageRemovals = []
+  const failedStorageWrites = new Set()
   let pausedStorageWrite
-  let rejectStorageWrites = false
+  let rejectAllStorageWrites = false
   const pausedTabValueWrites = new Map()
   const failedTabValueWrites = new Set()
   const requests = []
@@ -3965,6 +4266,11 @@ async function openFirefox(tabList, {
       onStartup,
       onInstalled,
       onUpdateAvailable,
+      getManifest() {
+        return {
+          version,
+        }
+      },
       async reload() {
         reloads.push(structuredClone(storage))
       },
@@ -4038,21 +4344,31 @@ async function openFirefox(tabList, {
     },
     storage: {
       local: {
-        async get(key) {
-          if (failedStorageReads.has(key)) throw new Error("Storage read failed")
+        async get(keys) {
+          const results = {}
+          for (const key of [keys].flat()) {
+            if (failedStorageReads.has(key)) throw new Error("Storage read failed")
 
-          return {
-            [key]: storage[key],
+            results[key] = structuredClone(storage[key])
           }
+          return results
         },
         async set(values) {
           await pausedStorageWrite
-          if (rejectStorageWrites) throw new Error("Storage write failed")
+          if (rejectAllStorageWrites || Object.keys(values).some((key) => failedStorageWrites.has(key))) {
+            throw new Error("Storage write failed")
+          }
 
           Object.assign(storage, structuredClone(values))
         },
-        async remove(key) {
-          delete storage[key]
+        async remove(keys) {
+          storageRemovals.push(structuredClone(keys))
+          const storageKeys = [keys].flat()
+          if (storageKeys.some((key) => failedStorageRemovals.has(key))) {
+            throw new Error("Storage removal failed")
+          }
+
+          for (const key of storageKeys) delete storage[key]
         },
       },
     },
@@ -4179,6 +4495,7 @@ async function openFirefox(tabList, {
   if (installReason) {
     onInstalled.emit({
       reason: installReason,
+      previousVersion,
     })
   }
   selectTab(tabList[0].id)
@@ -4243,8 +4560,12 @@ async function openFirefox(tabList, {
     connections,
     requests,
     reloads,
-    requestUpdate() {
-      onUpdateAvailable.emit()
+    storageRemovals,
+    requestUpdate(version) {
+      onUpdateAvailable.emit({
+        version,
+      })
+      return setImmediate()
     },
     pauseStorageWrite() {
       let resolve
@@ -4256,10 +4577,15 @@ async function openFirefox(tabList, {
         resolve()
       }
     },
-    rejectStorageWrites() {
-      rejectStorageWrites = true
+    rejectStorageWrites(key) {
+      if (key) {
+        failedStorageWrites.add(key)
+        return () => failedStorageWrites.delete(key)
+      }
+
+      rejectAllStorageWrites = true
       return () => {
-        rejectStorageWrites = false
+        rejectAllStorageWrites = false
       }
     },
     pauseTabValueWrite(tabId) {

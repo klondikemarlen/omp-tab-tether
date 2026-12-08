@@ -2,6 +2,7 @@
 
 {
   const storageKey = "liveTethersV1"
+  const updateKey = "liveTetherUpdateV1"
   const tabValueKey = "liveTetherTab"
 
   class TetherState {
@@ -9,11 +10,33 @@
     #write = Promise.resolve(true)
     #revision = 0
 
-    async read() {
-      const settings = await browser.storage.local.get(storageKey)
-      return settings[storageKey] ?? {
-        tabs: [],
-        groups: [],
+    async claimUpdate({ previousVersion, version }) {
+      const settings = await browser.storage.local.get([storageKey, updateKey])
+      const handoff = settings[updateKey]
+      if (!handoff) return null
+
+      const graph = settings[storageKey]
+      if (
+        handoff.previousVersion !== previousVersion ||
+        handoff.version !== version ||
+        !handoff.id ||
+        handoff.id !== graph?.updateId
+      ) {
+        await this.discardUpdate()
+        return null
+      }
+
+      // Only the incoming background owns this ticket. Consume it durably
+      // before using the graph, so a later load cannot claim it again.
+      await browser.storage.local.remove(updateKey)
+      return graph
+    }
+
+    async discardUpdate() {
+      try {
+        await browser.storage.local.remove(updateKey)
+      } catch {
+        // Cleanup is best-effort; restoration still requires a matching claim.
       }
     }
 
@@ -37,7 +60,7 @@
       this.#tabMarkers.set(target, marker)
     }
 
-    save(readGraph) {
+    save(readGraph, update) {
       const revision = ++this.#revision
       this.#write = this.#write.then(async () => {
         if (revision !== this.#revision) return false
@@ -62,14 +85,36 @@
           if (marking.value) records.push(marking.value)
         }
 
-        await browser.storage.local.set({
-          [storageKey]: {
-            tabs: records,
-            groups,
-          },
-        })
+        const graph = {
+          tabs: records,
+          groups,
+        }
+        const values = {
+          [storageKey]: graph,
+        }
+        if (update) {
+          graph.updateId = crypto.randomUUID()
+          values[updateKey] = {
+            ...update,
+            id: graph.updateId,
+          }
+        }
+        await browser.storage.local.set(values)
         return true
       }).catch(() => false)
+      return this.#write
+    }
+
+    async prepareUpdate(readGraph, update) {
+      let writing
+      let didSave
+      do {
+        writing = this.save(readGraph, update)
+        didSave = await writing
+      } while (writing !== this.#write)
+
+      if (!didSave) await this.discardUpdate()
+      return didSave
     }
 
     async flush() {
@@ -86,7 +131,7 @@
     clear() {
       ++this.#revision
       this.#write = this.#write.then(async () => {
-        await browser.storage.local.remove(storageKey)
+        await browser.storage.local.remove([storageKey, updateKey])
         return true
       }).catch(() => false)
       return this.#write

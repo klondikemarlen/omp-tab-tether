@@ -183,19 +183,22 @@ browser.runtime.onStartup.addListener(() => {
   isFirefoxStarting = true
   discardSavedTethers()
 })
-browser.runtime.onInstalled.addListener(({ reason }) => {
-  // Firefox can restore a closed tab's session values on startup. Only an
-  // in-process add-on upgrade may reuse its live tab IDs alongside the markers.
-  if (reason === "update" && !isFirefoxStarting) {
-    const tabRevisions = new Map()
-    tetherRestore = {
-      attempt: null,
-      tabRevisions,
-    }
-    retrySavedTetherRestore()
-  } else {
+browser.runtime.onInstalled.addListener(({ reason, previousVersion }) => {
+  if (isFirefoxStarting) return
+  if (reason !== "update" || !previousVersion) {
     discardSavedTethers()
+    return
   }
+
+  const version = browser.runtime.getManifest().version
+  tetherRestore = {
+    previousVersion,
+    version,
+    attempt: null,
+    graph: null,
+    tabRevisions: new Map(),
+  }
+  retrySavedTetherRestore()
 })
 browser.runtime.onUpdateAvailable.addListener(applyAvailableUpdate)
 browser.permissions.onAdded.addListener((permissions) => {
@@ -214,22 +217,28 @@ browser.permissions.onRemoved.addListener((permissions) => {
 const naturalPairingInitialized = initializeNaturalPairing()
 initializeToolbar()
 
-async function applyAvailableUpdate() {
-  if (isApplyingUpdate) return
+async function applyAvailableUpdate({ version }) {
+  if (isApplyingUpdate || !version) return
+
+  const previousVersion = browser.runtime.getManifest().version
+  if (version === previousVersion) return
 
   isApplyingUpdate = true
   selectionVersion += 1
-  try {
-    await retrySavedTetherRestore()
-    if (!tetherRestore && !restoreAwaitingCapability) {
-      saveTethers()
-      if (await tetherState.flush()) {
+  await retrySavedTetherRestore()
+  if (!tetherRestore && !restoreAwaitingCapability) {
+    const update = {
+      previousVersion,
+      version,
+    }
+    if (await tetherState.prepareUpdate(readTetherGraph, update)) {
+      try {
         await browser.runtime.reload()
         return
+      } catch {
+        await tetherState.discardUpdate()
       }
     }
-  } catch {
-    // Firefox can also reject the reload itself.
   }
 
   isApplyingUpdate = false
@@ -347,14 +356,19 @@ async function restoreSavedTethers(restore) {
   activationVersion += 1
   pendingNewTabSelection = null
 
-  let didRestore = false
+  let didFinish = false
   try {
-    const { tabs, groups: savedGroups } = await tetherState.read()
+    // Claim once before asking the helper. Retries use that exact graph even
+    // if reading a tab marker fails or the native connection drops.
+    restore.graph ??= await tetherState.claimUpdate(restore)
     if (tetherRestore !== restore) return
-    if (!tabs.length) {
-      didRestore = true
+    if (!restore.graph?.tabs.length) {
+      didFinish = true
       return
     }
+
+    const { tabs, groups: savedGroups } = restore.graph
+    restore.tabRevisions.clear()
 
     for (const { tabId } of tabs) restore.tabRevisions.set(tabId, 0)
     const checkedTabs = await Promise.all(tabs.map((record) => readRestoreTab(restore, record)))
@@ -376,8 +390,8 @@ async function restoreSavedTethers(restore) {
     if (tetherRestore !== restore) return
     if (!provenTerminals) {
       if (port && !nativeTerminalRestore.isReady) {
-        // Older helpers still support live manual pairing. Keep the snapshot
-        // untouched unless a helper actually becomes ready to verify it.
+        // Older helpers still support manual pairing. Hold the claimed graph
+        // until a helper actually becomes ready to verify it.
         restoreAwaitingCapability = restore
         tetherRestore = null
         restore.attempt = null
@@ -396,17 +410,17 @@ async function restoreSavedTethers(restore) {
     if (terminalIds.size && !nativeTerminalRestore.ownsProof(provenTerminals)) return
 
     installSavedGraph(restore, liveTabs, savedGroups, provenTerminals)
-    didRestore = true
+    didFinish = true
   } catch {
     recordDebugEvent("Could not recover saved tethers after the Firefox add-on updated.")
   } finally {
     if (tetherRestore === restore) {
       nativeTerminalRestore.endExchange()
       restore.attempt = null
-      // Keep saves blocked until the previous graph has been accounted for.
-      if (didRestore) {
+      // Keep saves blocked until the claimed graph has been accounted for.
+      if (didFinish) {
         tetherRestore = null
-        saveTethers()
+        if (restore.graph) saveTethers()
       }
       renderAllToolbars()
     }
