@@ -352,7 +352,8 @@ test("the activation from a terminal selection does not echo and a later user se
   }])
 })
 
-test("first Firefox window focus alone does not select the active tab's paired terminal", async () => {
+test("when Firefox first reports window focus without a tab activation, it does not select the paired terminal", async () => {
+  // Arrange
   const pairedTab = prTab(1, firstPr)
   pairedTab.active = true
 
@@ -366,16 +367,21 @@ test("first Firefox window focus alone does not select the active tab's paired t
   connection.receive.emit("reverse-ready", pairId)
   const beforeFocus = connection.sent.length
 
+  // Act
   firefox.reportInitialWindowFocus()
   await setImmediate()
 
+  // Assert
   assert.deepEqual(connection.sent.slice(beforeFocus), [])
 })
 
-test("first Firefox window focus does not cancel a concurrent manual activation of a learned PR tab", async () => {
+test("when Firefox first reports window focus during a manual PR activation, the learned terminal is selected", async () => {
+  // Arrange
+  const neutralTab = prTab(1, nonPr)
+  const learnedPrTab = prTab(2, firstPr)
   const firefox = await openFirefox([
-    prTab(1, nonPr),
-    prTab(2, firstPr),
+    neutralTab,
+    learnedPrTab,
   ], {
     deferInitialWindowFocus: true,
     fetchPullRequest: () => publicPullRequestResponse("owner/project"),
@@ -387,10 +393,12 @@ test("first Firefox window focus does not cancel a concurrent manual activation 
   await setImmediate()
   const beforeActivation = connection.sent.length
 
+  // Act
   firefox.activateTab(2)
   firefox.reportInitialWindowFocus()
   await setImmediate()
 
+  // Assert
   assert.deepEqual(connection.sent.slice(beforeActivation), [
     {
       type: "select",
@@ -3124,34 +3132,9 @@ test("switching away aborts an outstanding revalidation before explicit pairing"
   assert.equal(firefox.getPopupState(2).action, "add")
 })
 
-test("when the add-on updates with shared manual links, it restores the links, pauses and routing preferences", async () => {
+test("when the add-on updates with shared manual links, it restores verified links and pauses without switching tabs", async () => {
   // Arrange
-  const storage = {}
-  const tabValues = new Map()
-  const idleTab = prTab(1, nonPr)
-  const manualTab = prTab(2, "https://example.org/private-page")
-  const preferredPrTab = prTab(3, firstPr)
-  const pausedPrTab = prTab(4, secondPr)
-  const tabs = [idleTab, manualTab, preferredPrTab, pausedPrTab]
-  const original = await openFirefox(tabs, {
-    storage,
-    tabValues,
-  })
-  const shared = await original.pair(2)
-  await original.pair(3, shared)
-  await original.pair(4, shared)
-  const alternate = await original.pair(2)
-  await original.pair(3, alternate)
-  await original.toggleLink(3, alternate, {
-    enabled: false,
-  })
-  await original.toggleTether(4, false)
-  original.selectTab(2)
-  original.connections[0].chooseTerminal(shared)
-  await setImmediate()
-  original.selectTab(3)
-  await setImmediate()
-  original.selectTab(1)
+  const { original, tabs, tabValues, shared, alternate } = await prepareSharedManualLinks()
 
   // Act
   await original.requestUpdate(updatedVersion)
@@ -3174,24 +3157,11 @@ test("when the add-on updates with shared manual links, it restores the links, p
   })
   await setImmediate()
 
-  const restoreCommands = connection.sent.slice()
-  const activationsBeforeSelection = updated.activations.length
-  const restoredLinks = linkIds(updated, 2)
   const pausedLink = updated.getPopupState(3).links.find(({ id }) => id === alternate)
   const pausedTab = updated.getPopupState(4)
-  const pausedTabLinks = linkIds(updated, 4)
-  const persistedState = JSON.stringify(storage)
-
-  connection.chooseTerminal(shared)
-  await setImmediate()
-  const terminalActivations = updated.activations.slice()
-
-  connection.receive.emit("group-select-ready", groupSelectionCapability)
-  updated.selectTab(2)
-  await setImmediate()
 
   // Assert
-  assert.deepEqual(restoreCommands, [
+  assert.deepEqual(connection.sent, [
     {
       type: "restore",
       id: shared,
@@ -3202,19 +3172,116 @@ test("when the add-on updates with shared manual links, it restores the links, p
     },
   ])
   assert.deepEqual(linksBeforeVerification, [])
-  assert.equal(activationsBeforeSelection, 0)
-  assert.deepEqual(restoredLinks, [shared, alternate])
+  assert.deepEqual(updated.activations, [])
+  assert.deepEqual(linkIds(updated, 2), [shared, alternate])
   assert.equal(pausedLink.isPaused, true)
   assert.equal(pausedTab.tetherEnabled, false)
-  assert.deepEqual(pausedTabLinks, [shared])
-  assert.doesNotMatch(persistedState, /https?:|private-page/)
-  assert.deepEqual(terminalActivations, [[3, activateWithoutNavigating]])
+  assert.deepEqual(linkIds(updated, 4), [shared])
+})
+
+test("when an update saves a manual link to a non-PR page, the handoff omits the page address", async () => {
+  // Arrange
+  const idleTab = prTab(1, nonPr)
+  const manualTab = prTab(2, "https://example.org/private-page")
+  const original = await openFirefox([idleTab, manualTab])
+  await original.pair(2)
+
+  // Act
+  await original.requestUpdate(updatedVersion)
+
+  // Assert
+  assert.doesNotMatch(JSON.stringify(original.reloads[0]), /https?:|private-page/)
+})
+
+test("when a shared terminal is selected after an update, Firefox restores its preferred tab", async () => {
+  // Arrange
+  const { updated, connection, shared } = await restoreSharedManualLinks()
+
+  // Act
+  connection.chooseTerminal(shared)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(updated.activations, [[3, activateWithoutNavigating]])
+})
+
+test("when a tab with two restored manual links is selected, Firefox prefers its last selected terminal", async () => {
+  // Arrange
+  const { updated, connection, shared, alternate } = await restoreSharedManualLinks()
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+
+  // Act
+  updated.selectTab(2)
+  await setImmediate()
+
+  // Assert
   assert.deepEqual(connection.sent.at(-1), {
     type: "select-group",
     id: shared,
     siblings: [alternate],
   })
 })
+
+async function prepareSharedManualLinks() {
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const manualTab = prTab(2, "https://example.org/private-page")
+  const preferredPrTab = prTab(3, firstPr)
+  const pausedPrTab = prTab(4, secondPr)
+  const tabs = [idleTab, manualTab, preferredPrTab, pausedPrTab]
+  const original = await openFirefox(tabs, {
+    tabValues,
+  })
+  const shared = await original.pair(2)
+  await original.pair(3, shared)
+  await original.pair(4, shared)
+  const alternate = await original.pair(2)
+  await original.pair(3, alternate)
+  await original.toggleLink(3, alternate, {
+    enabled: false,
+  })
+  await original.toggleTether(4, false)
+  original.selectTab(2)
+  original.connections[0].chooseTerminal(shared)
+  await setImmediate()
+  original.selectTab(3)
+  await setImmediate()
+  original.selectTab(1)
+  return {
+    original,
+    tabs,
+    tabValues,
+    shared,
+    alternate,
+  }
+}
+
+async function restoreSharedManualLinks() {
+  const { original, tabs, tabValues, shared, alternate } = await prepareSharedManualLinks()
+  await original.requestUpdate(updatedVersion)
+  const updated = await openFirefox(tabs, {
+    storage: original.reloads[0],
+    tabValues,
+    installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
+  })
+  const [connection] = updated.connections
+  connection.receive.emit("restored", alternate, {
+    reverse: true,
+  })
+  await setImmediate()
+  connection.receive.emit("restored", shared, {
+    reverse: true,
+  })
+  await setImmediate()
+  return {
+    updated,
+    connection,
+    shared,
+    alternate,
+  }
+}
 
 test("when the add-on updates with verified learned links, it restores sibling PR views and standalone commits without rediscovery", async () => {
   // Arrange
@@ -3313,27 +3380,21 @@ test("when the add-on updates after a user opts out of a PR, returning to the PR
   assert.deepEqual(updated.connections[0].sent.map(({ type }) => type), ["observe"])
 })
 
-test("when an add-on update encounters replaced tabs, private tabs or expired terminal evidence, it restores none of those links", async () => {
+test("when a paired PR tab is replaced or reopened before an update, its direct link does not transfer", async () => {
   // Arrange
   const storage = {}
   const tabValues = new Map()
   const idleTab = prTab(1, nonPr)
   const pairedPrTab = prTab(2, firstPr)
   const unlinkedPrTab = prTab(3, secondPr)
-  const expiringTab = prTab(4, nonPr)
-  const pairedRegularTab = prTab(5, nonPr)
-  const originalTabs = [idleTab, pairedPrTab, unlinkedPrTab, expiringTab, pairedRegularTab]
-  const original = await openFirefox(originalTabs, {
+  const original = await openFirefox([idleTab, pairedPrTab, unlinkedPrTab], {
     storage,
     tabValues,
   })
   const shared = await original.pair(2)
   await original.pair(3, shared)
   await original.unpair(3, shared)
-  const expired = await original.pair(4)
-  await original.pair(5)
   await original.requestUpdate(updatedVersion)
-  const privateValues = structuredClone(tabValues.get(5))
   const reopenedValues = tabValues.get(2)
   tabValues.delete(2)
   tabValues.set(6, reopenedValues)
@@ -3341,21 +3402,8 @@ test("when an add-on update encounters replaced tabs, private tabs or expired te
   const updatedIdleTab = prTab(1, nonPr)
   const replacementPrTab = prTab(2, firstPr)
   const updatedUnlinkedPrTab = prTab(3, secondPr)
-  const updatedExpiringTab = prTab(4, nonPr)
-  const updatedRegularTab = prTab(5, nonPr)
-  const privateTab = {
-    ...updatedRegularTab,
-    incognito: true,
-  }
   const reopenedPrTab = prTab(6, firstPr)
-  const updatedTabs = [
-    updatedIdleTab,
-    replacementPrTab,
-    updatedUnlinkedPrTab,
-    updatedExpiringTab,
-    privateTab,
-    reopenedPrTab,
-  ]
+  const updatedTabs = [updatedIdleTab, replacementPrTab, updatedUnlinkedPrTab, reopenedPrTab]
 
   // Act
   const updated = await openFirefox(updatedTabs, {
@@ -3365,8 +3413,77 @@ test("when an add-on update encounters replaced tabs, private tabs or expired te
     previousVersion: manifest.version,
     version: updatedVersion,
   })
+
+  // Assert
+  assert.deepEqual(updated.connections, [])
+  assert.deepEqual(updated.activations, [])
+  assert.deepEqual(linkIds(updated, 2), [])
+  assert.deepEqual(linkIds(updated, 3), [])
+  assert.deepEqual(linkIds(updated, 6), [])
+})
+
+test("when a marked tab is private after an update, Firefox skips its link without changing its session values", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const pairedRegularTab = prTab(5, nonPr)
+  const original = await openFirefox([idleTab, pairedRegularTab], {
+    storage,
+    tabValues,
+  })
+  await original.pair(5)
+  await original.requestUpdate(updatedVersion)
+  const privateValues = structuredClone(tabValues.get(5))
+
+  const updatedIdleTab = prTab(1, nonPr)
+  const updatedRegularTab = prTab(5, nonPr)
+  const privateTab = {
+    ...updatedRegularTab,
+    incognito: true,
+  }
+
+  // Act
+  const updated = await openFirefox([updatedIdleTab, privateTab], {
+    storage,
+    tabValues,
+    installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
+  })
+
+  // Assert
+  assert.deepEqual(updated.connections, [])
+  assert.deepEqual(updated.activations, [])
+  assert.deepEqual(linkIds(updated, 5), [])
+  assert.deepEqual(tabValues.get(5), privateValues)
+})
+
+test("when a marked tab's terminal expires during an update, a late restore reply cannot revive the link", async () => {
+  // Arrange
+  const storage = {}
+  const tabValues = new Map()
+  const idleTab = prTab(1, nonPr)
+  const expiringTab = prTab(4, nonPr)
+  const original = await openFirefox([idleTab, expiringTab], {
+    storage,
+    tabValues,
+  })
+  const expired = await original.pair(4)
+  await original.requestUpdate(updatedVersion)
+  const updatedIdleTab = prTab(1, nonPr)
+  const updatedExpiringTab = prTab(4, nonPr)
+  const updated = await openFirefox([updatedIdleTab, updatedExpiringTab], {
+    storage,
+    tabValues,
+    installReason: "update",
+    previousVersion: manifest.version,
+    version: updatedVersion,
+  })
   const [connection] = updated.connections
   const restoreCommands = connection.sent.slice()
+
+  // Act
   connection.receive.emit("expired", expired)
   connection.receive.emit("restored", expired, {
     reverse: true,
@@ -3380,22 +3497,18 @@ test("when an add-on update encounters replaced tabs, private tabs or expired te
       id: expired,
     },
   ])
+  assert.deepEqual(linkIds(updated, 4), [])
   assert.deepEqual(updated.activations, [])
-  for (const tabId of [2, 3, 4, 5, 6]) {
-    assert.deepEqual(linkIds(updated, tabId), [])
-  }
-  assert.deepEqual(tabValues.get(5), privateValues)
 })
 
 test("when a marked tab moves to another Firefox window during restore verification, it keeps its paused link without changing focus", async () => {
   // Arrange
   const storage = {}
   const tabValues = new Map()
-  const tabs = [
-    prTab(1, nonPr, 10),
-    prTab(2, firstPr, 10),
-    prTab(3, nonPr, 20),
-  ]
+  const initialTab = prTab(1, nonPr, 10)
+  const movingPrTab = prTab(2, firstPr, 10)
+  const otherWindowTab = prTab(3, nonPr, 20)
+  const tabs = [initialTab, movingPrTab, otherWindowTab]
   const original = await openFirefox(tabs, {
     storage,
     tabValues,
@@ -3531,9 +3644,8 @@ test("when startup storage removal fails, a direct replacement does not restore 
     firefoxStartup: true,
     browserSession: "restarted-browser",
   })
+  const storageAfterStartup = structuredClone(storage)
   failedStorageRemovals.clear()
-  assert.deepEqual(storage, savedSnapshot)
-  assert.ok(savedSnapshot.liveTetherUpdateV1.id)
 
   // Act
   const replacement = await openFirefox(tabs, {
@@ -3553,6 +3665,8 @@ test("when startup storage removal fails, a direct replacement does not restore 
 
   // Assert
   assert.deepEqual(restarted.storageRemovals, [["liveTethersV1", "liveTetherUpdateV1"]])
+  assert.deepEqual(storageAfterStartup, savedSnapshot)
+  assert.ok(storageAfterStartup.liveTetherUpdateV1.id)
   assert.deepEqual(tabValues, originalTabValues)
   const [connection] = replacement.connections
   assert.deepEqual(connection.sent, [])
@@ -3576,9 +3690,11 @@ test("when an update does not match the handoff's Firefox version transition, it
     [manifest.version, laterVersion],
     ["89.0", updatedVersion],
   ]) {
+    const replacementStorage = structuredClone(original.reloads[0])
+
     // Act
     const replacement = await openFirefox(tabs, {
-      storage: structuredClone(original.reloads[0]),
+      storage: replacementStorage,
       tabValues,
       installReason: "update",
       previousVersion,
