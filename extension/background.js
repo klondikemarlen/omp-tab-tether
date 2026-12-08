@@ -149,6 +149,7 @@ let pendingBrowserRestore = null
 let activationVersion = 0
 let pendingNewTabSelection = null
 let activationWindowId
+let lastTabActivationWindowId
 let lastFirefoxWindowId
 let viewSequence = 0
 let manualSequence = 0
@@ -1775,6 +1776,12 @@ async function handleWindowFocus(windowId) {
 
   const previousWindowId = activationWindowId
   activationWindowId = windowId
+  // Firefox can report its first window focus after a tab activation in that window.
+  if (previousWindowId === undefined && windowId === lastTabActivationWindowId) {
+    lastFirefoxWindowId = windowId
+    return
+  }
+
   const version = ++activationVersion
   pendingNewTabSelection = null
   // Losing Firefox focus lets the terminal supply evidence for the current visit.
@@ -1826,6 +1833,7 @@ async function handleTabActivation({ tabId, windowId }) {
   }
 
   const version = ++activationVersion
+  lastTabActivationWindowId = windowId
   selectionVersion += 1
   cancelTerminalSelection()
   const opening = commitOpenings.get(tabId)
