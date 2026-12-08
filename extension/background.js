@@ -215,12 +215,16 @@ async function applyAvailableUpdate() {
   try {
     await savedTethersRestore
     saveTethers()
-    await tetherState.flush()
-    await browser.runtime.reload()
+    if (await tetherState.flush()) {
+      await browser.runtime.reload()
+      return
+    }
   } catch {
-    isApplyingUpdate = false
-    recordDebugEvent("Could not apply the available Firefox add-on update.")
+    // Firefox can also reject the reload itself.
   }
+
+  isApplyingUpdate = false
+  recordDebugEvent("Could not apply the available Firefox add-on update.")
 }
 
 function isPersistedGroup(group) {
@@ -241,11 +245,12 @@ function readTetherGraph() {
     if (!isPersistedGroup(group)) continue
 
     const index = savedGroups.length
+    const links = terminalLinks.saveGroupLinks(group)
     savedGroups.push({
       pullRequest: group.pullRequest,
       context: group.context,
       blocksDiscovery: group.blocksDiscovery,
-      links: terminalLinks.saveGroupLinks(group),
+      links,
     })
     groupIndexes.set(group, index)
     if (group.returningTabId !== null) {
@@ -858,8 +863,7 @@ async function removeTerminalLink(tabId, id, actionToken, kind = "manual") {
   if (kind === "manual") {
     if (!terminalLinks.removeManualLink(target, id)) return false
 
-    await tetherState.flush()
-    return true
+    return tetherState.flush()
   }
   if (kind !== "natural") return false
 
@@ -869,8 +873,7 @@ async function removeTerminalLink(tabId, id, actionToken, kind = "manual") {
 
   group.blocksDiscovery = true
   terminalLinks.removeNaturalLink(terminal)
-  await tetherState.flush()
-  return true
+  return tetherState.flush()
 }
 
 async function setTerminalLinkEnabled(tabId, id, actionToken, options) {
@@ -881,8 +884,7 @@ async function setTerminalLinkEnabled(tabId, id, actionToken, options) {
 
   renderToolbar(target)
   saveTethers()
-  await tetherState.flush()
-  return true
+  return tetherState.flush()
 }
 
 async function setTetherEnabled(tabId, enabled, actionToken) {
@@ -912,8 +914,7 @@ async function setTetherEnabled(tabId, enabled, actionToken) {
   }
   renderToolbar(target)
   saveTethers()
-  await tetherState.flush()
-  return true
+  return tetherState.flush()
 }
 
 async function initializeNaturalPairing() {

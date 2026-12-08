@@ -313,7 +313,7 @@ function handleRemoveTerminalLink(terminalId, kind) {
   return changePopupState(async () => {
     const applied = await backgroundPage.removeTerminalLink(tabId, terminalId, actionToken, kind)
     if (!applied) {
-      return "Terminal links changed. Check the list and try again."
+      return "Couldn’t confirm the unlink was saved. Check the terminal list."
     }
 
     if (kind === "natural") {
@@ -338,7 +338,7 @@ function handleTerminalPauseAction(terminalId, kind) {
       kind,
     })
     if (!applied) {
-      return "Terminal links changed. Check the list and try again."
+      return "Couldn’t confirm the change was saved. Check the terminal list."
     }
 
     if (isPaused) {
@@ -359,7 +359,7 @@ function handleTetherAction() {
   return changePopupState(async () => {
     const applied = await backgroundPage.setTetherEnabled(tabId, enabled, actionToken)
     if (!applied) {
-      return "Tab status changed. Check this tab and try again."
+      return "Couldn’t confirm the change was saved. Check this tab’s tether status."
     }
 
     return ""

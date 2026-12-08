@@ -6,7 +6,7 @@
 
   class TetherState {
     #tabMarkers = new WeakMap()
-    #write = Promise.resolve()
+    #write = Promise.resolve(true)
     #revision = 0
 
     async read() {
@@ -40,7 +40,7 @@
     save(readGraph) {
       const revision = ++this.#revision
       this.#write = this.#write.then(async () => {
-        if (revision !== this.#revision) return
+        if (revision !== this.#revision) return false
 
         const { tabs, groups } = readGraph()
         const records = await Promise.all(tabs.map(async ({ target, ...state }) => {
@@ -54,7 +54,7 @@
           }
         }))
         // A newer graph owns the write if an edge changed while marking its tabs.
-        if (revision !== this.#revision) return
+        if (revision !== this.#revision) return false
 
         await browser.storage.local.set({
           [storageKey]: {
@@ -62,24 +62,27 @@
             groups,
           },
         })
-      }).catch(() => {
-        // An unavailable storage backend must not disable the live graph.
-      })
+        return true
+      }).catch(() => false)
     }
 
     async flush() {
       let writing
+      let didSave
       do {
         writing = this.#write
-        await writing
+        didSave = await writing
       } while (writing !== this.#write)
+
+      return didSave
     }
 
     clear() {
       ++this.#revision
-      this.#write = this.#write.then(() => browser.storage.local.remove(storageKey)).catch(() => {
-        // A failed clear must not interrupt startup.
-      })
+      this.#write = this.#write.then(async () => {
+        await browser.storage.local.remove(storageKey)
+        return true
+      }).catch(() => false)
       return this.#write
     }
 
