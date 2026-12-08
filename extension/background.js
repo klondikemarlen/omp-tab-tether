@@ -210,7 +210,7 @@ async function applyAvailableUpdate() {
   selectionVersion += 1
   try {
     await savedTethersRestore
-    await saveTethers()
+    saveTethers()
     await tetherState.flush()
     await browser.runtime.reload()
   } catch {
@@ -226,7 +226,7 @@ function isPersistedGroup(group) {
 function saveTethers() {
   if (tetherRestore) return
 
-  return tetherState.save(readTetherGraph)
+  tetherState.save(readTetherGraph)
 }
 
 function readTetherGraph() {
@@ -932,7 +932,8 @@ async function setTerminalLinkEnabled(tabId, id, actionToken, options) {
   if (!terminalLinks.setLinkEnabled(target, id, options)) return false
 
   renderToolbar(target)
-  await saveTethers()
+  saveTethers()
+  await tetherState.flush()
   return true
 }
 
@@ -962,7 +963,8 @@ async function setTetherEnabled(tabId, enabled, actionToken) {
     if (pending?.target === target) cancelPending()
   }
   renderToolbar(target)
-  await saveTethers()
+  saveTethers()
+  await tetherState.flush()
   return true
 }
 

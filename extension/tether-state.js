@@ -65,7 +65,6 @@
       }).catch(() => {
         // An unavailable storage backend must not disable the live graph.
       })
-      return this.#write
     }
 
     async flush() {
