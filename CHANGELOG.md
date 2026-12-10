@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.10.0
+
+- Each terminal appears once in the Firefox popup. **Unpair** removes its connection to this tab and, when indicated, its shared connection to the PR.
+- Switch natural pairing and debug logging on or off without expanding their instructions.
+
 ## 0.9.0
 
 - Normal Firefox add-on updates keep verified pairings between still-open tabs without changing focus. A manual reinstall starts unpaired. After upgrading from 0.8.1 or earlier, pair once more: those versions kept links only in memory.

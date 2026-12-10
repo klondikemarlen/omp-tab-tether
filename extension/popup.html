@@ -9,64 +9,59 @@
   </head>
   <body>
     <header class="panel-header">
-      <span class="brand-icon"><img src="icons/tether.svg" alt="" width="32" height="32"></span>
-      <h1>OMP Tab Tether</h1>
+      <img src="icons/tether.svg" alt="" width="28" height="28">
+      <strong>OMP Tab Tether</strong>
     </header>
 
     <main>
-      <p class="intro">Link any regular Firefox tab to one or more Ptyxis tabs. Selecting a linked tab keeps an already visible partner in place. Otherwise, Tab Tether shows the linked tab you last selected without moving keyboard focus.</p>
-
-      <section aria-labelledby="pairing-heading">
-        <h2 id="pairing-heading">This tab</h2>
-        <p id="pairing-status" class="pairing-status" role="status" tabindex="-1">Checking this tab…</p>
-        <p id="pairing-hint" class="hint" hidden>After choosing to pair, select the Ptyxis tab you want to link within 30 seconds.</p>
-        <div class="actions">
-          <button id="pairing-action" class="primary" type="button" hidden></button>
-          <button id="tether-action" type="button" aria-describedby="tether-hint" hidden></button>
+      <section class="pairing" aria-labelledby="pairing-heading">
+        <h1 id="pairing-heading">Paired with this tab</h1>
+        <p id="pairing-status" class="hint" role="status" tabindex="-1">Checking this tab…</p>
+        <ul id="partners" class="terminal-list" aria-labelledby="pairing-heading" hidden></ul>
+        <p id="empty" class="hint" hidden>No tabs paired yet.</p>
+        <p id="restore-hint" class="hint" hidden>Unpairing and resuming are unavailable while Tab Tether checks saved pairings.</p>
+        <button id="resume-tab" type="button" hidden>Resume this tab</button>
+        <button id="pair" class="primary" type="button" hidden>Pair a tab…</button>
+        <div id="picker" hidden>
+          <p id="picker-status" role="status"></p>
+          <p id="picker-hint" class="hint">It’s OK if this popup closes.</p>
+          <button id="cancel" type="button" aria-describedby="picker-status picker-hint">Cancel</button>
         </div>
-        <p id="tether-hint" class="hint" hidden>Pausing this Firefox tab keeps its links and does not pause any other tab.</p>
         <p id="pairing-feedback" class="feedback" role="status"></p>
-        <div id="manual-links" hidden>
-          <h3 id="manual-links-heading">Direct links for this Firefox tab</h3>
-          <ul id="manual-terminals" class="terminal-list" aria-labelledby="manual-links-heading"></ul>
-        </div>
-        <div id="natural-links" hidden>
-          <h3 id="natural-links-heading">Automatic links for this pull request</h3>
-          <p id="natural-links-hint" class="hint">Pausing an automatic link affects only this Firefox tab. Unlinking it removes it from every Firefox view of this pull request.</p>
-          <ul id="natural-terminals" class="terminal-list" aria-labelledby="natural-links-heading" aria-describedby="natural-links-hint"></ul>
-        </div>
-        <p class="hint">Manual linking does not need access to the page. It sends no URLs or page content to the local helper. Private windows cannot be linked.</p>
       </section>
 
-      <section id="natural-pairing-panel" aria-labelledby="natural-pairing-heading">
-        <div class="section-heading">
-          <h2 id="natural-pairing-heading"></h2>
-          <span id="natural-pairing-status" class="badge" role="status"></span>
+      <div id="settings" class="settings">
+        <div id="natural-pairing-panel" class="setting">
+          <details>
+            <summary id="natural-pairing-heading"></summary>
+            <p id="natural-pairing-hint" class="hint"></p>
+            <p id="natural-pairing-privacy" class="hint"></p>
+            <p id="manual-pairing-privacy" class="hint"></p>
+          </details>
+          <button id="natural" class="switch" type="button" role="switch" aria-labelledby="natural-pairing-heading" aria-checked="false" aria-disabled="true">
+            <span id="natural-state" aria-hidden="true">Checking…</span>
+            <span class="switch-track" aria-hidden="true"></span>
+          </button>
+          <p id="natural-pairing-feedback" class="feedback" role="status"></p>
         </div>
-        <p id="natural-pairing-hint" class="hint"></p>
-        <p id="natural-pairing-privacy" class="hint"></p>
-        <div class="actions">
-          <button id="natural-pairing-action" type="button" aria-disabled="true" aria-describedby="natural-pairing-hint natural-pairing-privacy"></button>
-        </div>
-        <p id="natural-pairing-feedback" class="feedback" role="status"></p>
-      </section>
 
-      <section id="debug-panel" aria-labelledby="debug-heading">
-        <div class="section-heading">
-          <h2 id="debug-heading">Debug logging</h2>
-          <span id="debug-status" class="badge" role="status">Checking…</span>
+        <div id="debug-panel" class="setting">
+          <details>
+            <summary id="debug-heading">Debug logging</summary>
+            <p class="hint">Keeps the latest 50 events in memory while Firefox is running, even if you close this popup. Records times and event descriptions, not URLs, names, IDs, paths, raw errors, page or terminal content, or keystrokes. Nothing is sent. Turning logging off clears the log.</p>
+            <div id="debug-events" hidden>
+              <h2 id="debug-log-heading">Recent events (UTC)</h2>
+              <pre id="debug-log" tabindex="0" aria-labelledby="debug-log-heading"></pre>
+              <button id="copy-log" type="button" aria-disabled="true">Copy log</button>
+            </div>
+          </details>
+          <button id="debug" class="switch" type="button" role="switch" aria-labelledby="debug-heading" aria-checked="false" aria-disabled="true">
+            <span id="debug-state" aria-hidden="true">Checking…</span>
+            <span class="switch-track" aria-hidden="true"></span>
+          </button>
+          <p id="debug-feedback" class="feedback" role="status"></p>
         </div>
-        <p class="hint">Keeps the latest 50 events in memory while Firefox is running, even if you close this popup. Records times and event descriptions, not URLs, names, IDs, paths, raw errors, page or terminal content, or keystrokes. Disabling logging clears the log. Nothing is sent.</p>
-        <div class="actions">
-          <button id="debug-action" type="button" aria-disabled="true">Enable debug logging</button>
-          <button id="copy-log" type="button" aria-disabled="true">Copy debug log</button>
-        </div>
-        <p id="debug-feedback" class="feedback" role="status"></p>
-        <div id="debug-events" hidden>
-          <h3 id="debug-log-heading">Recent events (UTC)</h3>
-          <pre id="debug-log" tabindex="0" aria-labelledby="debug-log-heading"></pre>
-        </div>
-      </section>
+      </div>
     </main>
 
     <footer>

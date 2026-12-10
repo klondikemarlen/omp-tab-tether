@@ -3,28 +3,22 @@
     "message": "Natural pairing"
   },
   "naturalPairingHint": {
-    "message": "Optional. Natural pairing sends the repository name and pull request number to GitHub without credentials. With the Tab Tether plugin running in OMP, visit a public pull request and select its matching Ptyxis tab. Return to both on a second visit to link them. The helper checks the branch and commit locally. Use manual links for private pull requests or other pages."
+    "message": "With Tab Tether running in OMP, visit a public pull request and select its matching Ptyxis tab. Repeat on a second visit to pair them."
   },
   "naturalPairingPrivacy": {
-    "message": "Disabling natural pairing stops new lookups without removing existing links. To revoke the optional permission, use Firefox’s add-on settings."
+    "message": "Sends the repository name and pull request number to GitHub without credentials. The helper checks the branch and commit locally. Turning natural pairing off keeps existing pairs. Revoke permission in Firefox’s add-on settings."
   },
-  "naturalPairingChecking": {
-    "message": "Checking…"
+  "manualPairingPrivacy": {
+    "message": "For private pull requests and other pages, use Pair a tab. Manual pairing needs no page access and sends no URL or page content to the helper. Pairing isn’t available in private windows."
   },
-  "naturalPairingUnavailable": {
+  "settingUnavailable": {
     "message": "Unavailable"
   },
-  "naturalPairingOn": {
+  "settingOn": {
     "message": "On"
   },
-  "naturalPairingOff": {
+  "settingOff": {
     "message": "Off"
-  },
-  "naturalPairingEnable": {
-    "message": "Enable natural pairing"
-  },
-  "naturalPairingDisable": {
-    "message": "Disable natural pairing"
   },
   "naturalPairingPermissionDenied": {
     "message": "Natural pairing is off. Firefox permission is required for GitHub lookups."
