@@ -1,58 +1,52 @@
 "use strict"
 
 const refreshIntervalMs = 500
-const pairingActionLabels = {
-  pair: "Pair with terminal",
-  add: "Add another terminal",
-  cancel: "Cancel",
-}
 const pairingStatus = document.getElementById("pairing-status")
-const pairingAction = document.getElementById("pairing-action")
-const pairingHint = document.getElementById("pairing-hint")
-const tetherAction = document.getElementById("tether-action")
-const tetherHint = document.getElementById("tether-hint")
-const defaultTetherHint = tetherHint.textContent
+const pairButton = document.getElementById("pair")
+const picker = document.getElementById("picker")
+const pickerStatus = document.getElementById("picker-status")
+const cancelButton = document.getElementById("cancel")
+const resumeTabButton = document.getElementById("resume-tab")
+const restoreHint = document.getElementById("restore-hint")
 const pairingFeedback = document.getElementById("pairing-feedback")
-const manualTerminalList = document.getElementById("manual-terminals")
-const naturalTerminalList = document.getElementById("natural-terminals")
-const terminalLists = {
-  manual: manualTerminalList,
-  natural: naturalTerminalList,
-}
+const partners = document.getElementById("partners")
+const emptyPartners = document.getElementById("empty")
 const terminalRows = new Map()
-const naturalPairingStatus = document.getElementById("natural-pairing-status")
-const naturalPairingAction = document.getElementById("natural-pairing-action")
-const naturalPairingFeedback = document.getElementById("natural-pairing-feedback")
-const debugStatus = document.getElementById("debug-status")
-const debugAction = document.getElementById("debug-action")
-const copyLog = document.getElementById("copy-log")
-const debugFeedback = document.getElementById("debug-feedback")
+const naturalSwitch = document.getElementById("natural")
+const naturalState = document.getElementById("natural-state")
+const naturalFeedback = document.getElementById("natural-pairing-feedback")
+const debugSwitch = document.getElementById("debug")
+const debugState = document.getElementById("debug-state")
 const debugEvents = document.getElementById("debug-events")
 const debugLog = document.getElementById("debug-log")
+const copyLog = document.getElementById("copy-log")
+const debugFeedback = document.getElementById("debug-feedback")
 
 let backgroundPage
 let tabId
 let popupState = null
+let nextTerminalRowNumber = 0
 let isChangingState = false
 let refreshTimer
 let currentRefresh
 
-pairingAction.addEventListener("click", handlePairingAction)
-tetherAction.addEventListener("click", handleTetherAction)
-naturalPairingAction.addEventListener("click", handleNaturalPairingAction)
-debugAction.addEventListener("click", handleDebugAction)
+pairButton.addEventListener("click", handlePairingAction)
+cancelButton.addEventListener("click", handlePairingAction)
+resumeTabButton.addEventListener("click", handleResumeTab)
+naturalSwitch.addEventListener("click", handleNaturalPairingAction)
+debugSwitch.addEventListener("click", handleDebugAction)
 copyLog.addEventListener("click", handleCopyLog)
 initializePopup()
 
 async function initializePopup() {
   const { version } = browser.runtime.getManifest()
-  document.getElementById("version").textContent = `Version ${version}`
+  document.getElementById("version").textContent = `v${version}`
+
   const { getMessage } = browser.i18n
   setText(document.getElementById("natural-pairing-heading"), getMessage("naturalPairingHeading"))
   setText(document.getElementById("natural-pairing-hint"), getMessage("naturalPairingHint"))
   setText(document.getElementById("natural-pairing-privacy"), getMessage("naturalPairingPrivacy"))
-  setText(naturalPairingStatus, getMessage("naturalPairingChecking"))
-  setText(naturalPairingAction, getMessage("naturalPairingEnable"))
+  setText(document.getElementById("manual-pairing-privacy"), getMessage("manualPairingPrivacy"))
 
   try {
     const [tab] = await browser.tabs.query({
@@ -60,9 +54,8 @@ async function initializePopup() {
       currentWindow: true,
     })
     if (tab?.incognito) {
-      setText(pairingStatus, "Linking is unavailable in private windows.")
-      document.getElementById("natural-pairing-panel").hidden = true
-      document.getElementById("debug-panel").hidden = true
+      setText(pairingStatus, "Pairing isn’t available in private windows.")
+      document.getElementById("settings").hidden = true
       return
     }
 
@@ -78,7 +71,6 @@ function refreshPopup(tab) {
   currentRefresh = loadPopupState(tab).finally(() => {
     if (!isChangingState) scheduleRefresh()
   })
-  return currentRefresh
 }
 
 async function loadPopupState(tab) {
@@ -102,168 +94,183 @@ function scheduleRefresh() {
 
 function renderPopupState(nextState) {
   popupState = nextState
+  renderPairingControls()
   renderTerminalLinks(popupState?.links ?? [])
-  renderDebugLog(popupState?.debugLog ?? "")
-  updateButtonAvailability()
+  renderSwitch(naturalSwitch, naturalState, popupState?.naturalPairingEnabled)
+  renderSwitch(debugSwitch, debugState, popupState?.debugEnabled)
+  renderDebugLog()
+  updateControlAvailability()
+}
 
-  if (!popupState) {
-    setText(pairingStatus, "Couldn’t read Tab Tether status.")
-    setText(naturalPairingStatus, browser.i18n.getMessage("naturalPairingUnavailable"))
-    setText(debugStatus, "Unavailable")
-    return
-  }
+function renderPairingControls() {
+  const focusedControl = document.activeElement
+  const action = popupState?.action
+  const isPicking = action === "cancel"
+  const canResumeTab = popupState?.canToggleTether && !popupState.tetherEnabled
 
-  setText(pairingStatus, popupState.status)
-  if (popupState.action) {
-    setText(pairingAction, pairingActionLabels[popupState.action])
-  }
-
-  if (popupState.tetherEnabled) {
-    setText(tetherAction, "Pause this Firefox tab")
+  pairingStatus.hidden = isPicking
+  if (isPicking) {
+    setText(pickerStatus, popupState.status)
   } else {
-    setText(tetherAction, "Resume this Firefox tab")
+    setText(pairingStatus, popupState?.status ?? "Couldn’t read Tab Tether status.")
   }
 
-  const { getMessage } = browser.i18n
-  if (popupState.naturalPairingEnabled) {
-    setText(naturalPairingStatus, getMessage("naturalPairingOn"))
-    setText(naturalPairingAction, getMessage("naturalPairingDisable"))
-  } else {
-    setText(naturalPairingStatus, getMessage("naturalPairingOff"))
-    setText(naturalPairingAction, getMessage("naturalPairingEnable"))
-  }
+  pairButton.hidden = action !== "pair" && action !== "add"
+  picker.hidden = !isPicking
+  resumeTabButton.hidden = !canResumeTab
+  restoreHint.hidden = !popupState || popupState.canEditTethers
+  emptyPartners.hidden = !popupState || popupState.links.length > 0 || (!action && !canResumeTab)
 
-  if (popupState.debugEnabled) {
-    setText(debugStatus, "On")
-    setText(debugAction, "Disable debug logging")
-  } else {
-    setText(debugStatus, "Off")
-    setText(debugAction, "Enable debug logging")
+  if (
+    (focusedControl === pairButton && pairButton.hidden) ||
+    (focusedControl === cancelButton && picker.hidden) ||
+    (focusedControl === resumeTabButton && resumeTabButton.hidden)
+  ) {
+    focusPairingAction()
   }
 }
 
-function renderDebugLog(log) {
+function focusPairingAction() {
+  if (!pairButton.hidden) {
+    pairButton.focus()
+  } else if (!picker.hidden) {
+    cancelButton.focus()
+  } else if (!resumeTabButton.hidden) {
+    resumeTabButton.focus()
+  } else {
+    pairingStatus.focus()
+  }
+}
+
+function renderTerminalLinks(links) {
+  for (const link of links) {
+    let row = terminalRows.get(link.id)
+    if (!row) {
+      row = createTerminalRow(link.id)
+      terminalRows.set(link.id, row)
+    }
+    renderTerminalRow(row, link)
+  }
+
+  if (terminalRows.size > links.length) {
+    const liveIds = new Set(links.map(({ id }) => id))
+    for (const [id, { item }] of terminalRows) {
+      if (liveIds.has(id)) continue
+
+      if (item.contains(document.activeElement)) focusPairingAction()
+      item.remove()
+      terminalRows.delete(id)
+    }
+  }
+
+  partners.hidden = links.length === 0
+}
+
+function createTerminalRow(id) {
+  const item = document.createElement("li")
+  const description = document.createElement("div")
+  const label = document.createElement("span")
+  const scope = document.createElement("small")
+  nextTerminalRowNumber += 1
+  scope.id = `unpair-scope-${nextTerminalRowNumber}`
+  scope.textContent = "Unpairing also affects other views of this PR."
+  const paused = document.createElement("small")
+  paused.textContent = "A pairing is paused for this tab."
+  description.append(label, scope, paused)
+
+  const actions = document.createElement("div")
+  actions.className = "row-actions"
+  const resumeButton = document.createElement("button")
+  resumeButton.type = "button"
+  resumeButton.className = "resume-pairing"
+  resumeButton.textContent = "Resume"
+  resumeButton.addEventListener("click", () => handleResumeTerminal(id))
+
+  const unpairButton = document.createElement("button")
+  unpairButton.type = "button"
+  unpairButton.className = "unpair"
+  unpairButton.textContent = "Unpair"
+  unpairButton.addEventListener("click", () => handleRemoveTerminalLink(id))
+
+  actions.append(resumeButton, unpairButton)
+  item.append(description, actions)
+  partners.append(item)
+  return {
+    item,
+    label,
+    scope,
+    paused,
+    resumeButton,
+    unpairButton,
+    pausedKind: null,
+  }
+}
+
+function renderTerminalRow(row, { label, manual, natural }) {
+  setText(row.label, label)
+  setAttribute(row.unpairButton, "aria-label", `Unpair ${label}`)
+  row.scope.hidden = !natural
+  if (natural) {
+    setAttribute(row.unpairButton, "aria-describedby", row.scope.id)
+  } else {
+    row.unpairButton.removeAttribute("aria-describedby")
+  }
+
+  row.pausedKind = null
+  if (manual?.isPaused) {
+    row.pausedKind = "manual"
+  } else if (natural?.isPaused) {
+    row.pausedKind = "natural"
+  }
+
+  row.paused.hidden = !row.pausedKind
+  if (row.pausedKind) {
+    setAttribute(row.resumeButton, "aria-label", `Resume ${row.pausedKind} pairing with ${label} for this tab`)
+  } else if (document.activeElement === row.resumeButton) {
+    row.unpairButton.focus()
+  }
+  row.resumeButton.hidden = !row.pausedKind
+}
+
+function renderSwitch(button, label, isEnabled) {
+  let message = "settingUnavailable"
+  if (isEnabled === true) {
+    message = "settingOn"
+  } else if (isEnabled === false) {
+    message = "settingOff"
+  }
+
+  setText(label, browser.i18n.getMessage(message))
+  setAttribute(button, "aria-checked", String(isEnabled === true))
+}
+
+function renderDebugLog() {
+  if (!popupState?.debugEnabled && debugEvents.contains(document.activeElement)) {
+    debugSwitch.focus()
+  }
+  debugEvents.hidden = !popupState?.debugEnabled
+
+  const log = popupState?.debugLog ?? ""
   if (debugLog.textContent === log) return
 
   const isAtEnd = debugLog.scrollHeight - debugLog.clientHeight - debugLog.scrollTop < 1
-  debugEvents.hidden = !log
   debugLog.textContent = log
   if (isAtEnd) debugLog.scrollTop = debugLog.scrollHeight
 }
 
-function renderTerminalLinks(links) {
-  for (const { id, label, kind, isPaused } of links) {
-    const rowKey = `${kind}:${id}`
-    let row = terminalRows.get(rowKey)
-    if (!row) {
-      row = createTerminalRow(id, kind)
-      terminalRows.set(rowKey, row)
-    }
-
-    let pauseAction = "Pause"
-    let terminalLabel = label
-    if (isPaused) {
-      pauseAction = "Resume"
-      terminalLabel = `${label} (paused)`
-    }
-
-    let linkLabel = `direct link to ${label}`
-    let unlinkScope = "from this Firefox tab"
-    if (kind === "natural") {
-      linkLabel = `automatic link to ${label}`
-      unlinkScope = "from all Firefox views of this pull request"
-    }
-
-    setText(row.label, terminalLabel)
-    setText(row.pauseButton, pauseAction)
-    setAttribute(row.pauseButton, "aria-label", `${pauseAction} ${linkLabel} in this Firefox tab`)
-    setAttribute(row.unlinkButton, "aria-label", `Unlink ${label} ${unlinkScope}`)
-  }
-
-  if (terminalRows.size !== links.length) {
-    const rowKeys = links.map(({ id, kind }) => `${kind}:${id}`)
-    const liveRowKeys = new Set(rowKeys)
-
-    for (const [rowKey, { item }] of terminalRows) {
-      if (liveRowKeys.has(rowKey)) continue
-
-      if (item.contains(document.activeElement)) pairingStatus.focus()
-      item.remove()
-      terminalRows.delete(rowKey)
-    }
-  }
-
-  terminalLists.manual.parentElement.hidden = !terminalLists.manual.childElementCount
-  terminalLists.natural.parentElement.hidden = !terminalLists.natural.childElementCount
-}
-
-function createTerminalRow(id, kind) {
-  const item = document.createElement("li")
-  const label = document.createElement("span")
-  const actions = document.createElement("div")
-  actions.className = "link-actions"
-
-  const pauseButton = document.createElement("button")
-  pauseButton.type = "button"
-  pauseButton.addEventListener("click", () => handleTerminalPauseAction(id, kind))
-
-  const unlinkButton = document.createElement("button")
-  unlinkButton.type = "button"
-  unlinkButton.textContent = "Unlink"
-  unlinkButton.addEventListener("click", () => handleRemoveTerminalLink(id, kind))
-  if (kind === "natural") {
-    unlinkButton.setAttribute("aria-describedby", "natural-links-hint")
-  }
-
-  actions.append(pauseButton, unlinkButton)
-  item.append(label, actions)
-  terminalLists[kind].append(item)
-  return {
-    item,
-    label,
-    pauseButton,
-    unlinkButton,
-  }
-}
-
-function updateButtonAvailability() {
+function updateControlAvailability() {
   const canUseControls = Boolean(popupState) && !isChangingState
   const canEditTethers = canUseControls && popupState.canEditTethers
-  const hasPairingAction = Boolean(popupState?.action)
-  const hasTetherAction = Boolean(popupState?.canToggleTether)
-  const canStartPairing = popupState?.action === "pair" || popupState?.action === "add"
+  setAttribute(pairButton, "aria-disabled", String(!canUseControls))
+  setAttribute(cancelButton, "aria-disabled", String(!canUseControls))
+  setAttribute(resumeTabButton, "aria-disabled", String(!canEditTethers))
+  setAttribute(naturalSwitch, "aria-disabled", String(!canUseControls))
+  setAttribute(debugSwitch, "aria-disabled", String(!canUseControls))
+  setAttribute(copyLog, "aria-disabled", String(!canUseControls || !popupState.debugLog))
 
-  if (
-    (document.activeElement === pairingAction && !hasPairingAction) ||
-    (document.activeElement === tetherAction && !hasTetherAction)
-  ) {
-    pairingStatus.focus()
-  }
-
-  pairingAction.hidden = !hasPairingAction
-  pairingHint.hidden = !canStartPairing
-  tetherAction.hidden = !hasTetherAction
-  tetherHint.hidden = !hasTetherAction
-  if (hasTetherAction && !popupState.canEditTethers) {
-    setText(tetherHint, "Pause, resume, and unlink are unavailable until Tab Tether finishes checking saved links.")
-  } else {
-    setText(tetherHint, defaultTetherHint)
-  }
-  if (canStartPairing) {
-    setAttribute(pairingAction, "aria-describedby", "pairing-hint")
-  } else {
-    pairingAction.removeAttribute("aria-describedby")
-  }
-
-  pairingAction.setAttribute("aria-disabled", String(!canUseControls))
-  tetherAction.setAttribute("aria-disabled", String(!canEditTethers))
-  naturalPairingAction.setAttribute("aria-disabled", String(!canUseControls))
-  debugAction.setAttribute("aria-disabled", String(!canUseControls))
-  copyLog.setAttribute("aria-disabled", String(!canUseControls || !popupState.debugLog))
-
-  for (const { pauseButton, unlinkButton } of terminalRows.values()) {
-    setAttribute(pauseButton, "aria-disabled", String(!canEditTethers))
-    setAttribute(unlinkButton, "aria-disabled", String(!canEditTethers))
+  for (const { resumeButton, unpairButton } of terminalRows.values()) {
+    setAttribute(resumeButton, "aria-disabled", String(!canEditTethers))
+    setAttribute(unpairButton, "aria-disabled", String(!canEditTethers))
   }
 }
 
@@ -275,154 +282,120 @@ function setAttribute(element, name, value) {
   if (element.getAttribute(name) !== value) element.setAttribute(name, value)
 }
 
-async function changePopupState(operation, feedback, failureMessage) {
+async function changePopupState(operation, feedback, failureMessage, unappliedMessage = failureMessage) {
   isChangingState = true
-  updateButtonAvailability()
   window.clearTimeout(refreshTimer)
-  await currentRefresh
+  updateControlAvailability()
+  setText(feedback, "")
 
   try {
-    const message = await operation()
-    setText(feedback, message)
+    if (await operation() === false) setText(feedback, unappliedMessage)
   } catch {
     setText(feedback, failureMessage)
   } finally {
-    await refreshPopup()
+    await currentRefresh
+    await loadPopupState()
     isChangingState = false
-    updateButtonAvailability()
+    updateControlAvailability()
     scheduleRefresh()
   }
 }
 
 function handlePairingAction() {
-  if (isChangingState || !popupState?.action) {
-    return
-  }
+  if (isChangingState || !popupState?.action) return
 
   const { action, actionToken } = popupState
-  return changePopupState(async () => {
-    const applied = await backgroundPage.runPairingAction(tabId, action, actionToken)
-    if (applied === false) {
-      return "Pairing status changed. Check this tab and try again."
-    }
-
-    return ""
-  }, pairingFeedback, "Couldn’t change pairing. Try again.")
+  return changePopupState(
+    () => backgroundPage.runPairingAction(tabId, action, actionToken),
+    pairingFeedback,
+    "Couldn’t change pairing. Try again.",
+    "Pairing status changed. Check this tab and try again.",
+  )
 }
 
-function handleRemoveTerminalLink(terminalId, kind) {
+function handleRemoveTerminalLink(terminalId) {
   if (isChangingState || !popupState?.canEditTethers) return
 
-  const link = popupState?.links.find(({ id, kind: linkKind }) => id === terminalId && linkKind === kind)
-  if (!link) return
-
   const { actionToken } = popupState
-  return changePopupState(async () => {
-    const applied = await backgroundPage.removeTerminalLink(tabId, terminalId, actionToken, kind)
-    if (!applied) {
-      return "Couldn’t confirm the unlink was saved. Check the terminal list."
-    }
-
-    if (kind === "natural") {
-      return `${link.label} unlinked from this pull request.`
-    }
-
-    return `${link.label} unlinked from this Firefox tab.`
-  }, pairingFeedback, "Couldn’t unlink the terminal. Try again.")
+  return changePopupState(
+    () => backgroundPage.removeTerminalLink(tabId, terminalId, actionToken),
+    pairingFeedback,
+    "Couldn’t unpair the terminal. Try again.",
+    "Couldn’t confirm the change was saved. Check the terminal list.",
+  )
 }
 
-function handleTerminalPauseAction(terminalId, kind) {
+function handleResumeTerminal(terminalId) {
   if (isChangingState || !popupState?.canEditTethers) return
 
-  const link = popupState?.links.find(({ id, kind: linkKind }) => id === terminalId && linkKind === kind)
-  if (!link) return
+  const kind = terminalRows.get(terminalId)?.pausedKind
+  if (!kind) return
 
   const { actionToken } = popupState
-  const { isPaused, label } = link
-  return changePopupState(async () => {
-    const applied = await backgroundPage.setTerminalLinkEnabled(tabId, terminalId, actionToken, {
-      enabled: isPaused,
+  return changePopupState(
+    () => backgroundPage.setTerminalLinkEnabled(tabId, terminalId, actionToken, {
+      enabled: true,
       kind,
-    })
-    if (!applied) {
-      return "Couldn’t confirm the change was saved. Check the terminal list."
-    }
-
-    if (isPaused) {
-      return `Resumed the link to ${label} for this Firefox tab.`
-    }
-
-    return `Paused the link to ${label} for this Firefox tab.`
-  }, pairingFeedback, "Couldn’t change the terminal link. Try again.")
+    }),
+    pairingFeedback,
+    "Couldn’t resume the pairing. Try again.",
+    "Couldn’t confirm the change was saved. Check the terminal list.",
+  )
 }
 
-function handleTetherAction() {
-  if (isChangingState || !popupState?.canEditTethers || !popupState.canToggleTether) {
-    return
-  }
+function handleResumeTab() {
+  if (isChangingState || !popupState?.canEditTethers || !popupState.canToggleTether || popupState.tetherEnabled) return
 
   const { actionToken } = popupState
-  const enabled = !popupState.tetherEnabled
-  return changePopupState(async () => {
-    const applied = await backgroundPage.setTetherEnabled(tabId, enabled, actionToken)
-    if (!applied) {
-      return "Couldn’t confirm the change was saved. Check this tab’s tether status."
-    }
-
-    return ""
-  }, pairingFeedback, "Couldn’t change tethering. Try again.")
+  return changePopupState(
+    () => backgroundPage.setTetherEnabled(tabId, true, actionToken),
+    pairingFeedback,
+    "Couldn’t resume this tab. Try again.",
+    "Couldn’t confirm the change was saved. Check this tab’s status.",
+  )
 }
 
 function handleNaturalPairingAction() {
-  if (isChangingState || !popupState) {
-    return
-  }
+  if (isChangingState || !popupState) return
 
   const { getMessage } = browser.i18n
-  const enabled = !popupState.naturalPairingEnabled
-  let permissionRequest
-  if (enabled) {
-    // Firefox requires the permission request to begin in the click handler.
-    permissionRequest = browser.permissions.request(backgroundPage.naturalPairingPermission)
-  }
+  const isEnabling = !popupState.naturalPairingEnabled
+  return changePopupState(
+    () => {
+      if (!isEnabling) return backgroundPage.setNaturalPairingEnabled(false)
 
-  const savingPreference = backgroundPage.setNaturalPairingEnabled(enabled, permissionRequest)
-  return changePopupState(async () => {
-    const applied = await savingPreference
-    if (!applied) {
-      return getMessage("naturalPairingPermissionDenied")
-    }
-
-    return ""
-  }, naturalPairingFeedback, getMessage("naturalPairingSaveError"))
+      // Firefox requires the permission request to start in this user gesture.
+      const permissionRequest = browser.permissions.request(backgroundPage.naturalPairingPermission)
+      return backgroundPage.setNaturalPairingEnabled(true, permissionRequest)
+    },
+    naturalFeedback,
+    getMessage("naturalPairingSaveError"),
+    getMessage("naturalPairingPermissionDenied"),
+  )
 }
 
 function handleDebugAction() {
-  if (isChangingState || !popupState) {
-    return
-  }
+  if (isChangingState || !popupState) return
 
   const wasDebugEnabled = popupState.debugEnabled
-  return changePopupState(async () => {
-    if (wasDebugEnabled) {
-      await backgroundPage.disableDebugLogging()
-      return "Debug logging disabled. Log cleared."
-    }
+  return changePopupState(
+    () => {
+      if (wasDebugEnabled) return backgroundPage.disableDebugLogging()
 
-    await backgroundPage.enableDebugLogging()
-    return "Debug logging enabled."
-  }, debugFeedback, "Couldn’t change debug logging. Try again.")
+      return backgroundPage.enableDebugLogging()
+    },
+    debugFeedback,
+    "Couldn’t change debug logging. Try again.",
+  )
 }
 
 async function handleCopyLog() {
-  if (isChangingState || !popupState?.debugLog) {
-    return
-  }
+  if (isChangingState || !popupState?.debugLog) return
 
   try {
     await navigator.clipboard.writeText(popupState.debugLog)
-    setText(debugFeedback, "Debug log copied.")
+    setText(debugFeedback, "Log copied.")
   } catch {
-    setText(debugFeedback, "Couldn’t copy the debug log to the clipboard. Try again.")
+    setText(debugFeedback, "Couldn’t copy the log. Select the log text to copy it manually.")
   }
 }
