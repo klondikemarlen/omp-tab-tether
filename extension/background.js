@@ -299,7 +299,7 @@ function matchesSavedNaturalView(tab, record, savedGroup) {
 
 function installSavedGraph(candidates, savedGroups, provenTerminals) {
   const installedGroups = new Set()
-  for (const { tab, record } of candidates) {
+  tetherState.installSavedTabs(candidates, (tab, record) => {
     const savedGroup = savedGroups[record.groupIndex]
     const matchesNatural = matchesSavedNaturalView(tab, record, savedGroup)
     if (matchesNatural && record.commitSha) {
@@ -316,7 +316,6 @@ function installSavedGraph(candidates, savedGroups, provenTerminals) {
       fromPopup: true,
     })
     const target = manualTabs.get(tab.id)
-    tetherState.keepMarker(target, record.marker)
     if (record.isDisabled) disabledTabs.add(tab.id)
     const tabLinkOrder = terminalLinks.restoreTabLinks(target, record, provenTerminals)
     manualSequence = Math.max(manualSequence, tabLinkOrder)
@@ -339,7 +338,8 @@ function installSavedGraph(candidates, savedGroups, provenTerminals) {
       group.blocksDiscovery = true
       if (!group.views.size) group.returningTabId = tab.id
     }
-  }
+    return target
+  })
 }
 
 async function initializeToolbar() {

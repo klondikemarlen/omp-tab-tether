@@ -57,11 +57,18 @@
       }
     }
 
-    keepMarker(target, marker) {
-      this.#tabMarkers.set(target, marker)
+    installSavedTabs(candidates, installTab) {
+      for (const { tab, record } of candidates) {
+        const target = installTab(tab, record)
+        this.#tabMarkers.set(target, record.marker)
+      }
     }
 
-    save(readGraph, update) {
+    save(readGraph) {
+      return this.#queueSave(readGraph)
+    }
+
+    #queueSave(readGraph, update) {
       // The incoming background must see the matching graph and ticket.
       if (this.#preparedUpdate) {
         this.#preparedUpdate.readDeferredGraph = readGraph
@@ -119,13 +126,13 @@
       let didSave
       do {
         if (update.browserSession) {
-          writing = this.save(readGraph, update)
+          writing = this.#queueSave(readGraph, update)
         } else {
           await this.flush()
           const graph = readGraph()
           if (graph.tabs.length || graph.groups.length) return "awaiting-browser-session"
 
-          writing = this.save(() => graph, update)
+          writing = this.#queueSave(() => graph, update)
         }
         didSave = await writing
       } while (writing !== this.#write)
@@ -186,7 +193,7 @@
         throw error
       }
 
-      this.keepMarker(target, marker)
+      this.#tabMarkers.set(target, marker)
       return marker
     }
 
