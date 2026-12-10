@@ -4291,6 +4291,7 @@ test("when the user tries to edit links during delayed proof, the saved graph is
   // Arrange
   const { updated, pairedPrTab, storage, savedSnapshot } = await openFirefoxAwaitingPausedLinkProof()
   const manualTerminal = await updated.pair(pairedPrTab.id)
+  const writesBeforeEdits = updated.storageWrites.length
 
   // Act
   await updated.toggleTether(pairedPrTab.id, false)
@@ -4308,6 +4309,9 @@ test("when the user tries to edit links during delayed proof, the saved graph is
 
   // Assert
   assert.deepEqual(storage, savedSnapshot)
+  const graphWrites = updated.storageWrites.slice(writesBeforeEdits)
+    .filter((keys) => keys.includes("liveTethersV1"))
+  assert.deepEqual(graphWrites, [])
 })
 
 test("when the helper still owes saved-link proof after manual pairing, the next update waits", async () => {
@@ -4721,22 +4725,6 @@ async function openFirefoxWithUnavailableRestoreHost() {
   }
 }
 
-async function interruptPopupRestore(updated, nativeHost, tabId) {
-  nativeHost.available = true
-  const interruptedGesture = updated.act(tabId, "pair")
-  await setImmediate()
-  const [interrupted] = updated.connections
-  const commands = interrupted.sent.slice()
-  interrupted.onDisconnect.emit()
-  await setImmediate()
-  const pairingAccepted = await interruptedGesture
-  return {
-    interrupted,
-    commands,
-    pairingAccepted,
-  }
-}
-
 test("when the restore host is unavailable, disconnects, and then reconnects without proof, the saved graph stays intact", async () => {
   // Arrange
   const { updated, nativeHost, storage, savedSnapshot, pairedPrTab } = await openFirefoxWithUnavailableRestoreHost()
@@ -4746,7 +4734,13 @@ test("when the restore host is unavailable, disconnects, and then reconnects wit
   await setImmediate()
   const storageWithHostUnavailable = structuredClone(storage)
 
-  await interruptPopupRestore(updated, nativeHost, pairedPrTab.id)
+  nativeHost.available = true
+  const interruptedGesture = updated.act(pairedPrTab.id, "pair")
+  await setImmediate()
+  const [interrupted] = updated.connections
+  interrupted.onDisconnect.emit()
+  await setImmediate()
+  await interruptedGesture
   const storageAfterDisconnect = structuredClone(storage)
 
   updated.requestUpdate(laterVersion)
@@ -4769,7 +4763,13 @@ test("when a restore connection is interrupted, the staged update waits for proo
   await setImmediate()
   const reloadsWithHostUnavailable = updated.reloads.slice()
 
-  await interruptPopupRestore(updated, nativeHost, pairedPrTab.id)
+  nativeHost.available = true
+  const interruptedGesture = updated.act(pairedPrTab.id, "pair")
+  await setImmediate()
+  const [interrupted] = updated.connections
+  interrupted.onDisconnect.emit()
+  await setImmediate()
+  await interruptedGesture
   const reloadsAfterDisconnect = updated.reloads.slice()
 
   updated.requestUpdate(laterVersion)
@@ -4798,7 +4798,15 @@ test("when a popup retry loses its restore connection, the replacement proves th
   const connectionsWithHostUnavailable = updated.connections.slice()
 
   // Act
-  const { interrupted, commands, pairingAccepted } = await interruptPopupRestore(updated, nativeHost, pairedPrTab.id)
+  nativeHost.available = true
+  const interruptedGesture = updated.act(pairedPrTab.id, "pair")
+  await setImmediate()
+  const [interrupted] = updated.connections
+  const commandsBeforeDisconnect = interrupted.sent.slice()
+  interrupted.onDisconnect.emit()
+  await setImmediate()
+  const pairingAccepted = await interruptedGesture
+
   updated.requestUpdate(laterVersion)
   await setImmediate()
   const healthy = updated.connections.at(-1)
@@ -4810,7 +4818,7 @@ test("when a popup retry loses its restore connection, the replacement proves th
 
   // Assert
   assert.deepEqual(connectionsWithHostUnavailable, [])
-  assert.deepEqual(commands, [
+  assert.deepEqual(commandsBeforeDisconnect, [
     {
       type: "restore",
       id: terminal,
@@ -4826,7 +4834,14 @@ test("when an interrupted restore recovers and a second update reloads, choosing
   const { updated, nativeHost, tabs, tabValues, pairedPrTab, terminal } = await openFirefoxWithUnavailableRestoreHost()
   updated.requestUpdate(laterVersion)
   await setImmediate()
-  await interruptPopupRestore(updated, nativeHost, pairedPrTab.id)
+  nativeHost.available = true
+  const interruptedGesture = updated.act(pairedPrTab.id, "pair")
+  await setImmediate()
+  const [interrupted] = updated.connections
+  interrupted.onDisconnect.emit()
+  await setImmediate()
+  await interruptedGesture
+
   updated.requestUpdate(laterVersion)
   await setImmediate()
   const healthy = updated.connections.at(-1)
@@ -5092,6 +5107,7 @@ test("when a paused tab closes during reload, the add-on restores only the survi
   // Arrange
   const storage = {}
   const tabValues = new Map()
+  const reloadEntered = Promise.withResolvers()
   const heldReload = Promise.withResolvers()
   const idleTab = prTab(1, nonPr)
   const survivingPrTab = prTab(2, firstPr)
@@ -5100,21 +5116,37 @@ test("when a paused tab closes during reload, the add-on restores only the survi
   const original = await openFirefox([...survivingTabs, closingPrTab], {
     storage,
     tabValues,
-    pausedReload: heldReload.promise,
+    pauseReload(preparedStorage) {
+      reloadEntered.resolve(preparedStorage)
+      return heldReload.promise
+    },
   })
   const survivingTerminal = await original.pair(survivingPrTab.id)
-  await original.pair(closingPrTab.id)
+  const closingTerminal = await original.pair(closingPrTab.id)
   await original.toggleTether(closingPrTab.id, false)
   original.selectTab(idleTab.id)
 
   // Act
-  await original.requestUpdate(updatedVersion)
+  const preparedStorage = await Promise.race([
+    reloadEntered.promise,
+    original.requestUpdate(updatedVersion),
+  ])
+  assert.ok(preparedStorage, "runtime.reload must start before the paused tab closes")
+  const { liveTetherUpdateV1: ticket, liveTethersV1: graph } = preparedStorage
+  assert.ok(ticket?.id, "the handoff ticket must be durable at reload entry")
+  assert.equal(ticket.previousVersion, manifest.version)
+  assert.equal(ticket.version, updatedVersion)
+  assert.equal(ticket.id, graph.updateId)
+  const closingRecord = graph.tabs.find(({ tabId }) => tabId === closingPrTab.id)
+  assert.equal(closingRecord?.isDisabled, true)
+  assert.deepEqual(closingRecord.manualLinks.map(({ id }) => id), [closingTerminal])
+
   original.close(closingPrTab.id)
   await setImmediate()
   heldReload.resolve()
   await setImmediate()
   const updated = await openFirefoxAfterUpdate(survivingTabs, {
-    storage,
+    storage: original.reloads[0],
     tabValues,
   })
   const [connection] = updated.connections
@@ -5613,7 +5645,7 @@ async function openFirefox(tabList, {
   failedStorageReads = new Set(),
   failedStorageRemovals = new Set(),
   pausedStorageRemoval,
-  pausedReload,
+  pauseReload,
   failedTabValueReads,
   pausedTabValueReads,
   fetchPullRequest,
@@ -5638,6 +5670,7 @@ async function openFirefox(tabList, {
   const inaccessiblePrivateWindows = new Set()
   const pendingTimers = new Map()
   const reloads = []
+  const storageWrites = []
   const storageRemovals = []
   const failedStorageWrites = new Set()
   let pausedStorageWrite
@@ -5683,7 +5716,7 @@ async function openFirefox(tabList, {
         }
       },
       async reload() {
-        if (pausedReload) await pausedReload
+        if (pauseReload) await pauseReload(structuredClone(storage))
         reloads.push(structuredClone(storage))
       },
       connectNative(name) {
@@ -5768,8 +5801,10 @@ async function openFirefox(tabList, {
           return results
         },
         async set(values) {
+          const keys = Object.keys(values)
+          storageWrites.push(keys)
           await pausedStorageWrite
-          if (rejectAllStorageWrites || Object.keys(values).some((key) => failedStorageWrites.has(key))) {
+          if (rejectAllStorageWrites || keys.some((key) => failedStorageWrites.has(key))) {
             throw new Error("Storage write failed")
           }
 
@@ -5989,6 +6024,7 @@ async function openFirefox(tabList, {
     connections,
     requests,
     reloads,
+    storageWrites,
     storageRemovals,
     requestUpdate(version) {
       onUpdateAvailable.emit({
