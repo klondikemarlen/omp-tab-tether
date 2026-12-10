@@ -8,21 +8,21 @@
     #tabEdges = new WeakMap()
     #naturalViewOrders = new WeakMap()
     #getPullRequestView
-    #onLinkRemoved
+    #onLinksRemoved
 
     constructor({
       getPullRequestView,
       forgetTerminal,
       cancelTerminalSelection,
       recordDebugEvent,
-      onLinkRemoved,
+      onLinksRemoved,
     }) {
       this.#getPullRequestView = getPullRequestView
       this.forgetTerminal = forgetTerminal
       this.cancelTerminalSelection = cancelTerminalSelection
       this.recordDebugEvent = recordDebugEvent
       // Notify before a last-reference forget can synchronously reset the graph.
-      this.#onLinkRemoved = onLinkRemoved
+      this.#onLinksRemoved = onLinksRemoved
     }
 
     trackManualTab(target) {
@@ -154,16 +154,35 @@
 
     *linkSnapshots(target) {
       const { manualLinks, pausedNaturalLinks } = this.#tabEdges.get(target)
-      const group = this.#getPullRequestView(target.tabId)?.group
+      const naturalGroup = this.#getPullRequestView(target.tabId)?.group ?? null
+      const terminals = this.linkedTerminals(target, {
+        includePaused: true,
+        naturalGroup,
+      })
 
-      // Report both edges even when terminal selection deduplicates them.
-      for (const { terminal, isPaused } of manualLinks.values()) {
-        yield this.#linkSnapshot(terminal, "manual", isPaused)
-      }
-      if (group) {
-        for (const terminal of group.links.values()) {
-          yield this.#linkSnapshot(terminal, "natural", pausedNaturalLinks.has(terminal.id))
+      for (const terminal of terminals) {
+        let manual = null
+        const manualLink = manualLinks.get(terminal.id)
+        if (manualLink) {
+          manual = Object.freeze({
+            isPaused: manualLink.isPaused,
+          })
         }
+
+        let natural = null
+        if (naturalGroup && terminal.group === naturalGroup) {
+          const isPaused = pausedNaturalLinks.has(terminal.id)
+          natural = Object.freeze({
+            isPaused,
+          })
+        }
+
+        yield Object.freeze({
+          id: terminal.id,
+          label: `Terminal ${terminal.number}`,
+          manual,
+          natural,
+        })
       }
     }
 
@@ -225,11 +244,23 @@
       this.recordDebugEvent("Natural pairing linked the pull request to a Ptyxis terminal.")
     }
 
-    removeManualLink(target, id) {
-      const link = this.#tabEdges.get(target).manualLinks.get(id)
-      if (!link) return false
+    removeTerminalLinks(target, id) {
+      const terminal = this.findTerminal(id)
+      if (!terminal) return false
 
-      this.#removeManualLink(target, link.terminal)
+      let linkedTarget
+      if (this.#tabEdges.get(target).manualLinks.has(id)) linkedTarget = target
+
+      let linkedGroup
+      const group = this.#getPullRequestView(target.tabId)?.group
+      if (group && terminal.group === group) linkedGroup = group
+      if (!linkedTarget && !linkedGroup) return false
+
+      if (linkedGroup) linkedGroup.blocksDiscovery = true
+      this.#removeLinks(terminal, {
+        target: linkedTarget,
+        group: linkedGroup,
+      })
       return true
     }
 
@@ -266,7 +297,9 @@
 
     removeTabLinks(target) {
       for (const { terminal } of this.#tabEdges.get(target).manualLinks.values()) {
-        this.#removeManualLink(target, terminal)
+        this.#removeLinks(terminal, {
+          target,
+        })
       }
     }
 
@@ -288,25 +321,16 @@
       this.#terminalsById.delete(terminal.id)
       if (terminal.group) this.removeNaturalLink(terminal)
       for (const target of this.manualTargets(terminal)) {
-        this.#removeManualLink(target, terminal)
+        this.#removeLinks(terminal, {
+          target,
+        })
       }
     }
 
     removeNaturalLink(terminal) {
-      const { group, id } = terminal
-      group.links.delete(id)
-      group.linkRevision += 1
-      terminal.group = null
-      for (const view of group.views) {
-        this.#tabEdges.get(view.manualTab).pausedNaturalLinks.delete(id)
-        this.cancelTerminalSelection(view.manualTab)
-      }
-      this.recordDebugEvent("Pull request unpaired.")
-      this.#onLinkRemoved({
-        kind: "natural",
-        group,
+      this.#removeLinks(terminal, {
+        group: terminal.group,
       })
-      this.#forgetUnreferencedTerminal(terminal)
     }
 
     reset({ manualTargets, pullRequestGroups, pullRequestViews }) {
@@ -340,15 +364,6 @@
       return Boolean(target && this.#tabEdges.get(target).pausedNaturalLinks.has(id))
     }
 
-    #linkSnapshot(terminal, kind, isPaused) {
-      return Object.freeze({
-        id: terminal.id,
-        number: terminal.number,
-        kind,
-        isPaused,
-      })
-    }
-
     #registerTerminal(id, reverseReady) {
       const number = ++this.#terminalNumber
       const terminal = {
@@ -366,15 +381,35 @@
       return terminal
     }
 
-    #removeManualLink(target, terminal) {
-      this.#tabEdges.get(target).manualLinks.delete(terminal.id)
-      this.#terminalEdges.get(terminal).manualTargets.delete(target)
-      target.revision += 1
-      this.cancelTerminalSelection(target)
-      this.recordDebugEvent("Tab unpaired.")
-      this.#onLinkRemoved({
-        kind: "manual",
+    #removeLinks(terminal, { target, group }) {
+      const { id } = terminal
+      if (target) {
+        this.#tabEdges.get(target).manualLinks.delete(id)
+        this.#terminalEdges.get(terminal).manualTargets.delete(target)
+        target.revision += 1
+      }
+      if (group) {
+        group.links.delete(id)
+        group.linkRevision += 1
+        terminal.group = null
+        for (const view of group.views) {
+          this.#tabEdges.get(view.manualTab).pausedNaturalLinks.delete(id)
+        }
+      }
+
+      // Both scopes must be detached before cancellation can reach the helper.
+      if (group) {
+        for (const view of group.views) {
+          this.cancelTerminalSelection(view.manualTab)
+        }
+        this.recordDebugEvent("Pull request unpaired.")
+      } else {
+        this.cancelTerminalSelection(target)
+        this.recordDebugEvent("Tab unpaired.")
+      }
+      this.#onLinksRemoved({
         target,
+        group,
       })
       this.#forgetUnreferencedTerminal(terminal)
     }

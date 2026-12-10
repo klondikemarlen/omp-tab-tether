@@ -145,7 +145,7 @@ const terminalLinks = new globalThis.TerminalLinks({
   forgetTerminal: (id) => sendToHost("forget", id),
   cancelTerminalSelection,
   recordDebugEvent,
-  onLinkRemoved: renderAfterLinkRemoval,
+  onLinksRemoved: renderAfterLinkRemoval,
 })
 let debugLog = ""
 let pending = null
@@ -704,13 +704,7 @@ function getPopupState(tabId) {
   const isDisabled = disabledTabs.has(tabId)
   let links
   if (target && !target.isDetached) {
-    links = Array.from(terminalLinks.linkSnapshots(target), ({ id, number, kind, isPaused }) => Object.freeze({
-      id,
-      label: `Terminal ${number}`,
-      kind,
-      isPaused,
-    }))
-    Object.freeze(links)
+    links = Object.freeze(Array.from(terminalLinks.linkSnapshots(target)))
   } else {
     links = []
   }
@@ -788,24 +782,12 @@ async function runPairingAction(tabId, expectedAction, actionToken) {
   return true
 }
 
-async function removeTerminalLink(tabId, id, actionToken, kind = "manual") {
+async function removeTerminalLink(tabId, id, actionToken) {
   const target = await getPopupActionTarget(tabId, actionToken)
   if (!managedTetherUpdate.canEditTethers) return false
   if (!isPopupActionTarget(target, actionToken)) return false
+  if (!terminalLinks.removeTerminalLinks(target, id)) return false
 
-  if (kind === "manual") {
-    if (!terminalLinks.removeManualLink(target, id)) return false
-
-    return tetherState.flush()
-  }
-  if (kind !== "natural") return false
-
-  const group = eligibleTabs.get(tabId)?.group
-  const terminal = terminalLinks.findTerminal(id)
-  if (!group || terminal?.group !== group) return false
-
-  group.blocksDiscovery = true
-  terminalLinks.removeNaturalLink(terminal)
   return tetherState.flush()
 }
 
@@ -1907,9 +1889,9 @@ async function activatePairedView({ terminal, target, version, revision, order }
   }
 }
 
-function renderAfterLinkRemoval({ kind, target, group }) {
+function renderAfterLinkRemoval({ target, group }) {
   saveTethers()
-  if (kind === "natural") {
+  if (group) {
     renderGroupToolbars(group)
   } else if (!target.isDetached) {
     renderToolbar(target)
