@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.9.0
+
+- Normal Firefox add-on updates keep verified pairings between still-open tabs without changing focus. A manual reinstall starts unpaired. After upgrading from 0.8.1 or earlier, pair once more: those versions kept links only in memory.
+
 ## 0.8.1
 
 - The opt-in Firefox debug log now explains why a natural pair is waiting or was refused, and when the first matching visit counted.

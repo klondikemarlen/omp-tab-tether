@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+import hashlib
 import json
 import os
 import re
@@ -6,20 +7,22 @@ import struct
 import sys
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from importlib import import_module
+from itertools import islice
 from threading import Lock
 
 import gi
 from gi.repository import Gio, GLib
 
 if __package__:
-    from . import discovery
+    from . import discovery, restoration
 else:
     import discovery
+    import restoration
 
 gi.require_version("Atspi", "2.0")
 Atspi = import_module("gi.repository.Atspi")
@@ -78,6 +81,10 @@ def is_uuid(value):
         return str(uuid.UUID(value)) == value
     except ValueError:
         return False
+
+
+def is_restorable_id(value):
+    return value != GROUP_SELECT_CAPABILITY_ID and uuid.UUID(value).version == 4
 
 
 def decode_head(head):
@@ -151,7 +158,13 @@ class CommandDecoder:
                 return kind, pairing_id, None, None, tuple(siblings)
             if kind == "arm-shared" and message.keys() == {"type", "id"} and pairing_id != GROUP_SELECT_CAPABILITY_ID:
                 return kind, pairing_id
-            if kind == "cancel-select" and message.keys() == {"type", "id"} and pairing_id == GROUP_SELECT_CAPABILITY_ID:
+            if (
+                kind in ("cancel-select", "check-browser-session")
+                and message.keys() == {"type", "id"}
+                and pairing_id == GROUP_SELECT_CAPABILITY_ID
+            ):
+                return kind, pairing_id
+            if kind == "restore" and message.keys() == {"type", "id"} and is_restorable_id(pairing_id):
                 return kind, pairing_id
             if kind not in ("arm", "forget", "select", "observe", "unwatch") or message.keys() != {"type", "id"}:
                 raise InvalidMessage
@@ -161,7 +174,19 @@ class CommandDecoder:
         return kind, pairing_id
 
 
-def write_event(stream, kind, pairing_id, *, visit=None, head=None, existing=None, reason=None):
+def write_event(
+    stream,
+    kind,
+    pairing_id,
+    *,
+    visit=None,
+    head=None,
+    existing=None,
+    reason=None,
+    reverse=None,
+    browser_session=None,
+    can_recheck_browser_session=False,
+):
     event = {
         "type": kind,
         "id": pairing_id,
@@ -170,6 +195,8 @@ def write_event(stream, kind, pairing_id, *, visit=None, head=None, existing=Non
         event["existing"] = existing
     if visit is not None:
         event["visit"] = visit
+    if reverse is not None:
+        event["reverse"] = reverse
     if reason is not None:
         event["reason"] = reason
     if head is not None:
@@ -179,6 +206,10 @@ def write_event(stream, kind, pairing_id, *, visit=None, head=None, existing=Non
             "branch": branch,
             "sha": sha,
         }
+    if browser_session is not None:
+        event["browserSession"] = browser_session
+    if can_recheck_browser_session:
+        event["canRecheckBrowserSession"] = True
 
     payload = json.dumps(event).encode("utf-8")
     stream.write(HEADER.pack(len(payload)) + payload)
@@ -229,6 +260,121 @@ class Pairing:
     has_manual_link: bool = False
 
 
+@dataclass(frozen=True)
+class PairingEvidence:
+    owner: PtyxisOwner
+    pair: Pairing
+
+    def encode(self):
+        pair = self.pair
+        automatic = None
+        if pair.automatic is not None:
+            registration = pair.automatic.registration
+            repository, branch, sha = pair.automatic.head
+            automatic = {
+                "head": {
+                    "repository": repository,
+                    "branch": branch,
+                    "sha": sha,
+                },
+                "instance": registration.instance,
+                "pid": registration.pid,
+                "startTicks": registration.start_ticks,
+            }
+
+        tab_uuid = None
+        if pair.reverse is not None:
+            tab_uuid = pair.reverse.tab_uuid
+
+        return {
+            "owner": [self.owner.name, self.owner.pid],
+            "frame": list(pair.frame),
+            "terminal": list(pair.terminal),
+            "reverse": tab_uuid,
+            "automatic": automatic,
+            "manual": pair.has_manual_link,
+        }
+
+    @classmethod
+    def decode(cls, pairing_id, record):
+        if type(record) is not dict:
+            return None
+
+        owner = record.get("owner")
+        frame = record.get("frame")
+        terminal = record.get("terminal")
+        reverse = record.get("reverse")
+        automatic = record.get("automatic")
+        manual = record.get("manual")
+        if (
+            type(owner) is not list
+            or len(owner) != 2
+            or not is_unique_bus_name(owner[0])
+            or type(owner[1]) is not int
+            or not 0 < owner[1] < 2**31
+            or not is_accessible_reference(frame)
+            or not is_accessible_reference(terminal)
+            or frame[0] != terminal[0]
+            or type(manual) is not bool
+        ):
+            return None
+        if reverse is not None and (type(reverse) is not str or not is_uuid(reverse)):
+            return None
+
+        owner = PtyxisOwner(*owner)
+        if reverse is not None:
+            reverse = ReverseTarget(owner, reverse)
+        if automatic is not None:
+            if reverse is None:
+                return None
+            automatic = decode_automatic_binding(automatic)
+            if automatic is None:
+                return None
+
+        return cls(owner, Pairing(pairing_id, tuple(frame), tuple(terminal), reverse, automatic, manual))
+
+
+def is_unique_bus_name(value):
+    return isinstance(value, str) and re.fullmatch(r":[0-9]+\.[0-9]+", value) is not None
+
+
+def is_accessible_reference(value):
+    return (
+        type(value) is list
+        and len(value) == 2
+        and is_unique_bus_name(value[0])
+        and isinstance(value[1], str)
+        and re.fullmatch(r"(?:/[a-zA-Z0-9_]+)+", value[1]) is not None
+    )
+
+
+def decode_automatic_binding(value):
+    if type(value) is not dict:
+        return None
+
+    instance = value.get("instance")
+    pid = value.get("pid")
+    start_ticks = value.get("startTicks")
+    if (
+        not isinstance(instance, str)
+        or re.fullmatch(r"[0-9a-f]{32}", instance) is None
+        or type(pid) is not int
+        or not 0 < pid < 2**31
+        or not isinstance(start_ticks, str)
+        or not discovery.DECIMAL.fullmatch(start_ticks)
+    ):
+        return None
+
+    try:
+        head = decode_head(value.get("head"))
+    except InvalidMessage:
+        return None
+
+    # Only the process identity is retained; startup never reuses focus credit.
+    registration = discovery.Registration(instance, pid, start_ticks, 0, 0)
+    return AutomaticBinding(head, registration)
+
+
 class Pairings:
     def __init__(self, emit, clock=time.monotonic):
         self.emit = emit
@@ -237,6 +383,7 @@ class Pairings:
         self.bound = {}
         self.last_terminal = None
         self.reverse_echo = None
+        self.restored_without_focus = set()
 
     def arm(self, pairing_id, deadline, selection, *, needs_focus_baseline=False, share_existing=False):
         if self.pending is not None:
@@ -258,6 +405,22 @@ class Pairings:
     def binding(self, pairing_id):
         return next((pair for pair in self.bound.values() if pair.id == pairing_id), None)
 
+    def restore(self, pair):
+        current = self.bound.get(pair.terminal)
+        if current is not None and current.id != pair.id:
+            return False
+        existing = self.binding(pair.id)
+        if existing is not None and existing.terminal != pair.terminal:
+            return False
+        if pair.automatic is not None and self.conflicts_with_automatic(pair.id, pair.automatic):
+            return False
+        if pair.reverse is not None and self.validate_reverse(pair.terminal, pair.reverse) is None:
+            return False
+
+        self.restored_without_focus.add(pair.terminal)
+        self.bound[pair.terminal] = pair
+        return True
+
     def forget(self, pairing_id):
         if self.pending is not None and self.pending.id == pairing_id:
             self.pending = None
@@ -268,13 +431,14 @@ class Pairings:
         if pair is not None:
             self.remove_terminal(pair.terminal)
 
-    def remove_terminal(self, terminal):
+    def remove_terminal(self, terminal, *, notify=True):
         pair = self.bound.pop(terminal, None)
+        self.restored_without_focus.discard(terminal)
         if self.last_terminal == terminal:
             self.last_terminal = None
         if self.reverse_echo is not None and self.reverse_echo[0] == terminal:
             self.reverse_echo = None
-        if pair is not None:
+        if pair is not None and notify:
             self.emit("forgotten", pair.id)
 
     def remove_accessible(self, reference):
@@ -343,7 +507,13 @@ class Pairings:
             return
 
         pair = self.bound.get(terminal)
-        if pair is None or pair.frame != selection.frame or terminal == previous_terminal:
+        if pair is None or pair.frame != selection.frame:
+            return
+        if terminal in self.restored_without_focus:
+            if not selection.focused or (terminal not in focused_terminals and selection.frame not in active_frames):
+                return
+            self.restored_without_focus.remove(terminal)
+        elif terminal == previous_terminal:
             return
         if pair.automatic is not None:
             fresh_focus = terminal in focused_terminals or selection.frame in active_frames
@@ -387,6 +557,7 @@ class Pairings:
         if existing is not None:
             self.emit("forgotten", existing.id)
 
+        self.restored_without_focus.discard(selection.terminal)
         self.bound[selection.terminal] = Pairing(pairing_id, selection.frame, selection.terminal, validated_reverse)
         self.emit("paired", pairing_id)
         if validated_reverse is not None:
@@ -427,8 +598,12 @@ class Pairings:
         if selection.terminal in self.bound or self.validate_reverse(selection.terminal, reverse) is None:
             return False
 
-        return not any(
-            pair.automatic is not None
+        return not self.conflicts_with_automatic(pairing_id, automatic)
+
+    def conflicts_with_automatic(self, pairing_id, automatic):
+        return any(
+            pair.id != pairing_id
+            and pair.automatic is not None
             and (
                 pair.automatic.head == automatic.head
                 or pair.automatic.registration.instance == automatic.registration.instance
@@ -729,6 +904,19 @@ class AccessibilitySession:
     def bus_closed(self, *_args):
         self.host.stop()
 
+    def restoration_scope(self):
+        # Unique connection names are only durable within their original bus.
+        try:
+            buses = [
+                call(bus, DBUS, DBUS_PATH, DBUS, "GetId", "(s)").unpack()[0]
+                for bus in (self.session_bus, self.bus)
+            ]
+        except GLib.Error:
+            return None
+
+        desktop = [os.environ.get(key, "") for key in ("XDG_SESSION_ID", "WAYLAND_DISPLAY", "DISPLAY")]
+        return hashlib.sha256(json.dumps([*buses, *desktop]).encode()).hexdigest()
+
     def confirms_owner(self, owner, reference, *, timeout_ms=500):
         application = self.applications.get(reference[0])
         if application is None or application[0] != owner.pid:
@@ -890,6 +1078,31 @@ class AccessibilitySession:
         # Hidden tabs can move between windows. Do not rely on the pair's old
         # frame alone to prove this cannot redirect terminal input.
         return self.active_frame() is None
+
+    def confirms_restored_endpoint(self, pair):
+        frame, terminal = pair.frame, pair.terminal
+        root = (frame[0], ACCESSIBLE_ROOT)
+        if self.application_children(root).count(frame) != 1:
+            return False
+        if self.role(frame) != Atspi.Role.FRAME or self.role(terminal) != Atspi.Role.TERMINAL:
+            return False
+        if has_state(self.states(frame), Atspi.StateType.DEFUNCT):
+            return False
+
+        # Hidden terminals need not be showing or focused. Follow the exact
+        # object reference back to its original frame without activating it.
+        visited = set()
+        node = terminal
+        while node != frame:
+            if node[0] != frame[0] or node == root or node in visited or len(visited) >= MAX_TREE_NODES:
+                raise UncertainTree
+            if has_state(self.states(node), Atspi.StateType.DEFUNCT):
+                return False
+
+            visited.add(node)
+            node = self.parent(node)
+
+        return True
 
     def application_children(self, reference):
         children = self.children(reference)
@@ -1592,6 +1805,9 @@ class NativeHost:
         self.natural = NaturalPairing(self.pairings, self.confirms_target, self.complete_motion)
         self.accessibility = AccessibilitySession(self)
         self.ptyxis = PtyxisSession(self.accessibility.session_bus, self.owner_lost, self.owner_available)
+        self.pairing_store = restoration.PairingStore(self.accessibility.restoration_scope())
+        self.restore_queue = OrderedDict()
+        self.restore_check_pending = False
 
     def stop(self):
         self.close_capture()
@@ -1605,6 +1821,7 @@ class NativeHost:
                 self.close_capture()
 
         if kind == "forgotten":
+            self.pairing_store.forget(pairing_id)
             self.discard_staged_link(pairing_id)
             self.natural.discard_candidate(pairing_id)
         if kind == "paired-existing" or (kind == "paired" and not fields):
@@ -1614,6 +1831,9 @@ class NativeHost:
                     evidence.focus.selection.terminal == pair.terminal or evidence.focus.reverse == pair.reverse
                 )
             )
+
+        if kind in ("paired", "paired-existing", "natural-forgotten"):
+            self.remember_pairing(self.pairings.binding(fields.get("existing", pairing_id)))
 
         try:
             write_event(sys.stdout.buffer, kind, pairing_id, **fields)
@@ -1626,7 +1846,15 @@ class NativeHost:
         GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, watch, self.read_input, fd)
         self.emit("group-select-ready", GROUP_SELECT_CAPABILITY_ID)
         self.emit("arm-shared-ready", GROUP_SELECT_CAPABILITY_ID)
+        self.report_browser_session()
         self.loop.run()
+
+    def report_browser_session(self):
+        browser_session = restoration.browser_session(sys.stdin.fileno(), sys.stdout.fileno())
+        if browser_session is None:
+            self.emit("restore-ready", GROUP_SELECT_CAPABILITY_ID, can_recheck_browser_session=True)
+        else:
+            self.emit("restore-ready", GROUP_SELECT_CAPABILITY_ID, browser_session=browser_session)
 
     def read_input(self, _source, _condition, fd):
         try:
@@ -1642,6 +1870,14 @@ class NativeHost:
         return GLib.SOURCE_REMOVE
 
     def handle_command(self, kind, pairing_id, head=None, visit_token=None, siblings=()):
+        if kind == "check-browser-session":
+            self.report_browser_session()
+            return
+
+        if kind == "restore":
+            self.restore_pairing(pairing_id)
+            return
+
         self.pairings.expire()
         if kind == "select-siblings":
             self.natural.cancel_motion(direction="terminal")
@@ -1667,6 +1903,8 @@ class NativeHost:
             self.unwatch(pairing_id)
             return
         if kind == "forget":
+            if not self.pairings.has_id(pairing_id):
+                self.pairing_store.forget(pairing_id)
             self.natural.discard_candidate(pairing_id)
             self.pairings.forget(pairing_id)
             return
@@ -1725,6 +1963,152 @@ class NativeHost:
 
         remaining_ms = max(1, int((deadline - time.monotonic()) * 1000) + 1)
         self.expiry_source = GLib.timeout_add(remaining_ms, self.expire)
+
+    def remember_pairing(self, pair):
+        if not is_restorable_id(pair.id) or not self.pairing_store.scope:
+            return
+
+        if pair.reverse is None:
+            try:
+                owner = self.ptyxis.verified_owner(timeout_ms=AUTOMATIC_BUS_TIMEOUT_MS)
+                if owner is None or not self.accessibility.confirms_owner(
+                    owner, pair.terminal, timeout_ms=AUTOMATIC_BUS_TIMEOUT_MS,
+                ):
+                    return
+            except GLib.Error:
+                return
+        else:
+            owner = pair.reverse.owner
+
+        self.pairing_store.remember(pair.id, PairingEvidence(owner, pair).encode())
+
+    def restore_pairing(self, pairing_id):
+        if pairing_id in self.restore_queue:
+            return
+
+        record = self.pairing_store.get(pairing_id)
+        evidence = PairingEvidence.decode(pairing_id, record)
+        if evidence is None:
+            self.expire_restoration(pairing_id, record)
+            return
+        if evidence.pair.automatic is None:
+            self.finish_restoration(evidence, record, {})
+            return
+
+        self.restore_queue[pairing_id] = (evidence, record)
+        if not self.restore_check_pending:
+            self.restore_check_pending = True
+            GLib.idle_add(self.check_restoration_heads)
+
+    def check_restoration_heads(self, retry_size=None):
+        if self.natural.stopped:
+            return GLib.SOURCE_REMOVE
+
+        batch_size = len(self.restore_queue)
+        if retry_size is not None:
+            batch_size = retry_size
+
+        heads = {
+            evidence.pair.automatic.head
+            for evidence, _record in islice(self.restore_queue.values(), batch_size)
+        }
+        future = self.natural.worker.submit(inspect_heads, heads)
+        future.add_done_callback(
+            lambda result: GLib.idle_add(
+                self.finish_restoration_batch, result, batch_size, retry_size is not None, time.monotonic()
+            )
+        )
+        return GLib.SOURCE_REMOVE
+
+    def finish_restoration_batch(self, result, batch_size, is_retry, finished_at):
+        if self.natural.stopped:
+            return GLib.SOURCE_REMOVE
+
+        inspection = result.result()
+        incomplete = inspection.inspection_failure == "incomplete-checkout-inspection"
+
+        for remaining in range(batch_size, 0, -1):
+            if incomplete or time.monotonic() - finished_at >= ECHO_SECONDS:
+                if remaining < batch_size:
+                    self.check_restoration_heads()
+                    return GLib.SOURCE_REMOVE
+
+                if not is_retry:
+                    self.check_restoration_heads(retry_size=remaining)
+                    return GLib.SOURCE_REMOVE
+
+                # Two callbacks without fresh proof leave the exchange incomplete, not expired.
+                for _ in range(remaining):
+                    self.restore_queue.popitem(last=False)
+                break
+
+            _, (evidence, record) = self.restore_queue.popitem(last=False)
+            self.finish_restoration(evidence, record, inspection.registrations)
+            if self.natural.stopped:
+                return GLib.SOURCE_REMOVE
+
+        if self.restore_queue:
+            self.check_restoration_heads()
+        else:
+            self.restore_check_pending = False
+
+        return GLib.SOURCE_REMOVE
+
+    def finish_restoration(self, evidence, record, matches):
+        pair = evidence.pair
+        if self.pairing_store.get(pair.id) != record:
+            self.emit("expired", pair.id)
+            return
+        if not self.confirms_restoration(evidence):
+            self.expire_restoration(pair.id, record)
+            return
+
+        head = None
+        if pair.automatic is not None:
+            head = pair.automatic.head
+            registration = matches.get(head)
+            if same_registration(registration, pair.automatic.registration):
+                pair = replace(pair, automatic=AutomaticBinding(head, registration))
+            elif pair.has_manual_link:
+                pair = replace(pair, automatic=None)
+                head = None
+                if not self.pairing_store.replace(pair.id, record, PairingEvidence(evidence.owner, pair).encode()):
+                    self.emit("expired", pair.id)
+                    return
+            else:
+                self.expire_restoration(pair.id, record)
+                return
+
+        if not self.pairings.restore(pair):
+            self.emit("expired", pair.id)
+            return
+
+        self.active_frames.discard(pair.frame)
+        self.focused_terminals.discard(pair.terminal)
+        self.emit("restored", pair.id, head=head, reverse=pair.reverse is not None)
+
+    def confirms_restoration(self, evidence):
+        pair = evidence.pair
+        try:
+            with self.accessibility.limit_automatic_queries():
+                return (
+                    self.accessibility.confirms_owner(evidence.owner, pair.terminal, timeout_ms=AUTOMATIC_BUS_TIMEOUT_MS)
+                    and self.accessibility.confirms_restored_endpoint(pair)
+                    and self.ptyxis.verified_owner(timeout_ms=AUTOMATIC_BUS_TIMEOUT_MS) == evidence.owner
+                )
+        except (GLib.Error, UncertainTree):
+            return False
+
+    def expire_restoration(self, pairing_id, record):
+        if record is not None:
+            self.pairing_store.replace(pairing_id, record, None)
+
+        pair = self.pairings.binding(pairing_id)
+        if pair is not None:
+            self.pairings.remove_terminal(pair.terminal, notify=False)
+
+        self.emit("expired", pairing_id)
+
 
     def unwatch(self, pairing_id):
         self.natural.unwatch(pairing_id)
@@ -1798,6 +2182,11 @@ class NativeHost:
 
 
     def owner_lost(self, owner_name):
+        self.pairing_store.forget_matching(
+            lambda _pairing_id, record: (
+                type(owner := record.get("owner")) is list and owner[:1] == [owner_name]
+            )
+        )
         if self.capture is not None and self.capture.owner.name == owner_name:
             self.close_capture()
         if self.passive_capture is not None and self.passive_capture.owner.name == owner_name:
@@ -2036,6 +2425,9 @@ class NativeHost:
             references.discard(reference)
 
     def terminal_removed(self, reference):
+        self.pairing_store.forget_matching(
+            lambda _pairing_id, record: list(reference) in (record.get("frame"), record.get("terminal"))
+        )
         self.active_frames.discard(reference)
         self.focused_terminals.discard(reference)
         if self.capture is not None:
@@ -2054,6 +2446,11 @@ class NativeHost:
         self.schedule_observation()
 
     def application_removed(self, bus_name, pid):
+        self.pairing_store.forget_matching(
+            lambda _pairing_id, record: (
+                type(terminal := record.get("terminal")) is list and terminal[:1] == [bus_name]
+            )
+        )
         if self.capture is not None and pid == self.capture.owner.pid:
             self.close_capture()
         if self.passive_capture is not None and pid == self.passive_capture.owner.pid:

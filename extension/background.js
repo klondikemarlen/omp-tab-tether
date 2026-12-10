@@ -114,6 +114,32 @@ const disabledTabs = new Set()
 const terminalActivations = new Map()
 const automaticallyActiveTabs = new Map()
 const debugEntries = []
+const tetherState = new globalThis.TetherState()
+const nativeTerminalRestore = new globalThis.NativeTerminalRestore({
+  capabilityId: groupSelectionCapability,
+  hasConnection: () => Boolean(port),
+  ensureConnection: () => Boolean(port) || connectHost(),
+  postToHost,
+})
+const managedTetherUpdate = new globalThis.ManagedTetherUpdate({
+  tetherState,
+  nativeTerminalRestore,
+  ensureHostConnection: () => {
+    if (!port) connectHost()
+  },
+  readTetherGraph,
+  addRestoreTerminalIds,
+  installSavedGraph,
+  onUpdateApplying: () => {
+    selectionVersion += 1
+  },
+  onRestoreAttempt: () => {
+    activationVersion += 1
+    pendingNewTabSelection = null
+  },
+  onRestoreSettled: renderAllToolbars,
+  recordDebugEvent,
+})
 const terminalLinks = new globalThis.TerminalLinks({
   getPullRequestView: (tabId) => eligibleTabs.get(tabId),
   forgetTerminal: (id) => sendToHost("forget", id),
@@ -139,6 +165,7 @@ let pendingBrowserRestore = null
 let activationVersion = 0
 let pendingNewTabSelection = null
 let activationWindowId
+let lastTabActivationWindowId
 let lastFirefoxWindowId
 let viewSequence = 0
 let manualSequence = 0
@@ -164,8 +191,14 @@ browser.tabs.onUpdated.addListener(observeUpdatedTab, {
 browser.tabs.onActivated.addListener(handleTabActivation)
 browser.tabs.onRemoved.addListener(removeTab)
 browser.tabs.onDetached.addListener(detachTab)
-browser.tabs.onAttached.addListener(refreshTab)
+browser.tabs.onAttached.addListener((tabId) => {
+  managedTetherUpdate.noteTabChange(tabId, "attached")
+  refreshTab(tabId)
+})
 browser.windows.onFocusChanged.addListener(handleWindowFocus)
+browser.runtime.onStartup.addListener(() => managedTetherUpdate.firefoxStarted())
+browser.runtime.onInstalled.addListener((event) => managedTetherUpdate.extensionInstalled(event))
+browser.runtime.onUpdateAvailable.addListener((event) => managedTetherUpdate.applyAvailableUpdate(event))
 browser.permissions.onAdded.addListener((permissions) => {
   if (includesNaturalPairingPermission(permissions)) {
     pendingNaturalPairingGrant?.(true)
@@ -181,6 +214,133 @@ browser.permissions.onRemoved.addListener((permissions) => {
 })
 const naturalPairingInitialized = initializeNaturalPairing()
 initializeToolbar()
+
+function isPersistedGroup(group) {
+  return group.blocksDiscovery || terminalLinks.hasNaturalLinks(group)
+}
+
+function saveTethers() {
+  if (!managedTetherUpdate.canSaveLiveGraph) return
+
+  tetherState.save(readTetherGraph)
+}
+
+function readTetherGraph() {
+  const savedGroups = []
+  const groupIndexes = new Map()
+  const returningGroupIndexesByTab = new Map()
+  for (const group of groups.values()) {
+    if (!isPersistedGroup(group)) continue
+
+    const index = savedGroups.length
+    const links = terminalLinks.saveGroupLinks(group)
+    savedGroups.push({
+      pullRequest: group.pullRequest,
+      context: group.context,
+      blocksDiscovery: group.blocksDiscovery,
+      links,
+    })
+    groupIndexes.set(group, index)
+    if (group.returningTabId !== null) {
+      let returningGroupIndexes = returningGroupIndexesByTab.get(group.returningTabId)
+      if (!returningGroupIndexes) {
+        returningGroupIndexes = []
+        returningGroupIndexesByTab.set(group.returningTabId, returningGroupIndexes)
+      }
+      returningGroupIndexes.push(index)
+    }
+  }
+
+  const tabs = []
+  for (const target of manualTabs.values()) {
+    const { tabId } = target
+    const view = eligibleTabs.get(tabId)
+    const groupIndex = groupIndexes.get(view?.group)
+    const returningGroupIndexes = returningGroupIndexesByTab.get(tabId) ?? []
+    const isDisabled = disabledTabs.has(tabId)
+    if (!isDisabled && !terminalLinks.hasManualLinks(target) &&
+        groupIndex === undefined && !returningGroupIndexes.length) continue
+
+    const opening = commitOpenings.get(tabId)
+    let commitSha
+    if (groupIndex !== undefined && opening?.isVerified) commitSha = opening.commit.sha
+    const links = terminalLinks.saveTabLinks(target, view)
+    tabs.push({
+      target,
+      isDisabled,
+      groupIndex,
+      returningGroupIndexes,
+      commitSha,
+      ...links,
+    })
+  }
+  return {
+    tabs,
+    groups: savedGroups,
+  }
+}
+
+function addRestoreTerminalIds(terminalIds, tab, record, savedGroups) {
+  for (const { id } of record.manualLinks) terminalIds.add(id)
+  const savedGroup = savedGroups[record.groupIndex]
+  if (matchesSavedNaturalView(tab, record, savedGroup)) {
+    for (const { id } of savedGroup.links) terminalIds.add(id)
+  }
+}
+
+function matchesSavedNaturalView(tab, record, savedGroup) {
+  if (!savedGroup || firefoxContext(tab) !== savedGroup.context) return false
+  if (!record.commitSha) return pullRequestFromUrl(tab.url) === savedGroup.pullRequest
+
+  const commit = standaloneCommitFromUrl(tab.url)
+  return commit?.sha === record.commitSha &&
+    commit.repository === savedGroup.pullRequest.split("#")[0]
+}
+
+function installSavedGraph(candidates, savedGroups, provenTerminals) {
+  const installedGroups = new Set()
+  tetherState.installSavedTabs(candidates, (tab, record) => {
+    const savedGroup = savedGroups[record.groupIndex]
+    const matchesNatural = matchesSavedNaturalView(tab, record, savedGroup)
+    if (matchesNatural && record.commitSha) {
+      const commit = standaloneCommitFromUrl(tab.url)
+      commitOpenings.set(tab.id, {
+        commit,
+        pullRequest: savedGroup.pullRequest,
+        context: savedGroup.context,
+        isVerified: true,
+      })
+    }
+    observeTab(tab, {
+      attached: true,
+      fromPopup: true,
+    })
+    const target = manualTabs.get(tab.id)
+    if (record.isDisabled) disabledTabs.add(tab.id)
+    const tabLinkOrder = terminalLinks.restoreTabLinks(target, record, provenTerminals)
+    manualSequence = Math.max(manualSequence, tabLinkOrder)
+    if (matchesNatural) {
+      const view = eligibleTabs.get(tab.id)
+      if (!installedGroups.has(view.group)) {
+        installedGroups.add(view.group)
+        view.group.blocksDiscovery = savedGroup.blocksDiscovery
+        const groupLinkOrder = terminalLinks.restoreGroupLinks(view.group, savedGroup.links, provenTerminals)
+        manualSequence = Math.max(manualSequence, groupLinkOrder)
+      }
+      const viewLinkOrder = terminalLinks.restoreViewLinks(view, record)
+      manualSequence = Math.max(manualSequence, viewLinkOrder)
+    }
+    for (const index of record.returningGroupIndexes) {
+      const returning = savedGroups[index]
+      if (firefoxContext(tab) !== returning.context) continue
+
+      const group = groups.forView(returning.pullRequest, returning.context)
+      group.blocksDiscovery = true
+      if (!group.views.size) group.returningTabId = tab.id
+    }
+    return target
+  })
+}
 
 async function initializeToolbar() {
   const tabs = await browser.tabs.query({
@@ -214,6 +374,7 @@ async function refreshTab(tabId) {
 }
 
 function observeCreatedTab(tab) {
+  managedTetherUpdate.noteTabChange(tab.id, "ended")
   if (tab.incognito) return
 
   if (!tab.discarded && isBlankNewTab(tab.url)) {
@@ -247,6 +408,7 @@ function observeCreatedTab(tab) {
 }
 
 function observeUpdatedTab(tabId, changes, tab) {
+  managedTetherUpdate.noteTabChange(tabId, "updated")
   if (tab.incognito) return
 
   // Firefox still exposes completion when it cannot disclose the loaded URL.
@@ -422,6 +584,7 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
     }
     group.views.add(target)
     eligibleTabs.set(tab.id, target)
+    if (isPersistedGroup(group)) saveTethers()
   } else {
     target.windowId = tab.windowId
     target.isDetached = false
@@ -432,6 +595,7 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
 }
 
 function detachTab(tabId) {
+  managedTetherUpdate.noteTabChange(tabId, "detached")
   forgetNewTab(tabId)
   terminalActivations.delete(tabId)
   const opening = commitOpenings.get(tabId)
@@ -469,6 +633,7 @@ function stopTrackingTab(target) {
   forgetLearning(target)
   terminalLinks.leavePullRequestView(target)
 
+  if (isPersistedGroup(group)) saveTethers()
   if (group.views.size > 0) return
 
   if (group.blocksDiscovery) {
@@ -480,6 +645,7 @@ function stopTrackingTab(target) {
 }
 
 function removeTab(tabId) {
+  managedTetherUpdate.noteTabChange(tabId, "ended")
   forgetNewTab(tabId)
   const target = eligibleTabs.get(tabId)
   if (target) stopTrackingTab(target)
@@ -494,11 +660,11 @@ function removeTab(tabId) {
     if (pending?.target === manualTab) cancelPending()
     terminalLinks.removeTabLinks(manualTab)
   }
-
-  disabledTabs.delete(tabId)
+  if (disabledTabs.delete(tabId)) saveTethers()
   for (const group of groups.values()) {
     if (group.returningTabId !== tabId) continue
 
+    saveTethers()
     groups.delete(group)
   }
 }
@@ -524,6 +690,8 @@ function isPopupActionTarget(target, actionToken) {
 }
 
 function refreshPopupTab(tab) {
+  managedTetherUpdate.popupOpened()
+
   observeTab(tab, {
     fromPopup: true,
   })
@@ -555,6 +723,7 @@ function getPopupState(tabId) {
     actionToken: popupActionToken(target),
     tetherEnabled: !isDisabled,
     canToggleTether,
+    canEditTethers: managedTetherUpdate.canEditTethers,
     naturalPairingEnabled,
     debugEnabled,
     debugLog: getDebugLog(),
@@ -562,12 +731,15 @@ function getPopupState(tabId) {
 }
 
 async function getPopupActionTarget(tabId, actionToken) {
+  if (!managedTetherUpdate.canRouteLiveGesture) return null
+
   const target = manualTabs.get(tabId)
   const view = eligibleTabs.get(tabId)
   if (!isPopupActionTarget(target, actionToken)) return null
 
   const activeTab = await readLastFocusedFirefoxView()
   if (
+    !managedTetherUpdate.canRouteLiveGesture ||
     activeTab?.id !== tabId ||
     !isPopupActionTarget(target, actionToken) ||
     !tabMatchesTarget(activeTab, target)
@@ -588,6 +760,19 @@ async function getPopupActionTarget(tabId, actionToken) {
 async function runPairingAction(tabId, expectedAction, actionToken) {
   if (!expectedAction) return false
 
+  const decision = managedTetherUpdate.pairingGestureDecision
+  if (decision === "blocked") return false
+
+  if (decision === "recover-first") {
+    const current = manualTabs.get(tabId)
+    if (!isPopupActionTarget(current, actionToken)) return false
+    if (getPairingState(tabId, current).action !== expectedAction) return false
+
+    // Retry the saved links before arming a replacement. The normal checks
+    // below revalidate both this gesture and the active tab after recovery.
+    await managedTetherUpdate.retrySavedLinks()
+  }
+
   const target = await getPopupActionTarget(tabId, actionToken)
   if (!isPopupActionTarget(target, actionToken)) return false
   if (getPairingState(tabId, target).action !== expectedAction) return false
@@ -605,9 +790,14 @@ async function runPairingAction(tabId, expectedAction, actionToken) {
 
 async function removeTerminalLink(tabId, id, actionToken, kind = "manual") {
   const target = await getPopupActionTarget(tabId, actionToken)
+  if (!managedTetherUpdate.canEditTethers) return false
   if (!isPopupActionTarget(target, actionToken)) return false
 
-  if (kind === "manual") return terminalLinks.removeManualLink(target, id)
+  if (kind === "manual") {
+    if (!terminalLinks.removeManualLink(target, id)) return false
+
+    return tetherState.flush()
+  }
   if (kind !== "natural") return false
 
   const group = eligibleTabs.get(tabId)?.group
@@ -616,21 +806,24 @@ async function removeTerminalLink(tabId, id, actionToken, kind = "manual") {
 
   group.blocksDiscovery = true
   terminalLinks.removeNaturalLink(terminal)
-  return true
+  return tetherState.flush()
 }
 
 async function setTerminalLinkEnabled(tabId, id, actionToken, options) {
   const target = await getPopupActionTarget(tabId, actionToken)
+  if (!managedTetherUpdate.canEditTethers) return false
   if (!isPopupActionTarget(target, actionToken)) return false
 
   if (!terminalLinks.setLinkEnabled(target, id, options)) return false
 
   renderToolbar(target)
-  return true
+  saveTethers()
+  return tetherState.flush()
 }
 
 async function setTetherEnabled(tabId, enabled, actionToken) {
   const target = await getPopupActionTarget(tabId, actionToken)
+  if (!managedTetherUpdate.canEditTethers) return false
   if (!isPopupActionTarget(target, actionToken)) return false
 
   const isEnabled = !disabledTabs.has(tabId)
@@ -655,7 +848,8 @@ async function setTetherEnabled(tabId, enabled, actionToken) {
     if (pending?.target === target) cancelPending()
   }
   renderToolbar(target)
-  return true
+  saveTethers()
+  return tetherState.flush()
 }
 
 async function initializeNaturalPairing() {
@@ -752,6 +946,8 @@ function startObservation() {
 }
 
 function canDiscoverTarget(target) {
+  if (!managedTetherUpdate.canRouteLiveGesture) return false
+
   return naturalPairingEnabled &&
     eligibleTabs.get(target.tabId) === target &&
     isLiveTarget(target) &&
@@ -1078,6 +1274,7 @@ function resetConnection() {
   terminalSelectionTarget = null
   pendingBrowserRestore = null
   pendingNewTabSelection = null
+  nativeTerminalRestore.resetConnection()
   selectionVersion += 1
   clearDiscovery()
   isHostUnavailable = true
@@ -1100,11 +1297,17 @@ function resetConnection() {
     view.hasLearning = false
   }
 
+  saveTethers()
   renderAllToolbars()
 }
 
 function handleHostMessage(message) {
   if (typeof message?.id !== "string") return
+  const restoreEvent = nativeTerminalRestore.handleMessage(message)
+  if (restoreEvent) {
+    managedTetherUpdate.handleNativeRestoreEvent(restoreEvent)
+    return
+  }
 
   const { type, id } = message
   if (id === groupSelectionCapability) {
@@ -1185,11 +1388,12 @@ function handleHostMessage(message) {
     renderAllToolbars()
     return
   }
+  if (!managedTetherUpdate.canHandleLinkedTerminalEvents) return
 
   const terminal = terminalLinks.findTerminal(id)
   if (!terminal) return
 
-  if (type === "selected") {
+  if (type === "selected" && managedTetherUpdate.canRouteLiveGesture) {
     terminalSelectionTarget = null
     showPairedTab(terminal)
   } else if (type === "reverse-ready") {
@@ -1216,7 +1420,7 @@ async function finishPairing(request, existing) {
   const pairingOrder = ++manualSequence
   const { id, target } = request
   const tab = await readLiveTab(target)
-  if (pending !== request) return
+  if (pending !== request || !managedTetherUpdate.canFinishManualPairing) return
 
   if (!tab) {
     cancelPending()
@@ -1237,6 +1441,7 @@ async function finishPairing(request, existing) {
     reverseReady: request.reverseReady,
     existing,
   })
+  saveTethers()
   renderAllToolbars()
 }
 
@@ -1254,6 +1459,7 @@ async function finishLearnedPair(visit) {
   target.hasLearning = false
   const { group, learningId } = target
   terminalLinks.pairPullRequest(group, learningId)
+  saveTethers()
   renderGroupToolbars(group)
 }
 
@@ -1299,6 +1505,8 @@ function cancelTerminalSelection(target = terminalSelectionTarget) {
 }
 
 function selectTerminalForView(target, naturalGroup) {
+  if (!managedTetherUpdate.canRouteLiveGesture) return
+
   let preferred = null
   let preferredOrder = 0
   let candidateCount = 0
@@ -1333,6 +1541,8 @@ function selectTerminalForView(target, naturalGroup) {
 }
 
 function followManualFirefoxView(tab, view = eligibleTabs.get(tab.id)) {
+  if (!managedTetherUpdate.canRouteLiveGesture) return
+
   const target = manualTabs.get(tab.id)
   if (!isLiveTarget(target) || !tabMatchesTarget(tab, target)) return
 
@@ -1344,6 +1554,7 @@ function followManualFirefoxView(tab, view = eligibleTabs.get(tab.id)) {
 
   if (terminalLinks.hasManualLinks(target) || terminalLinks.hasNaturalLinks(naturalGroup)) {
     selectTerminalForView(target, naturalGroup)
+    saveTethers()
   }
   if (naturalView && !terminalLinks.hasNaturalLinks(naturalGroup)) {
     beginVisit(naturalView)
@@ -1373,6 +1584,12 @@ async function handleWindowFocus(windowId) {
 
   const previousWindowId = activationWindowId
   activationWindowId = windowId
+  // Firefox can report its first window focus after a tab activation in that window.
+  if (previousWindowId === undefined && windowId === lastTabActivationWindowId) {
+    lastFirefoxWindowId = windowId
+    return
+  }
+
   const version = ++activationVersion
   pendingNewTabSelection = null
   // Losing Firefox focus lets the terminal supply evidence for the current visit.
@@ -1383,7 +1600,7 @@ async function handleWindowFocus(windowId) {
   cancelTerminalSelection()
   stopDiscovery()
   // Initial window focus may be Firefox restoring its previous session.
-  if (previousWindowId === undefined) return
+  if (previousWindowId === undefined || !managedTetherUpdate.canRouteLiveGesture) return
 
   let tabs
   try {
@@ -1403,6 +1620,8 @@ async function handleWindowFocus(windowId) {
 }
 
 async function handleTabActivation({ tabId, windowId }) {
+  if (!managedTetherUpdate.canRouteLiveGesture) return
+
   const terminalActivation = terminalActivations.get(tabId)
   if (terminalActivation?.windowId === windowId) {
     terminalActivations.delete(tabId)
@@ -1422,6 +1641,7 @@ async function handleTabActivation({ tabId, windowId }) {
   }
 
   const version = ++activationVersion
+  lastTabActivationWindowId = windowId
   selectionVersion += 1
   cancelTerminalSelection()
   const opening = commitOpenings.get(tabId)
@@ -1471,6 +1691,7 @@ async function showPairedTab(terminal) {
   const order = ++manualSequence
   terminalLinks.recordNaturalTerminalSelection(terminal, order)
 
+  if (terminal.group) saveTethers()
   const selectedView = await readLastFocusedFirefoxView()
   if (!selectedView || selectedView.incognito || !isCurrentTerminalSelection(terminal, version)) {
     return
@@ -1479,6 +1700,7 @@ async function showPairedTab(terminal) {
   const visibleManualTarget = visibleManuallyLinkedTarget(selectedView, terminal)
   if (visibleManualTarget) {
     terminalLinks.recordManualTerminalSelection(visibleManualTarget, terminal, order)
+    saveTethers()
     return
   }
   if (hasVisibleNaturalLink(selectedView, terminal)) return
@@ -1681,10 +1903,12 @@ async function activatePairedView({ terminal, target, version, revision, order }
     isLinkedBrowserTarget(target, terminal)
   ) {
     terminalLinks.recordManualTerminalSelection(target, terminal, order)
+    saveTethers()
   }
 }
 
 function renderAfterLinkRemoval({ kind, target, group }) {
+  saveTethers()
   if (kind === "natural") {
     renderGroupToolbars(group)
   } else if (!target.isDetached) {

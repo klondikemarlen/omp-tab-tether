@@ -18,9 +18,12 @@ EXTENSION_ID = "tab-tether@klondikemarlen.github.io"
 EXTENSION_FILES = (
     "manifest.json",
     "fetch-pull-request-head.js",
+    "managed-tether-update.js",
+    "native-terminal-restore.js",
     "pull-request-views.js",
     "request-native-terminal-selection.js",
     "terminal-links.js",
+    "tether-state.js",
     "background.js",
     "_locales/en/messages.json",
     "icons/tether.svg",
@@ -71,8 +74,9 @@ def install(sandboxed):
             for filename in EXTENSION_FILES:
                 archive.write(ROOT / "extension" / filename, filename)
 
-    with installation_file(destination / "discovery.py", 0o600) as staged:
-        shutil.copyfile(ROOT / "host/discovery.py", staged)
+    for module in ("discovery.py", "restoration.py"):
+        with installation_file(destination / module, 0o600) as staged:
+            shutil.copyfile(ROOT / "host" / module, staged)
 
     with installation_file(executable, 0o700) as staged:
         shutil.copyfile(ROOT / "host/tab_tether.py", staged)

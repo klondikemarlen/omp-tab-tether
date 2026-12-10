@@ -60,6 +60,81 @@
       return Boolean(group && terminal.group === group && !this.#isNaturalLinkPaused(target, terminal.id))
     }
 
+    saveTabLinks(target, view) {
+      const { manualLinks, pausedNaturalLinks } = this.#tabEdges.get(target)
+      const manualLinkRecords = Array.from(manualLinks.values(), (link) => ({
+        id: link.terminal.id,
+        isPaused: link.isPaused,
+        firefoxSelectionOrder: link.firefoxSelectionOrder,
+        terminalSelectionOrder: link.terminalSelectionOrder,
+      }))
+      const pausedNaturalLinkIds = [...pausedNaturalLinks]
+      const naturalViewOrder = this.#naturalViewOrders.get(view) ?? 0
+
+      return {
+        manualLinks: manualLinkRecords,
+        pausedNaturalLinks: pausedNaturalLinkIds,
+        naturalViewOrder,
+      }
+    }
+
+    saveGroupLinks(group) {
+      return Array.from(group.links.values(), (terminal) => {
+        const { naturalSelectionOrder } = this.#terminalEdges.get(terminal)
+        return {
+          id: terminal.id,
+          order: naturalSelectionOrder,
+        }
+      })
+    }
+
+    restoreTabLinks(target, record, provenTerminals) {
+      const { manualLinks } = this.#tabEdges.get(target)
+      let order = 0
+      for (const { id, isPaused, firefoxSelectionOrder, terminalSelectionOrder } of record.manualLinks) {
+        const evidence = provenTerminals.get(id)
+        if (!evidence) continue
+
+        const terminal = this.findTerminal(id) ?? this.#registerTerminal(id, evidence.reverse)
+        manualLinks.set(id, {
+          terminal,
+          isPaused,
+          firefoxSelectionOrder,
+          terminalSelectionOrder,
+        })
+        this.#terminalEdges.get(terminal).manualTargets.add(target)
+        order = Math.max(order, firefoxSelectionOrder, terminalSelectionOrder)
+      }
+      return order
+    }
+
+    restoreGroupLinks(group, links, provenTerminals) {
+      let newestOrder = 0
+      for (const { id, order } of links) {
+        const evidence = provenTerminals.get(id)
+        if (!evidence?.isLearned) continue
+
+        const terminal = this.findTerminal(id) ?? this.#registerTerminal(id, evidence.reverse)
+        if (terminal.group) continue
+
+        terminal.group = group
+        group.links.set(id, terminal)
+        this.#terminalEdges.get(terminal).naturalSelectionOrder = order
+        newestOrder = Math.max(newestOrder, order)
+      }
+      return newestOrder
+    }
+
+    restoreViewLinks(view, record) {
+      const { group, manualTab } = view
+      const { pausedNaturalLinks } = this.#tabEdges.get(manualTab)
+      for (const id of record.pausedNaturalLinks) {
+        if (group.links.has(id)) pausedNaturalLinks.add(id)
+      }
+      this.#naturalViewOrders.set(view, record.naturalViewOrder)
+      return record.naturalViewOrder
+    }
+
     *linkedTerminals(target, {
       includePaused = false,
       naturalGroup = this.#getPullRequestView(target.tabId)?.group,

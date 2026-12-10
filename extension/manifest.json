@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "OMP Tab Tether",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "default_locale": "en",
   "description": "Switch between linked Firefox tabs and Ptyxis terminals on Linux without moving keyboard focus.",
   "icons": {
@@ -12,6 +12,7 @@
   "permissions": [
     "https://github.com/*",
     "nativeMessaging",
+    "sessions",
     "storage"
   ],
   "optional_permissions": [
@@ -34,9 +35,12 @@
   "background": {
     "scripts": [
       "fetch-pull-request-head.js",
+      "native-terminal-restore.js",
       "pull-request-views.js",
       "request-native-terminal-selection.js",
       "terminal-links.js",
+      "tether-state.js",
+      "managed-tether-update.js",
       "background.js"
     ],
     "persistent": true

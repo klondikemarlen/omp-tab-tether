@@ -24,6 +24,8 @@ Check the add-on version in `about:addons` and the helper version with `dpkg-que
    printf '%s\n' "$preview/tab-tether.xpi"
    ```
 
+   Firefox removes temporary add-ons when it restarts. To use the preview again, repeat **Load Temporary Add-on** with the same XPI. The Mozilla-installed add-on does not need this step.
+
 2. Open the Firefox tab you want to link, such as your localhost preview. In the Extensions menu (or on the toolbar if pinned), open **OMP Tab Tether** and choose **Pair with terminal**. Use a regular window, not a private one.
 3. Immediately select the intended Ptyxis terminal. The popup closes when Firefox loses focus; that's expected. You have 30 seconds. If Firefox asks to allow the native host, review the prompt and retry pairing if it expires.
 4. Reopen the popup on the same Firefox tab. **Linked in both directions with Ptyxis** means at least one linked terminal supports switching both ways, not that every link is active. Resume a paused link to follow it. If the popup reports only terminal-to-Firefox switching, check that the matching helper is installed, then unlink and pair again.
@@ -32,7 +34,13 @@ Check the add-on version in `about:addons` and the helper version with `dpkg-que
 
 Manual links belong to the individual Firefox tab. To follow a PR automatically across its overview, diff and commit views, use natural pairing below. Open commits from the PR’s **Commits** tab: a standalone `…/commit/<sha>` URL alone cannot tell Tab Tether which PR you meant.
 
-Links and preferences belong to the current session, not your Git history. Restarting the host or reloading the add-on requires pairing again. If testing the unsigned preview, load the temporary add-on again after restarting Firefox.
+Starting with 0.9.0 of both the add-on and helper, leave your paired Firefox and Ptyxis tabs open during a normal Firefox add-on update. The running add-on passes its links to the new version without opening, reloading, or selecting a tab. Both ends must still be verifiable. For a learned link, the same OMP session must still match the repository, branch, and commit recorded at pairing time; recovery does not query GitHub for newer commits.
+
+If **Pause**, **Resume**, or **Unlink** is unavailable just after an update, wait for Tab Tether to finish checking saved links, then try again.
+
+If an update is waiting because the helper couldn’t identify the running Firefox instance, leave both apps open and reopen **OMP Tab Tether** in the toolbar to retry the check. You don’t need to unpair first.
+
+If you upgrade from 0.8.1 or earlier, reinstall the add-on manually, or replace a temporary preview without an update handoff, the links need to be made again. For a single Firefox tab, choose **Pair with terminal** and select its terminal. To link a PR across its overview, diff, and commit tabs again, [let Tab Tether relearn the PR](#let-matching-tabs-pair-automatically). Use Firefox’s Add-ons Manager for normal updates.
 
 ### Let matching tabs pair automatically
 
@@ -62,9 +70,11 @@ The Firefox extension recognizes GitHub PR URLs and keeps their tab IDs in the b
 
 With natural pairing enabled, Firefox asks GitHub for the selected public PR’s head repository, branch and commit without sending login credentials. The helper checks that metadata against the checkout of a focused OMP session running Tab Tether. It doesn’t match by window title or by which terminal last received a keystroke.
 
+To survive an add-on update, Firefox saves linked tab markers and preferences in your profile. The helper keeps one file per terminal binding in your private Linux runtime directory (`$XDG_RUNTIME_DIR/omp-tab-tether-pairings-v1`). A learned binding includes the public PR’s head repository, branch, and commit at pairing time so the helper can check the session’s local checkout. Manual links need no PR information. Neither side saves page contents or terminal text. This is for updates while the apps stay open, not a backup across browser restarts or desktop logins.
+
 ## Update or remove
 
 If you installed the add-on from Mozilla, remove it in Firefox’s Add-ons Manager (`about:addons`). If you loaded the temporary preview, remove it in `about:debugging`. If you copied the XPI for sandbox access, remove that copy and its now-empty directory. Firefox manages any portal permission separately; apt does not grant or revoke it.
 
 - **Apt installation:** `sudo apt purge omp-tab-tether` removes the package and its host registration. To remove the archive too, follow [Configure APT](obs-apt.md#configure-apt). After an upgrade, refresh any sandbox copy and reload the temporary add-on.
-- **Source installation:** remove `~/.mozilla/native-messaging-hosts/org.omp.tab_tether.json`. Under `${XDG_DATA_HOME:-$HOME/.local/share}/omp-tab-tether/`, remove `tab_tether.py`, `discovery.py`, `tab-tether.xpi` and any `__pycache__/discovery.*.pyc` files. Leave other native hosts and registrations alone. To update instead, rerun the installer and reload the temporary add-on.
+- **Source installation:** remove `~/.mozilla/native-messaging-hosts/org.omp.tab_tether.json`. Under `${XDG_DATA_HOME:-$HOME/.local/share}/omp-tab-tether/`, remove `tab_tether.py`, `discovery.py`, `restoration.py`, `tab-tether.xpi` and any cached Python bytecode for those modules. Leave other native hosts and registrations alone. To update instead, rerun the installer and reload the temporary add-on.

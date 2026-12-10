@@ -1,3 +1,9 @@
+omp-tab-tether (0.9.0) resolute; urgency=medium
+
+  * Keep links to live terminals across Firefox add-on updates.
+
+ -- Marlen Brunner <klondikemarlen@gmail.com>  Mon, 07 Dec 2026 18:00:00 -0700
+
 omp-tab-tether (0.8.1) resolute; urgency=medium
 
   * Explain why natural pairing has not linked a Firefox tab to a terminal.

@@ -1,14 +1,20 @@
 import io
 import json
+import os
+import stat
 import unittest
 from concurrent.futures import Future
 from contextlib import ExitStack, nullcontext
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
+from uuid import UUID
 
 from gi.repository import Gio, GLib
 
 from host.discovery import CheckoutMatches, Registration
+from host.restoration import STORE_DIRECTORY, PairingStore, browser_session
 
 from host.tab_tether import (
     ACCESSIBLE_ROOT,
@@ -26,6 +32,7 @@ from host.tab_tether import (
     REMOVE_NOTIFICATION,
     AccessibilitySession,
     Atspi,
+    AutomaticBinding,
     CommandDecoder,
     FocusCapture,
     InvalidMessage,
@@ -99,6 +106,28 @@ class FramingTests(unittest.TestCase):
             list(CommandDecoder().feed(native_frame("arm-shared", FIRST, url="https://example.org/")))
         with self.assertRaises(InvalidMessage):
             list(CommandDecoder().feed(native_frame("arm-shared", GROUP_SELECT_CAPABILITY_ID)))
+
+    def test_restore_accepts_only_an_opaque_pairing_id(self):
+        self.assertEqual(list(CommandDecoder().feed(native_frame("restore", FIRST))), [
+            ("restore", FIRST),
+        ])
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(native_frame("restore", FIRST, url="https://example.org/")))
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(native_frame("restore", GROUP_SELECT_CAPABILITY_ID)))
+
+    def test_browser_session_recheck_accepts_only_the_capability_id(self):
+        frame = native_frame("check-browser-session", GROUP_SELECT_CAPABILITY_ID)
+
+        self.assertEqual(list(CommandDecoder().feed(frame)), [
+            ("check-browser-session", GROUP_SELECT_CAPABILITY_ID),
+        ])
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(native_frame("check-browser-session", FIRST)))
+        with self.assertRaises(InvalidMessage):
+            list(CommandDecoder().feed(native_frame(
+                "check-browser-session", GROUP_SELECT_CAPABILITY_ID, browserSession="claimed-process",
+            )))
 
     def test_select_uses_the_existing_opaque_pairing_id(self):
         self.assertEqual(list(CommandDecoder().feed(native_frame("select", FIRST))), [
@@ -254,6 +283,28 @@ class FramingTests(unittest.TestCase):
             "id": FIRST,
             "visit": FIRST_VISIT,
             "reason": "no-matching-checkout",
+        })
+
+    def test_restored_event_contains_only_pairing_id_and_verified_capabilities(self):
+        stream = io.BytesIO()
+
+        write_event(stream, "restored", FIRST, reverse=False)
+
+        self.assertEqual(json.loads(stream.getvalue()[HEADER.size:]), {
+            "type": "restored",
+            "id": FIRST,
+            "reverse": False,
+        })
+
+    def test_restore_readiness_advertises_recheck_without_claiming_a_browser_session(self):
+        stream = io.BytesIO()
+
+        write_event(stream, "restore-ready", GROUP_SELECT_CAPABILITY_ID, can_recheck_browser_session=True)
+
+        self.assertEqual(json.loads(stream.getvalue()[HEADER.size:]), {
+            "type": "restore-ready",
+            "id": GROUP_SELECT_CAPABILITY_ID,
+            "canRecheckBrowserSession": True,
         })
 
 
@@ -559,6 +610,7 @@ class ReverseSelectionTests(unittest.TestCase):
         self.host = NativeHost.__new__(NativeHost)
         self.host.staged_group = None
         self.host.pairings = Pairings(lambda *event: self.events.append(event), clock=lambda: 0)
+        self.host.pairing_store = PairingStore(None)
         self.host.capture = None
         self.host.passive_capture = None
         self.host.natural = Mock()
@@ -826,6 +878,537 @@ class FocusRegistrationTests(unittest.TestCase):
             self.assertEqual(registration_for_focus(focus, 9_000_000_000), (None, "ambiguous-focus-registration"))
 
 
+class BrowserSessionTests(unittest.TestCase):
+    stdin_pipe = "pipe:[518]"
+    stdout_pipe = "pipe:[827]"
+
+    def setUp(self):
+        self.proc = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("host.restoration._PROC_ROOT", self.proc))
+        self.mock_getppid = self.enterContext(patch("host.restoration.os.getppid", return_value=32))
+        self.enterContext(patch("host.restoration.time.monotonic", return_value=100))
+        self.stdio = self.proc / "self/fd"
+        self.stdio.mkdir(parents=True)
+        (self.stdio / "0").symlink_to(self.stdin_pipe)
+        (self.stdio / "1").symlink_to(self.stdout_pipe)
+        self.boot_id = self.proc / "sys/kernel/random/boot_id"
+        self.boot_id.parent.mkdir(parents=True)
+        self.boot_id.write_text("98a14560-d64d-4e73-b1af-9f335d73dd1b\n", encoding="ascii")
+
+    def process(self, pid, executable, *pipes, start_ticks=8200):
+        process = self.proc / str(pid)
+        (process / "fd").mkdir(parents=True)
+        (process / "exe").symlink_to(executable)
+        self.write_process_stat(process, start_ticks)
+        for fd, pipe in enumerate(pipes, start=17):
+            (process / "fd" / str(fd)).symlink_to(pipe)
+        return process
+
+    def write_process_stat(self, process, start_ticks):
+        (process / "stat").write_text(f"{process.name} (name with a ) parenthesis) S {'0 ' * 18}{start_ticks}\n",
+                                      encoding="ascii")
+
+    def test_direct_firefox_parent_proves_identity_without_a_system_wide_scan(self):
+        self.process(32, "/usr/lib/firefox-esr/firefox-esr", self.stdout_pipe, self.stdin_pipe)
+
+        with patch("host.restoration._MAX_PROCESS_ENTRIES", 0):
+            session = browser_session(0, 1)
+
+        self.assertRegex(session, r"^[0-9a-f]{64}$")
+
+    def test_proxy_and_tracing_wrapper_report_the_browser_identity_not_their_own(self):
+        self.process(32, "/usr/libexec/xdg-native-messaging-proxy")
+        self.process(55, "/usr/bin/strace", self.stdin_pipe, self.stdout_pipe)
+        self.process(201, "/home/qa/firefox-developer/firefox", self.stdin_pipe, self.stdout_pipe)
+
+        proxied_session = browser_session(0, 1)
+        self.mock_getppid.return_value = 55
+        traced_session = browser_session(0, 1)
+        self.mock_getppid.return_value = 201
+        direct_session = browser_session(0, 1)
+
+        self.assertRegex(proxied_session, r"^[0-9a-f]{64}$")
+        self.assertEqual(traced_session, proxied_session)
+        self.assertEqual(direct_session, proxied_session)
+
+    def test_reopening_the_host_with_new_pipes_preserves_the_browser_session(self):
+        firefox = self.process(32, "/usr/bin/firefox", self.stdin_pipe, self.stdout_pipe)
+        first_session = browser_session(0, 1)
+        for link in (self.stdio / "0", firefox / "fd/17"):
+            link.unlink()
+            link.symlink_to("pipe:[662]")
+        for link in (self.stdio / "1", firefox / "fd/18"):
+            link.unlink()
+            link.symlink_to("pipe:[724]")
+
+        self.assertRegex(first_session, r"^[0-9a-f]{64}$")
+        self.assertEqual(browser_session(0, 1), first_session)
+
+    def test_reused_pid_or_new_boot_cannot_reuse_the_browser_session(self):
+        firefox = self.process(32, "/usr/bin/firefox", self.stdin_pipe, self.stdout_pipe)
+        old_session = browser_session(0, 1)
+        self.write_process_stat(firefox, 8700)
+        reused_pid_session = browser_session(0, 1)
+        self.boot_id.write_text("64181e6d-355c-4fcc-8743-385eb00cb00d\n", encoding="ascii")
+        new_boot_session = browser_session(0, 1)
+
+        for session in (old_session, reused_pid_session, new_boot_session):
+            self.assertRegex(session, r"^[0-9a-f]{64}$")
+        self.assertEqual(len({old_session, reused_pid_session, new_boot_session}), 3)
+
+    def test_each_pipe_owned_by_a_different_browser_does_not_prove_identity(self):
+        self.process(32, "/usr/bin/firefox", self.stdin_pipe, "pipe:[42]")
+        self.process(67, "/snap/firefox/9303/usr/lib/firefox/firefox", self.stdout_pipe)
+
+        self.assertIsNone(browser_session(0, 1))
+
+    def test_different_processes_with_the_same_start_ticks_have_different_browser_sessions(self):
+        self.process(32, "/usr/lib/firefox/firefox", self.stdin_pipe, self.stdout_pipe)
+        self.process(67, "/usr/lib/firefox/firefox", self.stdin_pipe, self.stdout_pipe)
+        first_session = browser_session(0, 1)
+
+        self.mock_getppid.return_value = 67
+        other_session = browser_session(0, 1)
+
+        self.assertRegex(first_session, r"^[0-9a-f]{64}$")
+        self.assertRegex(other_session, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(first_session, other_session)
+
+    def test_two_firefox_candidates_owning_both_pipes_is_ambiguous(self):
+        self.process(32, "/usr/libexec/xdg-native-messaging-proxy")
+        self.process(67, "/snap/firefox/9303/usr/lib/firefox/firefox", self.stdin_pipe, self.stdout_pipe)
+        self.process(68, "/usr/lib/firefox/firefox", self.stdin_pipe, self.stdout_pipe)
+
+        self.assertIsNone(browser_session(0, 1))
+
+    def test_unprovable_descriptor_inspection_omits_identity(self):
+        self.process(32, "/usr/libexec/xdg-native-messaging-proxy")
+        self.process(67, "/usr/lib/firefox/firefox", self.stdin_pipe, self.stdout_pipe)
+
+        with patch("host.restoration._MAX_BROWSER_DESCRIPTORS", 1):
+            session = browser_session(0, 1)
+
+        self.assertIsNone(session)
+
+
+class RestorationTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = Path(self.enterContext(TemporaryDirectory()))
+        runtime_dir = str(self.runtime)
+        self.enterContext(patch.dict(os.environ, {
+            "XDG_RUNTIME_DIR": runtime_dir,
+        }))
+        self.accessibility = self.enterContext(patch("host.tab_tether.AccessibilitySession")).return_value
+        self.accessibility.restoration_scope.return_value = "desktop-a"
+        self.accessibility.limit_automatic_queries.side_effect = nullcontext
+        self.accessibility.confirms_owner.return_value = True
+        self.accessibility.confirms_restored_endpoint.return_value = True
+        self.ptyxis = self.enterContext(patch("host.tab_tether.PtyxisSession")).return_value
+        self.ptyxis.verified_owner.return_value = OWNER
+        self.mock_write_event = self.enterContext(patch("host.tab_tether.write_event"))
+        self.idle_callbacks = []
+        self.enterContext(patch("host.tab_tether.GLib.idle_add", side_effect=self.queue_idle))
+        self.registration = Registration(OMP_INSTANCE, 918, "2401", 900, 2)
+        self.live_inspection = CheckoutMatches({
+            HEAD: self.registration,
+        })
+        self.mock_inspect_heads = self.enterContext(patch("host.tab_tether.inspect_heads", return_value=self.live_inspection))
+
+    def test_startup_sends_the_browser_session_in_restore_ready(self):
+        browser = "a" * 64
+        host = self.connect()
+        host.loop = Mock()
+        stream = io.BytesIO()
+        self.mock_write_event.side_effect = write_event
+        with (
+            patch("host.tab_tether.GLib.io_add_watch"),
+            patch("host.tab_tether.restoration.browser_session", return_value=browser),
+            patch("host.tab_tether.sys.stdout", Mock(buffer=stream)),
+        ):
+            host.run()
+
+        stream.seek(0)
+        for _ in range(2):
+            (size,) = HEADER.unpack(stream.read(HEADER.size))
+            stream.seek(size, io.SEEK_CUR)
+        (size,) = HEADER.unpack(stream.read(HEADER.size))
+        self.assertEqual(json.loads(stream.read(size)), {
+            "type": "restore-ready",
+            "id": GROUP_SELECT_CAPABILITY_ID,
+            "browserSession": browser,
+        })
+
+    def queue_idle(self, callback, *args):
+        self.idle_callbacks.append((callback, args))
+        return 1
+
+    def finish_idle(self):
+        callback, args = self.idle_callbacks.pop(0)
+        callback(*args)
+
+    def connect(self):
+        host = NativeHost()
+        self.addCleanup(host.stop)
+        return host
+
+    def save_manual_pair(self, *, reverse=True):
+        host = self.connect()
+        reverse_target = None
+        if reverse:
+            reverse_target = ReverseTarget(OWNER, PTYXIS_A)
+
+        host.pairings.arm(FIRST, float("inf"), None)
+        host.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _selection: reverse_target)
+        host.stop()
+        self.mock_write_event.reset_mock()
+
+    def save_automatic_pair(self):
+        host = self.connect()
+        reverse = ReverseTarget(OWNER, PTYXIS_A)
+        automatic = AutomaticBinding(HEAD, self.registration)
+        host.pairings.bind_automatically(FIRST, FOCUSED, reverse, automatic, FIRST_VISIT)
+
+        host.stop()
+        self.mock_write_event.reset_mock()
+
+    def request_automatic_restore(self, host):
+        future = Future()
+        with patch.object(host.natural.worker, "submit", return_value=future) as submit:
+            host.handle_command("restore", FIRST)
+            self.finish_idle()
+
+        work, heads = submit.call_args.args
+        future.set_result(work(heads))
+
+    def test_fresh_host_restores_manual_pair_without_focus_or_selection_echo(self):
+        self.save_manual_pair()
+        host = self.connect()
+
+        host.handle_command("restore", FIRST)
+        host.pairings.observe(FOCUSED, set(), set())
+
+        self.mock_write_event.assert_called_once()
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.kwargs, {
+            "head": None,
+            "reverse": True,
+        })
+        self.ptyxis.select.assert_not_called()
+        self.accessibility.selection.assert_not_called()
+
+        host.pairings.observe(FOCUSED, set(), {TERMINAL})
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("selected", FIRST))
+
+    def test_fresh_host_restores_forward_only_pair_without_inventing_reverse(self):
+        self.save_manual_pair(reverse=False)
+        host = self.connect()
+
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertFalse(self.mock_write_event.call_args.kwargs["reverse"])
+
+    def test_record_from_another_desktop_session_is_not_a_capability(self):
+        self.save_manual_pair()
+        self.accessibility.restoration_scope.return_value = "desktop-b"
+        host = self.connect()
+
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
+        self.assertIsNone(host.pairings.binding(FIRST))
+
+    def test_replaced_ptyxis_owner_expires_old_pair_even_with_same_pid(self):
+        self.save_manual_pair()
+        self.ptyxis.verified_owner.return_value = PtyxisOwner(":1.89", OWNER.pid)
+        host = self.connect()
+
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
+        self.assertIsNone(host.pairings.binding(FIRST))
+        self.assertIsNone(host.pairing_store.get(FIRST))
+
+    def test_unknown_forget_deletes_record_before_restore_on_fresh_host(self):
+        self.save_manual_pair()
+        host = self.connect()
+
+        host.handle_command("forget", FIRST)
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
+        self.assertIsNone(host.pairings.binding(FIRST))
+
+    def test_endpoint_removal_deletes_unloaded_record(self):
+        self.save_manual_pair()
+        host = self.connect()
+
+        host.terminal_removed(TERMINAL)
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
+        self.assertIsNone(host.pairings.binding(FIRST))
+
+    def test_automatic_restore_rechecks_local_checkout_and_retains_motion_guards(self):
+        self.save_automatic_pair()
+        refreshed_registration = replace(self.registration, sequence=7, focus_ns=1100)
+        self.mock_inspect_heads.return_value = CheckoutMatches({
+            HEAD: refreshed_registration,
+        })
+        host = self.connect()
+
+        self.request_automatic_restore(host)
+        self.finish_idle()
+
+        self.mock_inspect_heads.assert_called_once_with({HEAD})
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.kwargs["head"], HEAD)
+
+        future = Future()
+        with patch("host.tab_tether.matching_heads", return_value={}):
+            with patch.object(host.natural.worker, "submit", return_value=future) as submit:
+                host.handle_command("select", FIRST)
+
+        work, heads = submit.call_args.args
+        future.set_result(work(heads))
+        self.finish_idle()
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("forgotten", FIRST))
+        self.ptyxis.select.assert_not_called()
+
+    def test_automatic_restore_with_replaced_registration_keeps_shared_manual_pair_only(self):
+        original = self.connect()
+        reverse = ReverseTarget(OWNER, PTYXIS_A)
+        automatic = AutomaticBinding(HEAD, self.registration)
+        original.pairings.bind_automatically(FIRST, FOCUSED, reverse, automatic, FIRST_VISIT)
+        original.pairings.arm(SECOND, float("inf"), None, share_existing=True)
+        original.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _selection: reverse)
+        original.stop()
+        self.mock_write_event.reset_mock()
+
+        replacement_registration = replace(self.registration, start_ticks="2402")
+        self.mock_inspect_heads.return_value = CheckoutMatches({
+            HEAD: replacement_registration,
+        })
+        host = self.connect()
+
+        self.request_automatic_restore(host)
+        self.finish_idle()
+
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.kwargs, {
+            "head": None,
+            "reverse": True,
+        })
+        self.assertIsNone(host.pairings.binding(FIRST).automatic)
+
+    def test_delayed_automatic_restore_callback_rechecks_live_checkout(self):
+        self.save_automatic_pair()
+        host = self.connect()
+        delayed_check = Future()
+        fresh_check = Future()
+
+        with patch.object(host.natural.worker, "submit", side_effect=(delayed_check, fresh_check)):
+            host.handle_command("restore", FIRST)
+            self.finish_idle()
+            delayed_check.set_result(self.live_inspection)
+            with patch("host.tab_tether.time.monotonic", return_value=float("inf")):
+                self.finish_idle()
+
+            self.mock_write_event.assert_not_called()
+            with patch("host.tab_tether.time.monotonic", return_value=10):
+                fresh_check.set_result(self.live_inspection)
+                self.finish_idle()
+
+        self.mock_write_event.assert_called_once()
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.kwargs["head"], HEAD)
+
+    def test_two_delayed_automatic_checks_leave_evidence_for_a_fresh_host(self):
+        self.save_automatic_pair()
+        host = self.connect()
+        delayed_check = Future()
+        delayed_retry = Future()
+
+        with patch.object(host.natural.worker, "submit", side_effect=(delayed_check, delayed_retry)):
+            host.handle_command("restore", FIRST)
+            self.finish_idle()
+            for proof in (delayed_check, delayed_retry):
+                proof.set_result(self.live_inspection)
+                with patch("host.tab_tether.time.monotonic", return_value=float("inf")):
+                    self.finish_idle()
+
+        self.mock_write_event.assert_not_called()
+        host.stop()
+        replacement = self.connect()
+        with patch("host.tab_tether.time.monotonic", return_value=10):
+            self.request_automatic_restore(replacement)
+            self.finish_idle()
+
+        self.mock_write_event.assert_called_once()
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.kwargs["head"], HEAD)
+
+    def test_incomplete_checkout_inspection_does_not_expire_a_learned_link(self):
+        self.save_automatic_pair()
+        host = self.connect()
+        incomplete = CheckoutMatches({}, inspection_failure="incomplete-checkout-inspection")
+        first = Future()
+        retry = Future()
+
+        with patch.object(host.natural.worker, "submit", side_effect=(first, retry)):
+            host.handle_command("restore", FIRST)
+            self.finish_idle()
+            first.set_result(incomplete)
+            self.finish_idle()
+
+            self.mock_write_event.assert_not_called()
+            self.assertIsNone(host.pairings.binding(FIRST))
+            retry.set_result(self.live_inspection)
+            self.finish_idle()
+
+        self.mock_write_event.assert_called_once()
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.kwargs["head"], HEAD)
+
+    def test_forget_while_automatic_recheck_is_in_flight_cannot_revive_record(self):
+        self.save_automatic_pair()
+        host = self.connect()
+
+        self.request_automatic_restore(host)
+        host.handle_command("forget", FIRST)
+        self.finish_idle()
+
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
+        self.assertIsNone(host.pairings.binding(FIRST))
+        self.assertIsNone(host.pairing_store.get(FIRST))
+
+    def test_terminal_unverifiable_after_native_host_restart_expires_pair(self):
+        self.save_manual_pair()
+        self.accessibility.confirms_restored_endpoint.return_value = False
+        host = self.connect()
+
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
+        self.assertIsNone(host.pairings.binding(FIRST))
+        self.ptyxis.select.assert_not_called()
+
+    def save_129_automatic_pairs(self):
+        original = self.connect()
+        pairing_ids = []
+        live_terminals = set()
+        live_heads = {}
+
+        for index in range(129):
+            pairing_id = str(UUID(int=index + 1, version=4))
+            tab_uuid = str(UUID(int=index + 1000, version=4))
+            terminal = (BUS, f"/terminal{index}")
+            head = (HEAD[0], HEAD[1], f"{index + 1:040x}")
+            instance = f"{index + 1:032x}"
+            pid = 918 + index
+            registration = replace(self.registration, instance=instance, pid=pid)
+            selection = Selection(FRAME, terminal, True)
+            reverse = ReverseTarget(OWNER, tab_uuid)
+            automatic = AutomaticBinding(head, registration)
+            original.pairings.bind_automatically(pairing_id, selection, reverse, automatic, index + 1)
+            pairing_ids.append(pairing_id)
+            live_terminals.add(terminal)
+            live_heads[head] = registration
+
+        original.stop()
+        return pairing_ids, live_terminals, live_heads
+
+    def test_persists_all_129_learned_tethers(self):
+        directory = self.runtime / STORE_DIRECTORY
+
+        pairing_ids, _, _ = self.save_129_automatic_pairs()
+
+        persisted_ids = {record.stem for record in directory.glob("*.json")}
+        self.assertEqual(persisted_ids, set(pairing_ids))
+
+    def test_restores_oldest_learned_tether_last_in_a_batch_of_129_after_restart(self):
+        pairing_ids, live_terminals, live_heads = self.save_129_automatic_pairs()
+        self.mock_write_event.reset_mock()
+        closed_id = pairing_ids[-1]
+        live_terminals.remove((BUS, "/terminal128"))
+        self.accessibility.confirms_restored_endpoint.side_effect = lambda pair: pair.terminal in live_terminals
+        self.mock_inspect_heads.return_value = CheckoutMatches(live_heads)
+        host = self.connect()
+        future = Future()
+
+        oldest_id, *newer_ids = pairing_ids
+        oldest_head = (HEAD[0], HEAD[1], "0" * 39 + "1")
+
+        # Ask for the oldest last, after both the former storage and queue limits.
+        with patch.object(host.natural.worker, "submit", return_value=future) as submit:
+            for pairing_id in (*newer_ids, oldest_id):
+                host.handle_command("restore", pairing_id)
+
+            self.finish_idle()
+
+        work, heads = submit.call_args.args
+        with patch("host.tab_tether.time.monotonic", return_value=10):
+            future.set_result(work(heads))
+            self.finish_idle()
+
+        expected_earlier_events = [("restored", pairing_id) for pairing_id in newer_ids[:-1]]
+        expected_earlier_events.append(("expired", closed_id))
+        events = self.mock_write_event.call_args_list
+        self.assertEqual([event.args[1:] for event in events[:-1]], expected_earlier_events)
+        self.assertEqual(events[-1].args[1:], ("restored", oldest_id))
+        self.assertEqual(events[-1].kwargs, {
+            "head": oldest_head,
+            "reverse": True,
+        })
+
+    def test_deletes_learned_record_when_its_terminal_cannot_be_verified(self):
+        self.save_automatic_pair()
+        record = self.runtime / STORE_DIRECTORY / f"{FIRST}.json"
+        self.assertTrue(record.is_file())
+        self.accessibility.confirms_restored_endpoint.return_value = False
+        host = self.connect()
+
+        with patch("host.tab_tether.time.monotonic", return_value=10):
+            self.request_automatic_restore(host)
+            self.finish_idle()
+
+        self.assertFalse(record.exists())
+
+    def test_writes_private_runtime_directory_and_record_when_saving_a_pair(self):
+        directory = self.runtime / STORE_DIRECTORY
+        record = directory / f"{FIRST}.json"
+
+        self.save_manual_pair()
+
+        record_stat = record.stat()
+        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(record_stat.st_mode), 0o600)
+        self.assertEqual(record_stat.st_uid, os.getuid())
+        self.assertEqual(json.loads(record.read_text())["scope"], "desktop-a")
+
+    def test_expires_restore_request_when_saved_record_is_public(self):
+        self.save_manual_pair()
+        record = self.runtime / STORE_DIRECTORY / f"{FIRST}.json"
+        record.chmod(0o644)
+        host = self.connect()
+
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
+
+    def test_symlinked_record_is_not_restored(self):
+        self.save_manual_pair()
+        record = self.runtime / STORE_DIRECTORY / f"{FIRST}.json"
+        target = record.rename(self.runtime / "evidence.json")
+        record.symlink_to(target)
+
+        host = self.connect()
+        host.handle_command("restore", FIRST)
+
+        self.mock_write_event.assert_called_once()
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
+
+
 class NaturalPairingTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.0
@@ -853,6 +1436,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.accessibility = mocks.enter_context(patch("host.tab_tether.AccessibilitySession")).return_value
         self.accessibility.confirms_owner.return_value = True
         self.accessibility.can_select_tab.return_value = True
+        self.accessibility.restoration_scope.return_value = None
         self.accessibility.focused_selection.side_effect = self.focused_selection
         self.accessibility.limit_automatic_queries.side_effect = nullcontext
         self.ptyxis = mocks.enter_context(patch("host.tab_tether.PtyxisSession")).return_value
@@ -869,7 +1453,10 @@ class NaturalPairingTests(unittest.TestCase):
     def now_ns(self):
         return int(self.now * 1_000_000_000)
 
-    def record_event(self, _stream, kind, pairing_id, *, visit=None, head=None, existing=None, reason=None):
+    def record_event(
+        self, _stream, kind, pairing_id, *, visit=None, head=None, existing=None, reason=None,
+        browser_session=None, can_recheck_browser_session=False,
+    ):
         if kind == "learning-status":
             self.learning_statuses.append((pairing_id, visit, reason))
         elif existing is not None:
@@ -878,6 +1465,10 @@ class NaturalPairingTests(unittest.TestCase):
             self.events.append((kind, pairing_id, visit, head))
         elif visit is not None:
             self.events.append((kind, pairing_id, visit))
+        elif can_recheck_browser_session:
+            self.events.append((kind, pairing_id, {"canRecheckBrowserSession": True}))
+        elif browser_session is not None:
+            self.events.append((kind, pairing_id, {"browserSession": browser_session}))
         else:
             self.events.append((kind, pairing_id))
 
@@ -1095,17 +1686,40 @@ class NaturalPairingTests(unittest.TestCase):
 
         self.assertEqual(self.learning_statuses, [])
 
-    def test_startup_negotiates_native_selection_and_shared_arming_without_observing_passively(self):
+    def test_startup_advertises_supported_commands_without_observing_or_selecting(self):
         self.host.loop = Mock()
-        with patch("host.tab_tether.GLib.io_add_watch"):
+        with (
+            patch("host.tab_tether.GLib.io_add_watch"),
+            patch("host.tab_tether.restoration.browser_session", return_value=None),
+        ):
             self.host.run()
 
         self.assertEqual(self.events, [
             ("group-select-ready", GROUP_SELECT_CAPABILITY_ID),
             ("arm-shared-ready", GROUP_SELECT_CAPABILITY_ID),
+            ("restore-ready", GROUP_SELECT_CAPABILITY_ID, {"canRecheckBrowserSession": True}),
         ])
         self.assertIsNone(self.host.natural.observed_after)
         self.ptyxis.capture_focus.assert_not_called()
+        self.ptyxis.select.assert_not_called()
+
+    def test_rechecking_browser_session_after_startup_reports_proof_on_the_same_connection(self):
+        self.host.loop = Mock()
+        with (
+            patch("host.tab_tether.GLib.io_add_watch"),
+            patch("host.tab_tether.restoration.browser_session", side_effect=[None, "firefox-session"]),
+        ):
+            self.host.run()
+            self.events.clear()
+
+            self.host.handle_command("check-browser-session", GROUP_SELECT_CAPABILITY_ID)
+
+        self.assertEqual(self.events, [
+            ("restore-ready", GROUP_SELECT_CAPABILITY_ID, {"browserSession": "firefox-session"}),
+        ])
+        self.assertIsNone(self.host.natural.observed_after)
+        self.ptyxis.capture_focus.assert_not_called()
+        self.ptyxis.select.assert_not_called()
 
     def test_replayed_shared_request_cannot_restart_capture_or_occupy_another_terminal(self):
         capture = self.arm_shared(FIRST)
@@ -1815,6 +2429,50 @@ def showing():
 
 
 class TreeTests(unittest.TestCase):
+    def test_restore_verifies_hidden_terminal_without_requiring_focus_or_showing_state(self):
+        panel = (BUS, "/hidden_panel")
+        frame_states = showing()
+        hidden_panel_states = [0, 0]
+        hidden_terminal_states = [0, 0]
+        tree = AccessibleTree(
+            roles={
+                FRAME: Atspi.Role.FRAME,
+                TERMINAL: Atspi.Role.TERMINAL,
+            },
+            children={
+                (BUS, ACCESSIBLE_ROOT): [FRAME],
+                FRAME: [panel],
+                panel: [TERMINAL],
+            },
+            states={
+                FRAME: frame_states,
+                panel: hidden_panel_states,
+                TERMINAL: hidden_terminal_states,
+            },
+        )
+
+        self.assertTrue(tree.confirms_restored_endpoint(Pairing(FIRST, FRAME, TERMINAL, None)))
+
+    def test_restore_rejects_frame_duplicated_in_accessibility_tree(self):
+        frame_states = showing()
+        terminal_states = showing()
+        tree = AccessibleTree(
+            roles={
+                FRAME: Atspi.Role.FRAME,
+                TERMINAL: Atspi.Role.TERMINAL,
+            },
+            children={
+                (BUS, ACCESSIBLE_ROOT): [FRAME, FRAME],
+                FRAME: [TERMINAL],
+            },
+            states={
+                FRAME: frame_states,
+                TERMINAL: terminal_states,
+            },
+        )
+
+        self.assertFalse(tree.confirms_restored_endpoint(Pairing(FIRST, FRAME, TERMINAL, None)))
+
     def test_focused_terminal_is_verified_in_its_showing_frame_without_scanning_siblings(self):
         panel = (BUS, "/panel")
         frame_states = showing()
