@@ -26,21 +26,20 @@ Check the add-on version in `about:addons` and the helper version with `dpkg-que
 
    Firefox removes temporary add-ons when it restarts. To use the preview again, repeat **Load Temporary Add-on** with the same XPI. The Mozilla-installed add-on does not need this step.
 
-2. Open the Firefox tab you want to link, such as your localhost preview. In the Extensions menu (or on the toolbar if pinned), open **OMP Tab Tether** and choose **Pair with terminal**. Use a regular window, not a private one.
+2. Open the Firefox tab you want to pair, such as your localhost preview. In the Extensions menu (or on the toolbar if pinned), open **OMP Tab Tether** and choose **Pair a tab…**. Use a regular window, not a private one.
 3. Immediately select the intended Ptyxis terminal. The popup closes when Firefox loses focus; that's expected. You have 30 seconds. If Firefox asks to allow the native host, review the prompt and retry pairing if it expires.
-4. Reopen the popup on the same Firefox tab. **Linked in both directions with Ptyxis** means at least one linked terminal supports switching both ways, not that every link is active. Resume a paused link to follow it. If the popup reports only terminal-to-Firefox switching, check that the matching helper is installed, then unlink and pair again.
-5. To add your test terminal, choose **Add another terminal** and switch to it. To share just the first terminal with another Firefox tab, open that tab and pair it with the first terminal. This does not link it to your test terminal.
-6. Under **Direct links for this Firefox tab**, choose **Unlink** beside a terminal to remove only that connection. **Pause** keeps the connection but stops following it; **Pause this Firefox tab** stops all following for this tab without changing other tabs.
+4. Reopen the popup on the same Firefox tab to see its paired terminals. To add another terminal, choose **Pair a tab…** again. To pair another Firefox tab with the same terminal, start from that Firefox tab.
+5. Choose **Unpair** beside a terminal to stop following it. If the row says other views of the PR are affected, this also removes the shared PR pairing. Other tabs’ individual manual pairings stay intact.
 
 Manual links belong to the individual Firefox tab. To follow a PR automatically across its overview, diff and commit views, use natural pairing below. Open commits from the PR’s **Commits** tab: a standalone `…/commit/<sha>` URL alone cannot tell Tab Tether which PR you meant.
 
 Starting with 0.9.0 of both the add-on and helper, leave your paired Firefox and Ptyxis tabs open during a normal Firefox add-on update. The running add-on passes its links to the new version without opening, reloading, or selecting a tab. Both ends must still be verifiable. For a learned link, the same OMP session must still match the repository, branch, and commit recorded at pairing time; recovery does not query GitHub for newer commits.
 
-If **Pause**, **Resume**, or **Unlink** is unavailable just after an update, wait for Tab Tether to finish checking saved links, then try again.
+If **Unpair** is unavailable just after an update, wait for Tab Tether to finish checking saved links, then try again.
 
 If an update is waiting because the helper couldn’t identify the running Firefox instance, leave both apps open and reopen **OMP Tab Tether** in the toolbar to retry the check. You don’t need to unpair first.
 
-If you upgrade from 0.8.1 or earlier, reinstall the add-on manually, or replace a temporary preview without an update handoff, the links need to be made again. For a single Firefox tab, choose **Pair with terminal** and select its terminal. To link a PR across its overview, diff, and commit tabs again, [let Tab Tether relearn the PR](#let-matching-tabs-pair-automatically). Use Firefox’s Add-ons Manager for normal updates.
+If you upgrade from 0.8.1 or earlier, reinstall the add-on manually, or replace a temporary preview without an update handoff, pair again. Use **Pair a tab…** for a single Firefox tab, or [let Tab Tether relearn the PR](#let-matching-tabs-pair-automatically) to pair across its overview, diff and commit views. Use Firefox’s Add-ons Manager for normal updates.
 
 ### Let matching tabs pair automatically
 
@@ -51,18 +50,18 @@ If you upgrade from 0.8.1 or earlier, reinstall the add-on manually, or replace 
    ```
 
 2. Start OMP in the PR checkout. If you start on `main`, have the main agent run `cd /absolute/path/to/pr-worktree && git status` as one Bash command. This also works after resuming a saved session. Instead of `git status`, you can use `pwd`, `git rev-parse HEAD`, or `git rev-parse --show-toplevel`. A nested shell or `git -C` can work in a different checkout, so Tab Tether won’t use either to select one. Editing a file by absolute path doesn’t select its worktree. No separate worktree-status plugin is required.
-3. Choose **Enable natural pairing** in Firefox and approve the optional permission. Visit the public PR and its matching terminal as you work. The first visit moves nothing. Later, return to those same tabs yourself. Two consistent visits can establish a link; you do not need to race between applications.
+3. Turn on the **Natural pairing** switch in Firefox and approve the optional permission. Visit the public PR and its matching terminal as you work. The first visit moves nothing. Later, return to those same tabs yourself. Two consistent visits can establish a link; you do not need to race between applications.
 4. Other views of that PR can now follow the linked terminal. If two sessions report the same checkout, the branch or commit differs from the published PR head, or the PR is private, pair the terminal explicitly instead.
 
 ### Troubleshoot a pair
 
-Open **OMP Tab Tether → Enable debug logging** before trying the pair. Select the public PR, select its Ptyxis terminal, then reopen the panel. With the 0.8.1 add-on and helper, read the latest natural-pairing message for that attempt:
+Turn on **Debug logging** before trying the pair. Select the public PR, select its Ptyxis terminal, then reopen the popup and expand **Debug logging** to read the latest message:
 
 - **No OMP session reported terminal focus:** check that Tab Tether’s OMP plugin is installed, start a fresh OMP session in Ptyxis, then switch away from and back to it.
-- **No reported checkout matches:** check the session’s worktree, branch and pushed commit against the PR head. Repeating visits won’t fix a checkout mismatch. If several sessions match, use **Pair with terminal** instead.
+- **No reported checkout matches:** check the session’s worktree, branch and pushed commit against the PR head. Repeating visits won’t fix a checkout mismatch. If several sessions match, use **Pair a tab…** instead.
 - **First matching visit recorded:** the first visit deliberately moves nothing. Return to the same PR and terminal on a separate visit.
 
-Use **Copy debug log** to share it if needed. Logging is off by default, stays in memory, and clears when disabled or when the extension restarts. It contains no PR names, paths, URLs, terminal text or keystrokes. Nothing is sent automatically.
+Use **Copy log** to share it if needed. Logging is off by default, stays in memory, and clears when disabled or when the extension restarts. It contains no PR names, paths, URLs, terminal text or keystrokes. Nothing is sent automatically.
 
 ## What crosses the boundary
 
