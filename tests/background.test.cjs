@@ -2618,6 +2618,8 @@ test("when one terminal is paired in both scopes, a single unpair saves both rem
     enabled: false,
     kind: "natural",
   })
+  firefox.selectTab(pullRequestTab.id)
+  await setImmediate()
   const [connection] = firefox.connections
   const linksBeforeUnpair = linkIds(firefox, pullRequestTab.id)
   const writesBeforeUnpair = firefox.storageWrites.length
@@ -3326,7 +3328,7 @@ test("when an update restores a paused manual link shared with another tab, that
   // Assert
   const { links } = updated.getPopupState(linkedPrTab.id)
   const pausedLink = links.find(({ id }) => id === alternate)
-  assert.equal(pausedLink.isPaused, true)
+  assert.equal(pausedLink.manual.isPaused, true)
 })
 
 test("when an update restores a tab whose tether is paused, the tab keeps its shared link without resuming", async () => {
@@ -3816,7 +3818,7 @@ test("when a marked tab moves to another Firefox window during restore verificat
   // Assert
   const { links } = updated.getPopupState(2)
   assert.deepEqual(linkIds(updated, 2), [terminal])
-  assert.equal(links[0].isPaused, true)
+  assert.equal(links[0].manual.isPaused, true)
   assert.deepEqual(updated.activations, [])
   assert.equal(updated.focusedWindowId, 10)
 })
@@ -4360,9 +4362,9 @@ test("when saved-link proof is pending, the manually paired link cannot be pause
 
   // Assert
   const { links } = updated.getPopupState(pairedPrTab.id)
-  const manualLink = links.find(({ id }) => id === manualTerminal)
+  const link = links.find(({ id }) => id === manualTerminal)
   assert.equal(pauseAccepted, false)
-  assert.equal(manualLink?.isPaused, false)
+  assert.equal(link?.manual?.isPaused, false)
 })
 
 test("when saved-link proof is pending, an enable request for an already enabled manual link is rejected", async () => {
@@ -4378,9 +4380,9 @@ test("when saved-link proof is pending, an enable request for an already enabled
 
   // Assert
   const { links } = updated.getPopupState(pairedPrTab.id)
-  const manualLink = links.find(({ id }) => id === manualTerminal)
+  const link = links.find(({ id }) => id === manualTerminal)
   assert.equal(enableAccepted, false)
-  assert.equal(manualLink?.isPaused, false)
+  assert.equal(link?.manual?.isPaused, false)
 })
 
 test("when saved-link proof is pending, the manually paired link cannot be removed", async () => {
@@ -6221,10 +6223,18 @@ async function openFirefox(tabList, {
     act,
     async pair(tabId, existing) {
       const { action } = openPopup(tabId)
+      const previousConnection = connections.at(-1)
+      const previousMessageCount = previousConnection?.sent.length ?? 0
       const accepted = await act(tabId, action)
       if (!accepted) throw new Error(`Pairing action was rejected for test tab ${tabId}`)
       const connection = connections.at(-1)
-      const { id } = connection.sent.at(-1)
+      let firstNewMessage = 0
+      if (connection === previousConnection) firstNewMessage = previousMessageCount
+
+      const arm = connection.sent.findLast(({ type }, index) => index >= firstNewMessage && type === "arm-shared")
+      if (!arm) throw new Error(`No arm-shared request sent for test tab ${tabId}`)
+
+      const { id } = arm
       if (existing) {
         connection.receive.emit("paired-existing", id, {
           existing,
