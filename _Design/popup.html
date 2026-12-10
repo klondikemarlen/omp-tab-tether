@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  /><title>OMP Tab Tether · Pairing</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f3f6fb;
+      color: #20334e;
+      font:
+        15px/1.45 system-ui,
+        sans-serif;
+    }
+    main {
+      width: min(352px, calc(100% - 32px));
+      margin: 10vh auto;
+    }
+    article {
+      background: white;
+      border: 1px solid #becce1;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 6px 24px #24345710;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: #edf2fc;
+      padding: 13px 16px;
+    }
+    header img {
+      width: 28px;
+    }
+    section {
+      padding: 16px;
+    }
+    h1 {
+      font-size: 17px;
+      margin: 0;
+    }
+    p {
+      color: #546782;
+      margin: 5px 0 12px;
+    }
+    ul {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+    li {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-top: 1px solid #dde5f2;
+      padding: 10px 0;
+      gap: 8px;
+    }
+    button {
+      font: inherit;
+      color: #2845ad;
+      background: white;
+      border: 1px solid #afbfda;
+      border-radius: 6px;
+      padding: 5px 10px;
+      cursor: pointer;
+    }
+    button:focus-visible {
+      outline: 3px solid #3155d6;
+      outline-offset: 2px;
+    }
+    #pair {
+      width: 100%;
+      background: #304ec5;
+      color: white;
+      border: none;
+      padding: 9px;
+      margin-top: 7px;
+    }
+    aside {
+      font-size: 12px;
+      color: #546782;
+      text-align: center;
+      margin-top: 14px;
+    }
+    #picker {
+      background: #f4f7fd;
+      padding: 12px;
+      border-radius: 6px;
+    }
+    small {
+      display: block;
+      color: #52637c;
+      margin-bottom: 8px;
+    }
+    .settings {
+      border-top: 1px solid #dbe3ef;
+      background: #fafbfd;
+      padding: 0 16px;
+    }
+    .setting {
+      position: relative;
+    }
+    .setting + .setting {
+      border-top: 1px solid #e0e7f0;
+    }
+    .setting summary {
+      width: calc(100% - 78px);
+      padding: 13px 0;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .setting details[open] {
+      padding-bottom: 10px;
+    }
+    .setting p {
+      font-size: 13px;
+    }
+    .setting pre {
+      white-space: pre-wrap;
+      font-size: 12px;
+      color: #435674;
+    }
+    .toggle {
+      position: absolute;
+      right: 0;
+      top: 0;
+      height: 46px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .toggle input {
+      appearance: none;
+      width: 32px;
+      height: 18px;
+      margin: 0;
+      padding: 3px;
+      border-radius: 12px;
+      background: #69788d;
+      cursor: pointer;
+    }
+    .toggle input:checked {
+      background: #304ec5;
+    }
+    .toggle input:before {
+      content: "";
+      display: block;
+      background: white;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+    }
+    .toggle input:checked:before {
+      transform: translateX(14px);
+    }
+    .setting :focus-visible {
+      outline: 2px solid #3155d6;
+      outline-offset: 2px;
+    }
+    footer {
+      border-top: 1px solid #dbe3ef;
+      padding: 8px 16px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: #546782;
+    }
+    footer a {
+      color: #2845ad;
+    }
+  </style>
+  <main>
+    <article>
+      <header>
+        <img src="../extension/icons/tether.svg" alt="" /><strong>OMP Tab Tether</strong>
+      </header>
+      <section>
+        <h1>Paired with this tab</h1>
+        <p>Select either tab to show its partner.</p>
+        <ul id="partners"></ul>
+        <p id="empty" hidden>No tabs paired yet.</p>
+        <button id="pair">Pair a tab…</button>
+        <div id="picker" hidden>
+          <strong>Select a tab in Ptyxis</strong>
+          <p>You have 30 seconds. It’s OK if this popup closes.</p>
+          <small>Simulate the selection in this preview:</small
+          ><button id="select"></button> <button id="cancel">Cancel</button>
+        </div>
+      </section>
+      <div class="settings">
+        <div class="setting">
+          <details>
+            <summary>Natural pairing</summary>
+            <p>
+              With Tab Tether running in OMP, visit a public PR and select its
+              matching Ptyxis tab. Repeat on a second visit to pair them.
+            </p>
+            <p>
+              Sends the repository name and PR number to GitHub without
+              credentials. Your helper checks the branch and commit locally.
+              Turning this off keeps existing pairs; revoke permission in
+              Firefox’s add-on settings.
+            </p>
+            <p>
+              For private PRs and other pages, use Pair a tab. Manual pairing
+              needs no page access and sends no URL or page content to the
+              helper. Pairing isn’t available in private windows.
+            </p>
+          </details>
+          <label class="toggle"
+            ><span id="natural-state">On</span
+            ><input
+              type="checkbox"
+              role="switch"
+              aria-label="Natural pairing"
+              id="natural"
+              checked
+          /></label>
+          <div id="permission" hidden>
+            <small
+              >Preview: allow GitHub lookups to enable natural pairing?</small
+            ><button id="allow">Allow</button>
+            <button id="deny">Don’t allow</button>
+          </div>
+          <span id="notice" role="status"></span>
+        </div>
+        <div class="setting">
+          <details>
+            <summary>Debug logging</summary>
+            <p>
+              The add-on keeps the last 50 events in memory, even when the popup
+              closes. No URLs, names, IDs, paths, page or terminal content, or
+              keystrokes. Nothing is sent. Turning logging off clears the log.
+            </p>
+            <div id="events" hidden>
+              <strong>Preview events (UTC)</strong>
+              <pre id="log"></pre>
+              <button id="copy">Copy log</button>
+              <small role="status" id="feedback"></small>
+            </div>
+          </details>
+          <label class="toggle"
+            ><span id="debug-state">Off</span
+            ><input
+              type="checkbox"
+              role="switch"
+              aria-label="Debug logging"
+              id="debug"
+          /></label>
+        </div>
+      </div>
+      <footer>
+        <span>v0.10.0</span
+        ><a
+          href="https://github.com/klondikemarlen/omp-tab-tether"
+          target="_blank"
+          rel="noopener noreferrer"
+          >Project guide</a
+        >
+      </footer>
+    </article>
+    <aside>
+      Interactive wireframe · Fictional tabs and settings.<br />No GitHub
+      requests or Firefox permission changes.
+    </aside>
+  </main>
+  <script>
+    const get = (id) => document.getElementById(id)
+    const manualPairs = new Set([1])
+    const prPairs = new Set([1])
+    const events = []
+    function record(message) {
+      if (!get("debug").checked) return
+      events.push(new Date().toISOString().slice(11, 19) + "  " + message)
+      if (events.length > 50) events.shift()
+      get("log").textContent = events.join("\n")
+      get("feedback").textContent = ""
+    }
+    function finishNatural(enabled, message, notice = "") {
+      get("permission").hidden = true
+      get("natural").disabled = false
+      get("natural").checked = enabled
+      get("natural-state").textContent = enabled ? "On" : "Off"
+      get("notice").textContent = notice
+      record(message)
+    }
+    get("natural").onchange = (event) => {
+      if (!event.target.checked) {
+        finishNatural(false, "Natural pairing disabled.")
+        return
+      }
+      event.target.checked = false
+      event.target.disabled = true
+      get("natural-state").textContent = "Off"
+      get("notice").textContent = ""
+      get("permission").hidden = false
+      get("allow").focus()
+    }
+    get("allow").onclick = () => {
+      finishNatural(true, "Natural pairing enabled.")
+      get("natural").focus()
+    }
+    get("deny").onclick = () => {
+      const reason = "Natural pairing stays off without GitHub permission."
+      finishNatural(false, reason, reason)
+      get("natural").focus()
+    }
+    get("debug").onchange = (event) => {
+      const enabled = event.target.checked
+      get("debug-state").textContent = enabled ? "On" : "Off"
+      get("events").hidden = !enabled
+      events.length = 0
+      get("log").textContent = ""
+      record("Debug logging enabled.")
+    }
+    get("copy").onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(get("log").textContent)
+        get("feedback").textContent = "Preview log copied."
+      } catch {
+        get("feedback").textContent = "Select the log text to copy it."
+      }
+    }
+    let candidate, timer
+    function render() {
+      get("partners").replaceChildren()
+      const partners = new Set([...manualPairs, ...prPairs])
+      for (const id of partners) {
+        const name = `Terminal ${id}`,
+          row = document.createElement("li"),
+          remove = document.createElement("button")
+        remove.textContent = "Unpair"
+        remove.setAttribute("aria-label", `Unpair ${name}`)
+        const label = document.createElement("div")
+        label.append(name)
+        if (prPairs.has(id)) {
+          const scope = document.createElement("small")
+          scope.textContent = "Unpairing also affects other views of this PR."
+          label.append(scope)
+        }
+        remove.onclick = () => {
+          manualPairs.delete(id)
+          prPairs.delete(id)
+          record("Tab unpaired.")
+          render()
+          get("pair").focus()
+        }
+        row.append(label, remove)
+        get("partners").append(row)
+      }
+      get("empty").hidden = partners.size !== 0
+    }
+    function closePicker() {
+      clearTimeout(timer)
+      get("picker").hidden = true
+      get("pair").hidden = false
+      get("pair").focus()
+    }
+    get("pair").onclick = () => {
+      candidate = 1
+      while (manualPairs.has(candidate) || prPairs.has(candidate)) candidate++
+      get("select").textContent = `Terminal ${candidate}`
+      get("pair").hidden = true
+      get("picker").hidden = false
+      get("select").focus()
+      timer = setTimeout(closePicker, 30000)
+    }
+    get("select").onclick = () => {
+      manualPairs.add(candidate)
+      record("Tab paired.")
+      render()
+      closePicker()
+    }
+    get("cancel").onclick = closePicker
+    render()
+  </script>
+</html>
