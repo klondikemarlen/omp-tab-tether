@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Debug logging** shows which Firefox and Ptyxis focus signals arrived, even when Natural pairing is off.
+
 ## 0.10.0
 
 - Each terminal appears once in the Firefox popup. **Unpair** removes its connection to this tab and, when indicated, its shared connection to the PR.
