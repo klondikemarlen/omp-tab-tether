@@ -1730,6 +1730,23 @@ class NaturalPairingTests(unittest.TestCase):
 
         self.assertEqual(self.events, [("focus-debug", SECOND, "tab-id-unconfirmed", None)])
 
+    def test_focus_debug_does_not_report_a_previous_logs_pending_omp_result(self):
+        self.observe_passively()
+        self.host.handle_command("focus-debug", SECOND)
+        self.publish_focus()
+        self.show_terminal()
+        self.now += 0.2
+        self.host.observe()
+        apply_focus = self.complete_evidence()
+        self.host.handle_command("focus-debug-off", SECOND)
+        self.host.handle_command("focus-debug", THIRD)
+
+        apply_focus()
+
+        self.assertEqual([event[1:3] for event in self.events], [
+            (SECOND, "monitor-ready"), (SECOND, "tab-verified"), (THIRD, "monitor-ready"),
+        ])
+
     def test_startup_advertises_supported_commands_without_observing_or_selecting(self):
         self.host.loop = Mock()
         with (

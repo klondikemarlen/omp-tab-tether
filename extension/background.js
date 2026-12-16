@@ -884,10 +884,16 @@ async function setNaturalPairingEnabled(enabled, permissionRequest) {
       naturalPairingEnabled: true,
     })
     // Firefox can revoke the grant independently of the popup.
-    naturalPairingEnabled = await browser.permissions.contains(naturalPairingPermission)
+    const hasGrant = await browser.permissions.contains(naturalPairingPermission)
+    if (hasGrant && !naturalPairingEnabled && focusDebugId) {
+      // Diagnostic focus recorded before consent must not count toward a pair.
+      stopObservation()
+    }
+    naturalPairingEnabled = hasGrant
     if (naturalPairingEnabled) {
       recordDebugEvent("Natural pairing enabled. Select a public pull request tab to start an attempt.")
       startObservation()
+      startFocusDebug()
     } else {
       recordDebugEvent("Natural pairing was not enabled because its Firefox permissions are no longer granted.")
     }

@@ -1576,17 +1576,17 @@ class NaturalPairing:
             return
         registration, refusal = result
         if registration is None:
-            self.report_focus_debug(refusal, focus.reverse)
+            self.report_focus_debug(refusal, focus.reverse, observed_at=focus.at)
             self.clear_focus()
             self.report_unique_visit_statuses(visits.values(), refusal)
             return
         if registration.focus_ns <= self.last_focus_ns:
-            self.report_focus_debug("no-fresh-focus-registration", focus.reverse)
+            self.report_focus_debug("no-fresh-focus-registration", focus.reverse, observed_at=focus.at)
             self.clear_focus()
             self.report_unique_visit_statuses(visits.values(), "no-fresh-focus-registration")
             return
 
-        self.report_focus_debug("omp-focus-matched", focus.reverse)
+        self.report_focus_debug("omp-focus-matched", focus.reverse, observed_at=focus.at)
         self.last_focus_at = focus.at
         self.last_focus_ns = registration.focus_ns
 
@@ -1814,6 +1814,7 @@ class NativeHost:
         self.passive_retry_at = 0
         self.automatic_echo_until = 0
         self.focus_debug_id = None
+        self.focus_debug_since = 0
         self.natural = NaturalPairing(
             self.pairings, self.confirms_target, self.complete_motion, self.report_focus_debug,
         )
@@ -1895,6 +1896,7 @@ class NativeHost:
 
         if kind == "focus-debug" and self.natural.observation_id is not None:
             self.focus_debug_id = pairing_id
+            self.focus_debug_since = time.monotonic()
             if self.passive_capture is not None:
                 self.report_focus_debug("monitor-ready")
             else:
@@ -2179,8 +2181,8 @@ class NativeHost:
 
         return GLib.SOURCE_REMOVE
 
-    def report_focus_debug(self, reason, reverse=None):
-        if self.focus_debug_id is None:
+    def report_focus_debug(self, reason, reverse=None, *, observed_at=None):
+        if self.focus_debug_id is None or (observed_at is not None and observed_at < self.focus_debug_since):
             return
 
         tab = None

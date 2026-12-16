@@ -1907,6 +1907,25 @@ test("when debug logging is switched off, late focus events are ignored and stan
   ])
 })
 
+test("when natural pairing is enabled during a debug trace, discovery starts with fresh terminal evidence", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+  firefox.enableDebugLogging()
+  const [connection] = firefox.connections
+  connection.receive.emit("focus-debug-ready", groupSelectionCapability)
+  const [originalObservation] = connection.sent
+
+  // Act
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+
+  // Assert
+  const [stop, observation, diagnostics] = connection.sent.slice(-3)
+  assert.deepEqual(stop, { type: "unwatch", id: originalObservation.id })
+  assert.equal(observation.type, "observe")
+  assert.notEqual(observation.id, originalObservation.id)
+  assert.equal(diagnostics.type, "focus-debug")
+})
+
 test("when the native helper fails, debug logging omits URLs, opaque IDs, and error contents", async () => {
   // Arrange
   const privateUrl = "https://github.com/private-owner/private-repo/pull/123?secret=contents"
