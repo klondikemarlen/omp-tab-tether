@@ -19,7 +19,7 @@ const browserSelectionProofMs = 500
 const pairingTimeoutSeconds = 30
 const consentPromptTimeoutMs = 120_000
 const maxDebugEntries = 50
-const waitingForNaturalPairing = "Waiting for the Ptyxis helper to report that natural pairing is ready. If it stays here, check the helper version or pair manually."
+const waitingForNaturalPairing = "Waiting for the Ptyxis helper to acknowledge natural pairing. If it stays here, check the helper version or pair manually."
 const waitingForTerminalEvidence = "Natural pairing is waiting for matching terminal evidence. Switch to the corresponding Ptyxis terminal, or pair manually if needed."
 const learningStatusMessages = {
   "waiting-for-focus": "PR checked. Select its Ptyxis tab so Tab Tether can identify the focused session.",
@@ -41,6 +41,22 @@ const learningStatusMessages = {
   "focus-expired": "The focus observation expired before verification. Select the terminal again.",
   "focus-registration-changed": "Terminal focus changed while its checkout was being verified. Select the intended terminal again.",
   "matching-session-changed": "The matching session changed during verification. Return to the PR and its terminal.",
+}
+
+const focusDebugMessages = {
+  "monitor-ready": "Ptyxis focus monitor started.",
+  "monitor-unavailable": "Ptyxis focus monitor could not start. Check that Ptyxis is running and its focus signals are available.",
+  "monitor-stopped": "Ptyxis focus monitor stopped. Select a Ptyxis tab to retry.",
+  "terminal-unconfirmed": "Ptyxis accessibility sent focus, but the helper could not verify a focused terminal.",
+  "tab-id-unconfirmed": "Ptyxis terminal focus arrived, but no unique tab ID matched its GTK notification.",
+}
+const terminalFocusDebugMessages = {
+  "tab-verified": "focused; tab identity verified.",
+  "already-linked": "focused; already linked, so no OMP focus check was needed.",
+  "omp-focus-matched": "matched a fresh OMP focus report.",
+  "no-focus-registration": "has no OMP focus registration. A plain shell does not report OMP focus.",
+  "no-fresh-focus-registration": "did not match a fresh OMP focus report.",
+  "ambiguous-focus-registration": "matched more than one OMP focus report.",
 }
 
 const pairingStates = {
@@ -170,6 +186,9 @@ let lastFirefoxWindowId
 let viewSequence = 0
 let manualSequence = 0
 let debugEnabled = false
+let supportsFocusDebug = false
+let focusDebugId = null
+let lastDebugFirefoxTabId = null
 
 Object.assign(globalThis, {
   refreshPopupTab,
@@ -877,16 +896,8 @@ async function setNaturalPairingEnabled(enabled, permissionRequest) {
     naturalPairingEnabled = false
     stopDiscovery()
     recordDebugEvent("Natural pairing disabled.")
-    if (observationId) {
-      const id = observationId
-      observationId = null
-      isLearningReady = false
-      sendToHost("unwatch", id)
-
-      for (const target of eligibleTabs.values()) {
-        target.hasLearning = false
-      }
-    }
+    stopObservation()
+    startFocusDebug()
     await browser.storage.local.set({
       naturalPairingEnabled: false,
     })
@@ -925,6 +936,19 @@ function startObservation() {
 
   observationId = crypto.randomUUID()
   sendToHost("observe", observationId)
+}
+
+function stopObservation() {
+  if (!observationId) return
+
+  const id = observationId
+  observationId = null
+  focusDebugId = null
+  isLearningReady = false
+  sendToHost("unwatch", id)
+  for (const target of eligibleTabs.values()) {
+    target.hasLearning = false
+  }
 }
 
 function canDiscoverTarget(target) {
@@ -1112,14 +1136,56 @@ function enableDebugLogging() {
   } else if (discovery) {
     recordDebugEvent("Natural pairing is checking the selected pull request.")
   } else {
-    recordDebugEvent("Natural pairing is ready. Select a public pull request tab to start an attempt.")
+    recordDebugEvent("Natural pairing is on. Select a public pull request tab to start an attempt.")
   }
+
+  if (!supportsFocusDebug) {
+    recordDebugEvent("Waiting for Ptyxis focus diagnostics. Use a matching add-on and Linux helper.")
+  }
+  if (!port && !connectHost()) return
+  startFocusDebug()
+}
+
+function startFocusDebug() {
+  if (!debugEnabled || !supportsFocusDebug || focusDebugId) return
+
+  startObservation()
+  if (!observationId) return
+
+  focusDebugId = crypto.randomUUID()
+  sendToHost("focus-debug", focusDebugId)
 }
 
 function disableDebugLogging() {
   debugEnabled = false
   debugEntries.length = 0
   debugLog = ""
+  lastDebugFirefoxTabId = null
+
+  if (focusDebugId) {
+    const id = focusDebugId
+    focusDebugId = null
+    sendToHost("focus-debug-off", id)
+  }
+  if (!naturalPairingEnabled) stopObservation()
+}
+
+function recordFirefoxFocus(tab) {
+  if (!debugEnabled || tab.incognito || tab.id === lastDebugFirefoxTabId) return
+
+  lastDebugFirefoxTabId = tab.id
+  const view = resolvePullRequest(tab) ? "pull request view" : "not a recognized pull request view"
+  recordDebugEvent(`Firefox tab ${tab.id} focused (${view}).`)
+}
+
+function recordPtyxisFocus({ reason, tab }) {
+  if (typeof reason !== "string") return
+
+  if (Object.hasOwn(focusDebugMessages, reason)) {
+    recordDebugEvent(focusDebugMessages[reason])
+  } else if (typeof tab === "string" && /^[0-9a-f]{8}$/.test(tab) && Object.hasOwn(terminalFocusDebugMessages, reason)) {
+    recordDebugEvent(`Ptyxis tab ${tab} ${terminalFocusDebugMessages[reason]}`)
+  }
 }
 
 function getDebugLog() {
@@ -1133,7 +1199,7 @@ function recordDebugEvent(event) {
   if (debugEntries.length === maxDebugEntries) {
     debugEntries.shift()
   }
-  // Only fixed diagnostic messages belong here, never browser, helper, or error payloads.
+  // Use fixed diagnostics and session-local tab labels, never URLs, titles, paths, or errors.
   debugEntries.push(`${new Date().toISOString()} ${event}`)
   debugLog = undefined
 }
@@ -1250,6 +1316,8 @@ function postToHost(message) {
 function resetConnection() {
   port = null
   observationId = null
+  focusDebugId = null
+  supportsFocusDebug = false
   isLearningReady = false
   isGroupSelectionReady = false
   isSharedArmingReady = false
@@ -1300,6 +1368,9 @@ function handleHostMessage(message) {
       isSharedArmingReady = true
       sendPendingArm()
       renderAllToolbars()
+    } else if (type === "focus-debug-ready") {
+      supportsFocusDebug = true
+      startFocusDebug()
     } else if (type === "selection-cleared" && isGroupSelectionReady) {
       terminalSelectionTarget = null
       pendingBrowserRestore = null
@@ -1313,9 +1384,14 @@ function handleHostMessage(message) {
     return
   }
 
+  if (type === "focus-debug" && debugEnabled && id === focusDebugId) {
+    recordPtyxisFocus(message)
+    return
+  }
+
   if (type === "learning-ready" && id === observationId && !isLearningReady) {
     isLearningReady = true
-    recordDebugEvent("The Ptyxis helper is ready for natural pairing.")
+    if (naturalPairingEnabled) recordDebugEvent("The Ptyxis helper accepted natural pairing observation.")
     if (discovery) {
       lookupVisitHead(discovery)
     }
@@ -1575,14 +1651,18 @@ async function handleWindowFocus(windowId) {
   const version = ++activationVersion
   pendingNewTabSelection = null
   // Losing Firefox focus lets the terminal supply evidence for the current visit.
-  if (windowId < 0) return
+  if (windowId < 0) {
+    lastDebugFirefoxTabId = null
+    return
+  }
 
   lastFirefoxWindowId = windowId
   selectionVersion += 1
   cancelTerminalSelection()
   stopDiscovery()
   // Initial window focus may be Firefox restoring its previous session.
-  if (previousWindowId === undefined || !managedTetherUpdate.canRouteLiveGesture) return
+  const canFollowFocus = previousWindowId !== undefined && managedTetherUpdate.canRouteLiveGesture
+  if (!canFollowFocus && !debugEnabled) return
 
   let tabs
   try {
@@ -1598,7 +1678,8 @@ async function handleWindowFocus(windowId) {
   if (activationVersion !== version || !tab) return
   if (automaticallyActiveTabs.get(windowId) === tab.id) return
 
-  followManualFirefoxView(tab)
+  recordFirefoxFocus(tab)
+  if (canFollowFocus) followManualFirefoxView(tab)
 }
 
 async function handleTabActivation({ tabId, windowId }) {
@@ -1628,7 +1709,8 @@ async function handleTabActivation({ tabId, windowId }) {
   cancelTerminalSelection()
   const opening = commitOpenings.get(tabId)
   pendingNewTabSelection = null
-  if (!terminalLinks.hasManualLinks(target) && !view && !opening) {
+  const isTracked = terminalLinks.hasManualLinks(target) || Boolean(view || opening)
+  if (!isTracked) {
     const loadingTab = newTabLoads.get(tabId)
     if (loadingTab?.windowId === windowId) {
       pendingNewTabSelection = {
@@ -1638,7 +1720,7 @@ async function handleTabActivation({ tabId, windowId }) {
         version,
       }
     }
-    return
+    if (!debugEnabled) return
   }
 
   try {
@@ -1646,6 +1728,15 @@ async function handleTabActivation({ tabId, windowId }) {
     if (!window.focused || activationVersion !== version) return
 
     lastFirefoxWindowId = windowId
+    let tab
+    if (debugEnabled) {
+      tab = await browser.tabs.get(tabId)
+      if (activationVersion !== version || !tab.active || tab.windowId !== windowId) return
+
+      recordFirefoxFocus(tab)
+    }
+    if (!isTracked || !managedTetherUpdate.canRouteLiveGesture) return
+
     if (manualTabs.get(tabId) !== target) return
     if (!terminalLinks.hasManualLinks(target) &&
         (eligibleTabs.get(tabId) !== view || commitOpenings.get(tabId) !== opening)) {
@@ -1655,7 +1746,7 @@ async function handleTabActivation({ tabId, windowId }) {
       opening.manualVersion = version
       if (!terminalLinks.hasManualLinks(target)) return
     }
-    const tab = await browser.tabs.get(tabId)
+    tab ??= await browser.tabs.get(tabId)
     if (activationVersion !== version || !tab.active || tab.windowId !== windowId) return
     if (manualTabs.get(tabId) !== target) return
 

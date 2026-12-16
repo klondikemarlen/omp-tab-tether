@@ -1028,7 +1028,7 @@ class RestorationTests(unittest.TestCase):
             host.run()
 
         stream.seek(0)
-        for _ in range(2):
+        for _ in range(3):
             (size,) = HEADER.unpack(stream.read(HEADER.size))
             stream.seek(size, io.SEEK_CUR)
         (size,) = HEADER.unpack(stream.read(HEADER.size))
@@ -1455,10 +1455,12 @@ class NaturalPairingTests(unittest.TestCase):
 
     def record_event(
         self, _stream, kind, pairing_id, *, visit=None, head=None, existing=None, reason=None,
-        browser_session=None, can_recheck_browser_session=False,
+        tab=None, browser_session=None, can_recheck_browser_session=False,
     ):
         if kind == "learning-status":
             self.learning_statuses.append((pairing_id, visit, reason))
+        elif kind == "focus-debug":
+            self.events.append((kind, pairing_id, reason, tab))
         elif existing is not None:
             self.events.append((kind, pairing_id, existing))
         elif head is not None:
@@ -1686,6 +1688,48 @@ class NaturalPairingTests(unittest.TestCase):
 
         self.assertEqual(self.learning_statuses, [])
 
+    def test_focus_debug_reports_monitor_failure_instead_of_claiming_focus_is_ready(self):
+        self.ptyxis.capture_focus.return_value = None
+        self.host.handle_command("observe", OBSERVATION)
+        self.host.handle_command("focus-debug", SECOND)
+        self.events.clear()
+
+        self.host.start_passive_capture()
+
+        self.assertEqual(self.events, [("focus-debug", SECOND, "monitor-unavailable", None)])
+
+    def test_focus_debug_separates_terminal_identity_from_omp_focus_without_a_pr_visit(self):
+        self.observe_passively()
+        self.host.handle_command("focus-debug", SECOND)
+
+        self.see_focus()
+        self.now += 1
+        self.show_terminal(OTHER_FOCUSED, PTYXIS_B)
+        self.settle_terminal()
+
+        self.assertEqual([event[2] for event in self.events], [
+            "monitor-ready", "tab-verified", "omp-focus-matched", "tab-verified", "no-fresh-focus-registration",
+        ])
+        omp_tab = self.events[1][3]
+        shell_tab = self.events[3][3]
+        self.assertRegex(omp_tab, r"^[0-9a-f]{8}$")
+        self.assertRegex(shell_tab, r"^[0-9a-f]{8}$")
+        self.assertEqual(self.events[2][3], omp_tab)
+        self.assertEqual(self.events[4][3], shell_tab)
+        self.assertNotEqual(omp_tab, shell_tab)
+        self.assertEqual(self.host.pairings.bound, {})
+        self.assertEqual(self.learning_statuses, [])
+
+    def test_focus_debug_identifies_an_accessibility_focus_without_a_matching_gtk_notification(self):
+        self.observe_passively()
+        self.host.handle_command("focus-debug", SECOND)
+        self.events.clear()
+
+        self.show_terminal(sender=":1.22")
+        self.settle_terminal()
+
+        self.assertEqual(self.events, [("focus-debug", SECOND, "tab-id-unconfirmed", None)])
+
     def test_startup_advertises_supported_commands_without_observing_or_selecting(self):
         self.host.loop = Mock()
         with (
@@ -1697,6 +1741,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events, [
             ("group-select-ready", GROUP_SELECT_CAPABILITY_ID),
             ("arm-shared-ready", GROUP_SELECT_CAPABILITY_ID),
+            ("focus-debug-ready", GROUP_SELECT_CAPABILITY_ID),
             ("restore-ready", GROUP_SELECT_CAPABILITY_ID, {"canRecheckBrowserSession": True}),
         ])
         self.assertIsNone(self.host.natural.observed_after)

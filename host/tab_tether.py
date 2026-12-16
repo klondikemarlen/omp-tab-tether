@@ -156,7 +156,11 @@ class CommandDecoder:
                     raise InvalidMessage
 
                 return kind, pairing_id, None, None, tuple(siblings)
-            if kind == "arm-shared" and message.keys() == {"type", "id"} and pairing_id != GROUP_SELECT_CAPABILITY_ID:
+            if (
+                kind in ("arm-shared", "focus-debug", "focus-debug-off")
+                and message.keys() == {"type", "id"}
+                and pairing_id != GROUP_SELECT_CAPABILITY_ID
+            ):
                 return kind, pairing_id
             if (
                 kind in ("cancel-select", "check-browser-session")
@@ -183,6 +187,7 @@ def write_event(
     head=None,
     existing=None,
     reason=None,
+    tab=None,
     reverse=None,
     browser_session=None,
     can_recheck_browser_session=False,
@@ -199,6 +204,8 @@ def write_event(
         event["reverse"] = reverse
     if reason is not None:
         event["reason"] = reason
+    if tab is not None:
+        event["tab"] = tab
     if head is not None:
         repository, branch, sha = head
         event["head"] = {
@@ -1327,10 +1334,11 @@ class Motion:
 class NaturalPairing:
     """Own discovery credits and serialize bounded local evidence checks off the GTK thread."""
 
-    def __init__(self, pairings, confirms_target, complete_motion):
+    def __init__(self, pairings, confirms_target, complete_motion, report_focus_debug):
         self.pairings = pairings
         self.confirms_target = confirms_target
         self.complete_motion = complete_motion
+        self.report_focus_debug = report_focus_debug
         self.visits = {}
         self.first_observations = {}
         self.last_visit_token = 0
@@ -1568,14 +1576,17 @@ class NaturalPairing:
             return
         registration, refusal = result
         if registration is None:
+            self.report_focus_debug(refusal, focus.reverse)
             self.clear_focus()
             self.report_unique_visit_statuses(visits.values(), refusal)
             return
         if registration.focus_ns <= self.last_focus_ns:
+            self.report_focus_debug("no-fresh-focus-registration", focus.reverse)
             self.clear_focus()
             self.report_unique_visit_statuses(visits.values(), "no-fresh-focus-registration")
             return
 
+        self.report_focus_debug("omp-focus-matched", focus.reverse)
         self.last_focus_at = focus.at
         self.last_focus_ns = registration.focus_ns
 
@@ -1802,7 +1813,10 @@ class NativeHost:
         self.passive_start = None
         self.passive_retry_at = 0
         self.automatic_echo_until = 0
-        self.natural = NaturalPairing(self.pairings, self.confirms_target, self.complete_motion)
+        self.focus_debug_id = None
+        self.natural = NaturalPairing(
+            self.pairings, self.confirms_target, self.complete_motion, self.report_focus_debug,
+        )
         self.accessibility = AccessibilitySession(self)
         self.ptyxis = PtyxisSession(self.accessibility.session_bus, self.owner_lost, self.owner_available)
         self.pairing_store = restoration.PairingStore(self.accessibility.restoration_scope())
@@ -1846,6 +1860,7 @@ class NativeHost:
         GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, watch, self.read_input, fd)
         self.emit("group-select-ready", GROUP_SELECT_CAPABILITY_ID)
         self.emit("arm-shared-ready", GROUP_SELECT_CAPABILITY_ID)
+        self.emit("focus-debug-ready", GROUP_SELECT_CAPABILITY_ID)
         self.report_browser_session()
         self.loop.run()
 
@@ -1876,6 +1891,19 @@ class NativeHost:
 
         if kind == "restore":
             self.restore_pairing(pairing_id)
+            return
+
+        if kind == "focus-debug" and self.natural.observation_id is not None:
+            self.focus_debug_id = pairing_id
+            if self.passive_capture is not None:
+                self.report_focus_debug("monitor-ready")
+            else:
+                self.passive_retry_at = 0
+                self.schedule_passive_start()
+            return
+        if kind == "focus-debug-off":
+            if self.focus_debug_id == pairing_id:
+                self.focus_debug_id = None
             return
 
         self.pairings.expire()
@@ -2113,6 +2141,7 @@ class NativeHost:
     def unwatch(self, pairing_id):
         self.natural.unwatch(pairing_id)
         if pairing_id == self.natural.observation_id:
+            self.focus_debug_id = None
             self.natural.stop_observing()
             self.close_passive_capture()
 
@@ -2141,9 +2170,25 @@ class NativeHost:
             self.passive_capture = self.ptyxis.capture_focus(self.natural.observation_id, passive=True)
         except GLib.Error:
             # A missing owner or monitoring capability does not inhibit explicit pairing.
-            pass
+            self.passive_capture = None
+
+        if self.passive_capture is None:
+            self.report_focus_debug("monitor-unavailable")
+        else:
+            self.report_focus_debug("monitor-ready")
 
         return GLib.SOURCE_REMOVE
+
+    def report_focus_debug(self, reason, reverse=None):
+        if self.focus_debug_id is None:
+            return
+
+        tab = None
+        if reverse is not None:
+            # Correlate selections within this debug log without exposing the terminal UUID.
+            debug_key = uuid.UUID(self.focus_debug_id).bytes
+            tab = hashlib.blake2s(reverse.tab_uuid.encode("ascii"), key=debug_key, digest_size=4).hexdigest()
+        self.emit("focus-debug", self.focus_debug_id, reason=reason, tab=tab)
 
     def close_passive_capture(self):
         if self.passive_start is not None:
@@ -2410,6 +2455,7 @@ class NativeHost:
         if capture.bus.is_closed():
             self.discard_passive_focus()
             self.close_passive_capture()
+            self.report_focus_debug("monitor-stopped")
             self.schedule_passive_start()
             return
         if enabled:
@@ -2510,18 +2556,31 @@ class NativeHost:
         try:
             with self.accessibility.limit_automatic_queries():
                 selection = self.accessibility.focused_selection(capture.focused)
-            if selection is None or selection.terminal in self.pairings.bound:
+            if selection is None:
+                self.report_focus_debug("terminal-unconfirmed")
+                return
+            is_bound = selection.terminal in self.pairings.bound
+            if is_bound and self.focus_debug_id is None:
                 return
             if not self.confirms_target(capture.owner, selection.terminal):
+                self.report_focus_debug("terminal-unconfirmed")
                 visits = self.natural.unbound_unique_visits()
                 self.natural.report_unique_visit_statuses(visits.values(), "terminal-unconfirmed")
                 return
 
             focus = capture.take_passive_focus(selection)
         except (GLib.Error, UncertainTree):
+            self.report_focus_debug("terminal-unconfirmed")
             return
 
-        if focus is not None and not capture.bus.is_closed():
+        if focus is None:
+            self.report_focus_debug("tab-id-unconfirmed")
+        elif not capture.bus.is_closed():
+            if is_bound:
+                self.report_focus_debug("already-linked", focus.reverse)
+                return
+
+            self.report_focus_debug("tab-verified", focus.reverse)
             self.natural.offer_focus(focus)
 
 
