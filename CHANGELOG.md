@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.1
+
 - **Debug logging** shows which Firefox and Ptyxis focus signals arrived, even when Natural pairing is off.
 
 ## 0.10.0
