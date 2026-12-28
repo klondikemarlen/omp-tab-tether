@@ -1173,7 +1173,9 @@ function disableDebugLogging() {
     focusDebugId = null
     sendToHost("focus-debug-off", id)
   }
-  if (!naturalPairingEnabled) stopObservation()
+  if (!naturalPairingEnabled) {
+    stopObservation()
+  }
 }
 
 function recordFirefoxFocus(tab) {
@@ -1397,7 +1399,9 @@ function handleHostMessage(message) {
 
   if (type === "learning-ready" && id === observationId && !isLearningReady) {
     isLearningReady = true
-    if (naturalPairingEnabled) recordDebugEvent("The Ptyxis helper accepted natural pairing observation.")
+    if (naturalPairingEnabled) {
+      recordDebugEvent("The Ptyxis helper accepted natural pairing observation.")
+    }
     if (discovery) {
       lookupVisitHead(discovery)
     }
@@ -1685,7 +1689,9 @@ async function handleWindowFocus(windowId) {
   if (automaticallyActiveTabs.get(windowId) === tab.id) return
 
   recordFirefoxFocus(tab)
-  if (canFollowFocus) followManualFirefoxView(tab)
+  if (canFollowFocus) {
+    followManualFirefoxView(tab)
+  }
 }
 
 async function handleTabActivation({ tabId, windowId }) {

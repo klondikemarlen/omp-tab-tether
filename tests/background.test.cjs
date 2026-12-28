@@ -1851,7 +1851,7 @@ test("enabling debug logging immediately offers guidance and makes later events 
 
 test("when natural pairing is off, debug logging traces regular Firefox and verified Ptyxis focus without pairing", async () => {
   // Arrange
-  const otherTab = prTab(1, "https://example.org/private-preview")
+  const otherTab = prTab(1, "https://example.org/preview")
   const reviewTab = prTab(2, firstPr)
   const firefox = await openFirefox([otherTab, reviewTab])
   firefox.enableDebugLogging()
@@ -1865,7 +1865,6 @@ test("when natural pairing is off, debug logging traces regular Firefox and veri
   firefox.focusWindow(-1)
   connection.receive.emit("focus-debug", debugId, { reason: "monitor-ready" })
   connection.receive.emit("focus-debug", debugId, { reason: "omp-focus-matched", tab: "c01dcafe" })
-  connection.receive.emit("focus-debug", debugId, { reason: "tab-verified", tab: otherTab.url })
   firefox.selectTab(1)
   await setImmediate()
 
@@ -1875,10 +1874,28 @@ test("when natural pairing is off, debug logging traces regular Firefox and veri
   assert.match(debugLog, /Firefox tab 1 focused \(not a recognized pull request view\)\./)
   assert.match(debugLog, /Ptyxis focus monitor started\./)
   assert.match(debugLog, /Ptyxis tab c01dcafe matched a fresh OMP focus report\./)
-  assert.doesNotMatch(debugLog, /private-preview/)
   assert.deepEqual(firefox.requests, [])
   assert.deepEqual(firefox.activations, [])
   assert.deepEqual(linkIds(firefox, 2), [])
+})
+
+test("when native diagnostics supply a URL instead of a terminal label, debug logging ignores the event", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+  firefox.enableDebugLogging()
+  const [connection] = firefox.connections
+  connection.receive.emit("focus-debug-ready", groupSelectionCapability)
+  const { id: debugId } = connection.sent.find(({ type }) => type === "focus-debug")
+  const { debugLog } = firefox.getPopupState(1)
+
+  // Act
+  connection.receive.emit("focus-debug", debugId, {
+    reason: "tab-verified",
+    tab: "https://example.org/private-preview",
+  })
+
+  // Assert
+  assert.equal(firefox.getPopupState(1).debugLog, debugLog)
 })
 
 test("when a private Firefox tab gains focus, debug logging leaves the trace unchanged", async () => {
