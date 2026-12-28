@@ -1853,11 +1853,7 @@ test("when natural pairing is off, debug logging traces regular Firefox and veri
   // Arrange
   const otherTab = prTab(1, "https://example.org/private-preview")
   const reviewTab = prTab(2, firstPr)
-  const privateTab = {
-    ...prTab(3, secondPr, 20),
-    incognito: true,
-  }
-  const firefox = await openFirefox([otherTab, reviewTab, privateTab])
+  const firefox = await openFirefox([otherTab, reviewTab])
   firefox.enableDebugLogging()
   const [connection] = firefox.connections
   connection.receive.emit("focus-debug-ready", groupSelectionCapability)
@@ -1872,8 +1868,6 @@ test("when natural pairing is off, debug logging traces regular Firefox and veri
   connection.receive.emit("focus-debug", debugId, { reason: "tab-verified", tab: otherTab.url })
   firefox.selectTab(1)
   await setImmediate()
-  firefox.selectTab(3)
-  await setImmediate()
 
   // Assert
   const { debugLog } = firefox.getPopupState(1)
@@ -1881,10 +1875,29 @@ test("when natural pairing is off, debug logging traces regular Firefox and veri
   assert.match(debugLog, /Firefox tab 1 focused \(not a recognized pull request view\)\./)
   assert.match(debugLog, /Ptyxis focus monitor started\./)
   assert.match(debugLog, /Ptyxis tab c01dcafe matched a fresh OMP focus report\./)
-  assert.doesNotMatch(debugLog, /Firefox tab 3|private-preview/)
+  assert.doesNotMatch(debugLog, /private-preview/)
   assert.deepEqual(firefox.requests, [])
   assert.deepEqual(firefox.activations, [])
   assert.deepEqual(linkIds(firefox, 2), [])
+})
+
+test("when a private Firefox tab gains focus, debug logging leaves the trace unchanged", async () => {
+  // Arrange
+  const regularTab = prTab(1, firstPr)
+  const privateTab = {
+    ...prTab(2, secondPr, 20),
+    incognito: true,
+  }
+  const firefox = await openFirefox([regularTab, privateTab])
+  firefox.enableDebugLogging()
+  const { debugLog } = firefox.getPopupState(1)
+
+  // Act
+  firefox.selectTab(2)
+  await setImmediate()
+
+  // Assert
+  assert.equal(firefox.getPopupState(1).debugLog, debugLog)
 })
 
 test("when debug logging is switched off, late focus events are ignored and standalone observation stops", async () => {
