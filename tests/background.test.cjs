@@ -1849,6 +1849,113 @@ test("enabling debug logging immediately offers guidance and makes later events 
   assert.doesNotMatch(reopenedState.debugLog, /Pairing started/)
 })
 
+test("when natural pairing is off, debug logging traces regular Firefox and verified Ptyxis focus without pairing", async () => {
+  // Arrange
+  const otherTab = prTab(1, "https://example.org/preview")
+  const reviewTab = prTab(2, firstPr)
+  const firefox = await openFirefox([otherTab, reviewTab])
+  firefox.enableDebugLogging()
+  const [connection] = firefox.connections
+  connection.receive.emit("focus-debug-ready", groupSelectionCapability)
+  const { id: debugId } = connection.sent.find(({ type }) => type === "focus-debug")
+
+  // Act
+  firefox.selectTab(2)
+  await setImmediate()
+  firefox.focusWindow(-1)
+  connection.receive.emit("focus-debug", debugId, { reason: "monitor-ready" })
+  connection.receive.emit("focus-debug", debugId, { reason: "omp-focus-matched", tab: "c01dcafe" })
+  firefox.selectTab(1)
+  await setImmediate()
+
+  // Assert
+  const { debugLog } = firefox.getPopupState(1)
+  assert.match(debugLog, /Firefox tab 2 focused \(pull request view\)\./)
+  assert.match(debugLog, /Firefox tab 1 focused \(not a recognized pull request view\)\./)
+  assert.match(debugLog, /Ptyxis focus monitor started\./)
+  assert.match(debugLog, /Ptyxis tab c01dcafe matched a fresh OMP focus report\./)
+  assert.deepEqual(firefox.requests, [])
+  assert.deepEqual(firefox.activations, [])
+  assert.deepEqual(linkIds(firefox, 2), [])
+})
+
+test("when native diagnostics supply a URL instead of a terminal label, debug logging ignores the event", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+  firefox.enableDebugLogging()
+  const [connection] = firefox.connections
+  connection.receive.emit("focus-debug-ready", groupSelectionCapability)
+  const { id: debugId } = connection.sent.find(({ type }) => type === "focus-debug")
+  const { debugLog } = firefox.getPopupState(1)
+
+  // Act
+  connection.receive.emit("focus-debug", debugId, {
+    reason: "tab-verified",
+    tab: "https://example.org/private-preview",
+  })
+
+  // Assert
+  assert.equal(firefox.getPopupState(1).debugLog, debugLog)
+})
+
+test("when a private Firefox tab gains focus, debug logging leaves the trace unchanged", async () => {
+  // Arrange
+  const regularTab = prTab(1, firstPr)
+  const privateTab = {
+    ...prTab(2, secondPr, 20),
+    incognito: true,
+  }
+  const firefox = await openFirefox([regularTab, privateTab])
+  firefox.enableDebugLogging()
+  const { debugLog } = firefox.getPopupState(1)
+
+  // Act
+  firefox.selectTab(2)
+  await setImmediate()
+
+  // Assert
+  assert.equal(firefox.getPopupState(1).debugLog, debugLog)
+})
+
+test("when debug logging is switched off, late focus events are ignored and standalone observation stops", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+  firefox.enableDebugLogging()
+  const [connection] = firefox.connections
+  connection.receive.emit("focus-debug-ready", groupSelectionCapability)
+  const [observe, debug] = connection.sent.slice(-2)
+
+  // Act
+  firefox.disableDebugLogging()
+  connection.receive.emit("focus-debug", debug.id, { reason: "monitor-unavailable" })
+
+  // Assert
+  assert.equal(firefox.getPopupState(1).debugLog, "")
+  assert.deepEqual(connection.sent.slice(-2), [
+    { type: "focus-debug-off", id: debug.id },
+    { type: "unwatch", id: observe.id },
+  ])
+})
+
+test("when natural pairing is enabled during a debug trace, discovery starts with fresh terminal evidence", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+  firefox.enableDebugLogging()
+  const [connection] = firefox.connections
+  connection.receive.emit("focus-debug-ready", groupSelectionCapability)
+  const [originalObservation] = connection.sent
+
+  // Act
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+
+  // Assert
+  const [stop, observation, diagnostics] = connection.sent.slice(-3)
+  assert.deepEqual(stop, { type: "unwatch", id: originalObservation.id })
+  assert.equal(observation.type, "observe")
+  assert.notEqual(observation.id, originalObservation.id)
+  assert.equal(diagnostics.type, "focus-debug")
+})
+
 test("when the native helper fails, debug logging omits URLs, opaque IDs, and error contents", async () => {
   // Arrange
   const privateUrl = "https://github.com/private-owner/private-repo/pull/123?secret=contents"
@@ -1970,7 +2077,7 @@ test("when the user declines natural pairing consent, Firefox does not look up a
 
   // Assert
   assert.equal(applied, false)
-  assert.equal(firefox.connections.length, 0)
+  assert.deepEqual(firefox.connections[0].sent, [])
   assert.deepEqual(firefox.requests, [])
   assert.equal(firefox.getPopupState(secondPullRequestTab.id).naturalPairingEnabled, false)
   assert.match(firefox.getPopupState(secondPullRequestTab.id).debugLog, /Firefox did not grant permission/)
@@ -2907,7 +3014,7 @@ test("an older helper cannot arm shared pairing or receive natural visits withou
   assert.match(waiting.status, /Update the Ptyxis helper/)
   assert.equal(firefox.getPopupState(2).action, "pair")
   assert.deepEqual(linkIds(firefox, 2), [])
-  assert.match(debugLog, /Waiting for the Ptyxis helper to report that natural pairing is ready/)
+  assert.match(debugLog, /Waiting for the Ptyxis helper to acknowledge natural pairing/)
   assert.doesNotMatch(debugLog, /linked the pull request/)
   assert.deepEqual(firefox.requests, [])
   assert.deepEqual(connection.sent, [

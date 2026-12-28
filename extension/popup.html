@@ -48,7 +48,7 @@
         <div id="debug-panel" class="setting">
           <details>
             <summary id="debug-heading">Debug logging</summary>
-            <p class="hint">Keeps the latest 50 events in memory while Firefox is running, even if you close this popup. Records times and event descriptions, not URLs, names, IDs, paths, raw errors, page or terminal content, or keystrokes. Nothing is sent. Turning logging off clears the log.</p>
+            <p class="hint">Keeps the latest 50 events, including focus changes, in memory while Firefox is running. Uses temporary tab labels, not URLs, titles, paths, raw errors, page or terminal content, or keystrokes. Nothing is sent. Turning logging off clears the log.</p>
             <div id="debug-events" hidden>
               <h2 id="debug-log-heading">Recent events (UTC)</h2>
               <pre id="debug-log" tabindex="0" aria-labelledby="debug-log-heading"></pre>

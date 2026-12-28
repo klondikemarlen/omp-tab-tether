@@ -55,13 +55,15 @@ If you upgrade from 0.8.1 or earlier, reinstall the add-on manually, or replace 
 
 ### Troubleshoot a pair
 
-Turn on **Debug logging** before trying the pair. Select the public PR, select its Ptyxis terminal, then reopen the popup and expand **Debug logging** to read the latest message:
+Turn on **Debug logging**, switch between Firefox and Ptyxis, then reopen the popup and expand **Debug logging**. With matching add-on and helper versions, the log shows whether Firefox focus arrived, whether the Ptyxis monitor started, and whether the helper could match a focused tab to a fresh OMP report. This works with **Natural pairing** off and does not contact GitHub or change links.
+
+If you’re troubleshooting natural pairing, turn it on and try the same switch with the public PR selected. Look for these messages:
 
 - **No OMP session reported terminal focus:** check that Tab Tether’s OMP plugin is installed, start a fresh OMP session in Ptyxis, then switch away from and back to it.
 - **No reported checkout matches:** check the session’s worktree, branch and pushed commit against the PR head. Repeating visits won’t fix a checkout mismatch. If several sessions match, use **Pair a tab…** instead.
 - **First matching visit recorded:** the first visit deliberately moves nothing. Return to the same PR and terminal on a separate visit.
 
-Use **Copy log** to share it if needed. Logging is off by default, stays in memory, and clears when disabled or when the extension restarts. It contains no PR names, paths, URLs, terminal text or keystrokes. Nothing is sent automatically.
+Use **Copy log** to share it if needed. Logging is off by default, stays in memory, and clears when disabled or when the extension restarts. Tab labels are local to the browser session or debug log. The log contains no PR names, paths, URLs, titles, terminal text or keystrokes. Nothing is sent automatically.
 
 ## What crosses the boundary
 
