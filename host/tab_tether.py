@@ -146,7 +146,7 @@ class CommandDecoder:
                 return kind, pairing_id, decode_head(message["head"]), decode_visit_token(message["visit"])
             if kind == "verify-selection" and message.keys() == {"type", "id", "visit"}:
                 return kind, pairing_id, None, decode_visit_token(message["visit"])
-            if kind in ("observe-reviews", "finish-review", "cancel-review", "drop-review-group"):
+            if kind in ("observe-reviews", "finish-review", "ack-review", "cancel-review", "drop-review-group"):
                 if message.keys() != {"type", "id"}:
                     raise InvalidMessage
                 return kind, pairing_id
@@ -664,7 +664,7 @@ class Pairings:
 
     def bind_review_group(self, pairing_id, focus):
         if self.has_id(pairing_id) or not self.can_bind_review_group(focus):
-            return False
+            return None
 
         selection = focus.selection
         existing = self.bound.get(selection.terminal)
@@ -673,7 +673,7 @@ class Pairings:
         else:
             pair = replace(existing, reverse=focus.reverse, review_group=True)
         self.bound[selection.terminal] = pair
-        return pair.id
+        return pair
 
     def drop_review_group(self, pairing_id):
         pair = self.binding(pairing_id)
@@ -1346,6 +1346,15 @@ class ReviewOffer:
 
 
 @dataclass
+class ReviewAcceptance:
+    id: str
+    offer: ReviewOffer
+    is_confirming: bool = False
+    before: Pairing | None = None
+    binding: Pairing | None = None
+
+
+@dataclass
 class BrowserVisit:
     pairing_id: str
     head: discovery.Head
@@ -1446,7 +1455,7 @@ class NaturalPairing:
         self.review_focus.clear()
         self.review_offer = None
         if self.review_acceptance is not None:
-            self.cancel_review(self.review_acceptance[0])
+            self.cancel_review(self.review_acceptance.id)
         self.focus_arm_pending = False
         self.clear_focus()
         self.cancel_confirmation()
@@ -1707,21 +1716,34 @@ class NaturalPairing:
 
     def accept_review(self, pairing_id, offer_id):
         offer = self.review_offer
-        if offer is None or offer.id != offer_id or self.busy or self.stopped or self.review_acceptance is not None:
+        if offer is None or offer.id != offer_id or self.stopped or self.review_acceptance is not None:
             self.pairings.emit("review-refused", pairing_id)
             return
 
         self.review_offer = None
-        self.review_acceptance = (pairing_id, None)
-        self.submit(
-            discovery.unique_review_claim, (offer.pull_request,),
-            lambda claim: self.finish_review_acceptance(pairing_id, offer, claim),
-        )
+        self.review_acceptance = ReviewAcceptance(pairing_id, offer)
+        self.pairings.emit("review-prepared", pairing_id)
 
-    def finish_review_acceptance(self, pairing_id, offer, claim):
-        if self.review_acceptance != (pairing_id, None):
+    def finish_review(self, pairing_id):
+        acceptance = self.review_acceptance
+        if acceptance is None or acceptance.id != pairing_id or acceptance.is_confirming:
+            return
+        if self.busy or self.stopped:
+            self.cancel_review(pairing_id)
+            self.pairings.emit("review-refused", pairing_id)
             return
 
+        acceptance.is_confirming = True
+        self.submit(
+            discovery.unique_review_claim, (acceptance.offer.pull_request,),
+            lambda claim: self.finish_review_acceptance(acceptance, claim),
+        )
+
+    def finish_review_acceptance(self, acceptance, claim):
+        if self.review_acceptance is not acceptance:
+            return
+
+        offer = acceptance.offer
         match = self.review_match(claim)
         if match is not None:
             registration, revision, focus = match
@@ -1730,30 +1752,38 @@ class NaturalPairing:
                 and revision == offer.revision
                 and focus == offer.focus
             ):
-                terminal_id = self.pairings.bind_review_group(pairing_id, focus)
-                if terminal_id:
-                    self.review_acceptance = (pairing_id, terminal_id)
-                    existing = terminal_id if terminal_id != pairing_id else None
-                    self.pairings.emit("review-paired", pairing_id, existing=existing)
+                before = self.pairings.bound.get(focus.selection.terminal)
+                binding = self.pairings.bind_review_group(acceptance.id, focus)
+                if binding is not None:
+                    acceptance.before = before
+                    acceptance.binding = binding
+                    self.pairings.emit("review-paired", acceptance.id, existing=before.id if before else None)
                     return
 
         self.review_acceptance = None
-        self.pairings.emit("review-refused", pairing_id)
+        self.pairings.emit("review-refused", acceptance.id)
 
-    def finish_review(self, pairing_id):
-        if self.review_acceptance is not None and self.review_acceptance[0] == pairing_id:
-            self.review_acceptance = None
+    def acknowledge_review(self, pairing_id):
+        acceptance = self.review_acceptance
+        if acceptance is None or acceptance.id != pairing_id or acceptance.binding is None:
+            return None
+
+        self.review_acceptance = None
+        return acceptance.binding
 
     def cancel_review(self, pairing_id):
-        if self.review_acceptance is None or self.review_acceptance[0] != pairing_id:
+        acceptance = self.review_acceptance
+        if acceptance is None or acceptance.id != pairing_id:
             return
 
-        _, terminal_id = self.review_acceptance
         self.review_acceptance = None
-        if terminal_id == pairing_id:
-            self.pairings.forget(pairing_id)
-        elif terminal_id is not None:
-            self.pairings.drop_review_group(terminal_id)
+        binding = acceptance.binding
+        if binding is None or self.pairings.bound.get(binding.terminal) is not binding:
+            return
+        if acceptance.before is None:
+            self.pairings.forget(binding.id)
+        else:
+            self.pairings.bound[binding.terminal] = acceptance.before
 
     def discard_review_focus(self, matches):
         for instance, focus in tuple(self.review_focus.items()):
@@ -2027,7 +2057,7 @@ class NativeHost:
                 )
             )
 
-        if kind in ("paired", "paired-existing", "natural-forgotten", "review-paired", "review-group-dropped"):
+        if kind in ("paired", "paired-existing", "natural-forgotten", "review-group-dropped"):
             self.remember_pairing(self.pairings.binding(fields.get("existing") or pairing_id))
 
         try:
@@ -2087,6 +2117,11 @@ class NativeHost:
             return
         if kind == "finish-review":
             self.natural.finish_review(pairing_id)
+            return
+        if kind == "ack-review":
+            pair = self.natural.acknowledge_review(pairing_id)
+            if pair is not None and self.pairings.binding(pair.id) is pair:
+                self.remember_pairing(pair)
             return
         if kind == "cancel-review":
             self.natural.cancel_review(pairing_id)

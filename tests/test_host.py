@@ -1762,8 +1762,9 @@ class NaturalPairingTests(unittest.TestCase):
             self.assertIsNone(self.host.pairings.binding(SECOND))
 
             self.host.handle_command("accept-review", SECOND, offer)
-            self.finish_worker()
             self.host.handle_command("finish-review", SECOND)
+            self.finish_worker()
+            self.host.handle_command("ack-review", SECOND)
 
         self.assertTrue(self.host.pairings.binding(SECOND).review_group)
         self.ptyxis.select.assert_not_called()
@@ -1778,12 +1779,33 @@ class NaturalPairingTests(unittest.TestCase):
             self.finish_worker()
             (_, _, offer), = self.events
 
-            claim.return_value = (registration, "new")
             self.host.handle_command("accept-review", SECOND, offer)
+            claim.return_value = (registration, "new")
+            self.host.handle_command("finish-review", SECOND)
             self.finish_worker()
 
         self.assertIsNone(self.host.pairings.binding(SECOND))
         self.assertEqual(self.events[-1], ("review-refused", SECOND))
+
+    def test_cancelled_review_acceptance_keeps_the_previous_forward_only_manual_tether(self):
+        self.observe_passively()
+        self.host.handle_command("observe-reviews", OBSERVATION)
+        manual = Pairing(FIRST, FRAME, TERMINAL, None)
+        self.host.pairings.bound[TERMINAL] = manual
+        registration = self.see_focus()
+        with patch("host.tab_tether.discovery.unique_review_claim", return_value=(registration, "current")):
+            self.host.handle_command("suggest-review", SECOND, "author/project#42")
+            self.finish_worker()
+            kind, request_id, offer = self.events[-1]
+            self.assertEqual((kind, request_id), ("review-offer", SECOND))
+            self.host.handle_command("accept-review", THIRD, offer)
+            self.host.handle_command("finish-review", THIRD)
+            self.finish_worker()
+            self.assertEqual(self.events[-1], ("review-paired", THIRD, FIRST))
+
+        self.host.handle_command("cancel-review", THIRD)
+
+        self.assertEqual(self.host.pairings.binding(FIRST), manual)
 
     def test_startup_advertises_supported_commands_without_observing_or_selecting(self):
         self.host.loop = Mock()

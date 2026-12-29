@@ -1955,9 +1955,13 @@ test("when one local PR claim matches, the popup pairs the review views only aft
   const popup = firefox.openPopup(overview.id)
 
   // Act
+  assert.deepEqual([linkIds(firefox, overview.id), linkIds(firefox, changes.id)], [[], []])
   const accepted = firefox.acceptReviewSuggestion(overview.id, popup.actionToken, popup.reviewOffer)
   await setImmediate()
   const pairing = connection.sent.find(({ type }) => type === "accept-review")
+  connection.receive.emit("review-prepared", pairing.id)
+  await setImmediate()
+  assert.deepEqual(connection.sent.at(-1), { type: "finish-review", id: pairing.id })
   connection.receive.emit("review-paired", pairing.id)
 
   // Assert
@@ -1988,12 +1992,47 @@ test("when OMP withdraws the PR claim while the popup is open, the old suggestio
   const accepted = firefox.acceptReviewSuggestion(overview.id, popup.actionToken, popup.reviewOffer)
   await setImmediate()
   const pairing = connection.sent.find(({ type }) => type === "accept-review")
+  connection.receive.emit("review-prepared", pairing.id)
+  await setImmediate()
   connection.receive.emit("review-refused", pairing.id)
 
   // Assert
   assert.equal(await accepted, false)
   assert.equal(firefox.getPopupState(overview.id).reviewOffer, null)
   assert.deepEqual(linkIds(firefox, overview.id), [])
+})
+
+test("when Firefox leaves the PR during acceptance, a late native match is cancelled", async () => {
+  // Arrange
+  const ordinary = prTab(1, "https://example.org/")
+  const overview = prTab(2, firstPr)
+  const firefox = await openFirefox([ordinary, overview], {
+    storage: { naturalPairingEnabled: true },
+  })
+  const [connection] = firefox.connections
+  const offer = "00000000-0000-4000-8000-000000000021"
+  connection.receive.emit("review-suggestions-ready", groupSelectionCapability)
+  firefox.selectTab(overview.id)
+  await setImmediate()
+  const request = connection.sent.find(({ type }) => type === "suggest-review")
+  connection.receive.emit("review-offer", request.id, { offer })
+  await setImmediate()
+  const popup = firefox.openPopup(overview.id)
+  const accepted = firefox.acceptReviewSuggestion(overview.id, popup.actionToken, popup.reviewOffer)
+  await setImmediate()
+  const pairing = connection.sent.find(({ type }) => type === "accept-review")
+  connection.receive.emit("review-prepared", pairing.id)
+  await setImmediate()
+
+  // Act
+  firefox.selectTab(ordinary.id)
+  await setImmediate()
+  connection.receive.emit("review-paired", pairing.id)
+
+  // Assert
+  assert.equal(await accepted, false)
+  assert.deepEqual(linkIds(firefox, overview.id), [])
+  assert.deepEqual(connection.sent.at(-1), { type: "cancel-review", id: pairing.id })
 })
 
 test("when natural pairing is enabled during a debug trace, discovery starts with fresh terminal evidence", async () => {

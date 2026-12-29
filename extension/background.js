@@ -837,7 +837,7 @@ async function acceptReviewSuggestion(tabId, actionToken, offerId) {
   const id = crypto.randomUUID()
   return new Promise((resolve) => {
     const timer = setTimeout(() => finish(false), 1_500)
-    const request = { id, target: offer.target, manual, actionToken, finish }
+    const request = { id, target: offer.target, manual, actionToken, isConfirming: false, finish }
     reviewAcceptance = request
     if (!postToHost({ type: "accept-review", id, offer: offerId })) finish(false)
 
@@ -853,12 +853,15 @@ async function acceptReviewSuggestion(tabId, actionToken, offerId) {
 }
 
 async function finishReviewSuggestion(message, request) {
-  if (message.type !== "review-paired") {
+  if (message.type === "review-refused") {
     request.finish(false)
     return
   }
 
   const { target, manual, actionToken, id } = request
+  if (message.type === "review-paired") {
+    request.terminalId = message.existing ?? id
+  }
   const active = await getPopupActionTarget(target.tabId, actionToken)
   if (reviewAcceptance !== request) return
 
@@ -872,7 +875,13 @@ async function finishReviewSuggestion(message, request) {
     return
   }
 
-  if (!sendToHost("finish-review", id)) {
+  if (message.type === "review-prepared" && !request.isConfirming) {
+    request.isConfirming = true
+    if (!sendToHost("finish-review", id)) request.finish(false)
+    return
+  }
+  if (message.type !== "review-paired" || !request.isConfirming) return
+  if (!sendToHost("ack-review", id)) {
     request.finish(false)
     return
   }
@@ -917,6 +926,7 @@ async function runPairingAction(tabId, expectedAction, actionToken) {
   if (expectedAction === "cancel") {
     cancelPending()
   } else {
+    reviewAcceptance?.finish(false)
     armTarget(target)
   }
   return true
@@ -1534,7 +1544,15 @@ function handleHostMessage(message) {
     reviewQuery.finish(message.offer)
     return
   }
-  if (reviewAcceptance?.id === id && (type === "review-paired" || type === "review-refused")) {
+  if (type === "forgotten" && reviewAcceptance && (
+    reviewAcceptance.id === id || reviewAcceptance.terminalId === id
+  )) {
+    reviewAcceptance.finish(false)
+  }
+
+  if (reviewAcceptance?.id === id && (
+    type === "review-prepared" || type === "review-paired" || type === "review-refused"
+  )) {
     finishReviewSuggestion(message, reviewAcceptance)
     return
   }
