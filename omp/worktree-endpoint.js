@@ -5,12 +5,14 @@ import { dirname, isAbsolute } from "node:path"
 import process from "node:process"
 
 import { openFocusRegistration } from "./focus-registration.js"
+import { trackSessionPullRequest } from "./session-pull-request.js"
 import { watchTerminalFocus } from "./terminal-focus.js"
 import { trackSessionCheckout } from "./track-session-checkout.js"
 
 // The wire format and bounds are shared with host/discovery.py.
 const WORKTREE_REQUEST = 0x57 // W
 const ARM_FOCUS_REQUEST = 0x46 // F
+const PULL_REQUEST = 0x50 // P
 const MAX_SOCKET_PATH_BYTES = 107
 const MAX_WORKTREE_PATH_BYTES = 4095
 const MAX_CONNECTIONS = 16
@@ -22,13 +24,14 @@ function worktreeEndpointExtension(omp) {
   let focus
   let transition = Promise.resolve()
   const { resetDirectory, clearDirectory, activeDirectory } = trackSessionCheckout(omp, MAX_WORKTREE_PATH_BYTES)
+  const activePullRequest = trackSessionPullRequest(omp)
 
   function start(_event, ctx) {
     if (ctx.agent.kind !== "main") return
 
     resetDirectory(_event, ctx)
     transition = transition.then(async () => {
-      endpoint ??= await openEndpoint(activeDirectory, () => focus?.arm())
+      endpoint ??= await openEndpoint({ activeDirectory, activePullRequest, armFocus: () => focus?.arm() })
       if (!endpoint || ctx.mode !== "tui" || !process.stdin.isTTY) return
 
       if (!focus) {
@@ -81,7 +84,7 @@ function privateSocketPath() {
   return socketPath
 }
 
-async function openEndpoint(activeDirectory, armFocus) {
+async function openEndpoint({ activeDirectory, activePullRequest, armFocus }) {
   const path = privateSocketPath()
   if (!path) return
 
@@ -103,7 +106,9 @@ async function openEndpoint(activeDirectory, armFocus) {
       if (request.length !== 1) {
         socket.destroy()
       } else if (request[0] === WORKTREE_REQUEST) {
-        sendActiveWorktree(socket, activeDirectory)
+        sendSessionValue(socket, activeDirectory)
+      } else if (request[0] === PULL_REQUEST) {
+        sendSessionValue(socket, activePullRequest)
       } else if (request[0] === ARM_FOCUS_REQUEST) {
         armFocus()
         socket.end(() => socket.destroy())
@@ -145,16 +150,16 @@ async function openEndpoint(activeDirectory, armFocus) {
   }
 }
 
-function sendActiveWorktree(socket, activeDirectory) {
-  let worktree
+function sendSessionValue(socket, readValue) {
+  let value
   try {
-    worktree = activeDirectory()
+    value = readValue()
   } catch {
     socket.destroy()
     return
   }
 
-  socket.end(JSON.stringify(worktree), () => socket.destroy())
+  socket.end(JSON.stringify(value), () => socket.destroy())
 }
 
 export default worktreeEndpointExtension
