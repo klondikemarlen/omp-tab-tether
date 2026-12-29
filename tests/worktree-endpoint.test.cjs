@@ -342,6 +342,9 @@ test("when a conversation moves between PRs, returning to the first PR does not 
   // Assert
   assert.equal(second.pullRequest, "example/project#43")
   assert.equal(returned.pullRequest, "example/project#42")
+  const revisionId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+  assert.match(first.revision, revisionId)
+  assert.match(returned.revision, revisionId)
   assert.notEqual(returned.revision, first.revision)
 })
 

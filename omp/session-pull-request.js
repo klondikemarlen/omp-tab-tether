@@ -44,7 +44,10 @@ export function trackSessionPullRequest(omp) {
     if (user?.id === lastUserId) return claim
 
     lastUserId = user?.id
-    const pullRequest = user ? pullRequestFromHandoff(user.message.content) : null
+    let pullRequest = null
+    if (user) {
+      pullRequest = pullRequestFromHandoff(user.message.content)
+    }
     if (!pullRequest) {
       claim = null
       return null
@@ -67,7 +70,10 @@ function latestUserEntry(manager, leaf) {
 
 function pullRequestFromHandoff(content) {
   let pullRequest = null
-  const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content
+  let blocks = content
+  if (typeof content === "string") {
+    blocks = [{ type: "text", text: content }]
+  }
   if (!Array.isArray(blocks)) return null
 
   for (const block of blocks) {
