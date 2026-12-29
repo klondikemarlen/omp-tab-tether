@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.0
+
 - Get a pairing suggestion for a private GitHub PR after submitting its handoff in OMP. Accept it to link the related review tabs without interrupting either app.
 
 ## 0.10.1
