@@ -1762,13 +1762,14 @@ class NaturalPairingTests(unittest.TestCase):
             self.assertIsNone(self.host.pairings.binding(SECOND))
 
             self.host.handle_command("accept-review", SECOND, offer)
-            self.host.handle_command("finish-review", SECOND)
             self.finish_worker()
-            self.host.handle_command("ack-review", SECOND)
+            self.assertIsNone(self.host.pairings.binding(SECOND))
+            self.host.handle_command("commit-review", SECOND)
+            self.host.handle_command("finish-review", SECOND)
 
         self.assertTrue(self.host.pairings.binding(SECOND).review_group)
         self.ptyxis.select.assert_not_called()
-        self.assertEqual(self.events[-1], ("review-paired", SECOND))
+        self.assertEqual(self.events[-1], ("review-committed", SECOND))
 
     def test_review_suggestion_refuses_acceptance_after_the_session_context_changes(self):
         self.observe_passively()
@@ -1779,13 +1780,30 @@ class NaturalPairingTests(unittest.TestCase):
             self.finish_worker()
             (_, _, offer), = self.events
 
-            self.host.handle_command("accept-review", SECOND, offer)
             claim.return_value = (registration, "new")
-            self.host.handle_command("finish-review", SECOND)
+            self.host.handle_command("accept-review", SECOND, offer)
             self.finish_worker()
 
         self.assertIsNone(self.host.pairings.binding(SECOND))
         self.assertEqual(self.events[-1], ("review-refused", SECOND))
+
+    def test_review_commit_is_refused_if_the_prepared_terminal_disappears(self):
+        self.observe_passively()
+        self.host.handle_command("observe-reviews", OBSERVATION)
+        registration = self.see_focus()
+        with patch("host.tab_tether.discovery.unique_review_claim", return_value=(registration, "current")):
+            self.host.handle_command("suggest-review", FIRST, "author/project#42")
+            self.finish_worker()
+            (_, _, offer), = self.events
+            self.host.handle_command("accept-review", SECOND, offer)
+            self.finish_worker()
+        self.assertEqual(self.events[-1], ("review-prepared", SECOND))
+
+        self.host.terminal_removed(TERMINAL)
+        self.host.handle_command("commit-review", SECOND)
+
+        self.assertEqual(self.events[-1], ("review-refused", SECOND))
+        self.assertIsNone(self.host.pairings.binding(SECOND))
 
     def test_cancelled_review_acceptance_keeps_the_previous_forward_only_manual_tether(self):
         self.observe_passively()
@@ -1799,9 +1817,9 @@ class NaturalPairingTests(unittest.TestCase):
             kind, request_id, offer = self.events[-1]
             self.assertEqual((kind, request_id), ("review-offer", SECOND))
             self.host.handle_command("accept-review", THIRD, offer)
-            self.host.handle_command("finish-review", THIRD)
             self.finish_worker()
-            self.assertEqual(self.events[-1], ("review-paired", THIRD, FIRST))
+            self.host.handle_command("commit-review", THIRD)
+            self.assertEqual(self.events[-1], ("review-committed", THIRD, FIRST))
 
         self.host.handle_command("cancel-review", THIRD)
 

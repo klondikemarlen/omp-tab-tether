@@ -744,12 +744,16 @@ function getPopupState(tabId) {
   }
 
   const canToggleTether = Boolean(links.length || isDisabled)
+  let offerId = null
+  if (reviewOffer?.target.tabId === tabId && canSuggestReview(reviewOffer.target)) {
+    offerId = reviewOffer.id
+  }
   return {
     status,
     action,
     links,
     actionToken: popupActionToken(target),
-    reviewOffer: reviewOffer?.target.tabId === tabId && canSuggestReview(reviewOffer.target) ? reviewOffer.id : null,
+    reviewOffer: offerId,
     tetherEnabled: !isDisabled,
     canToggleTether,
     canEditTethers: managedTetherUpdate.canEditTethers,
@@ -815,7 +819,10 @@ function queryReviewSuggestion(target) {
 
     clearTimeout(timer)
     reviewQuery = null
-    reviewOffer = typeof offer === "string" && canSuggestReview(target) ? { target, id: offer } : null
+    reviewOffer = null
+    if (typeof offer === "string" && canSuggestReview(target)) {
+      reviewOffer = { target, id: offer }
+    }
     resolve(reviewOffer)
   }
 }
@@ -837,7 +844,7 @@ async function acceptReviewSuggestion(tabId, actionToken, offerId) {
   const id = crypto.randomUUID()
   return new Promise((resolve) => {
     const timer = setTimeout(() => finish(false), 1_500)
-    const request = { id, target: offer.target, manual, actionToken, isConfirming: false, finish }
+    const request = { id, target: offer.target, manual, actionToken, terminalId: null, finish }
     reviewAcceptance = request
     if (!postToHost({ type: "accept-review", id, offer: offerId })) finish(false)
 
@@ -859,9 +866,7 @@ async function finishReviewSuggestion(message, request) {
   }
 
   const { target, manual, actionToken, id } = request
-  if (message.type === "review-paired") {
-    request.terminalId = message.existing ?? id
-  }
+  const terminalId = message.existing ?? id
   const active = await getPopupActionTarget(target.tabId, actionToken)
   if (reviewAcceptance !== request) return
 
@@ -875,20 +880,23 @@ async function finishReviewSuggestion(message, request) {
     return
   }
 
-  if (message.type === "review-prepared" && !request.isConfirming) {
-    request.isConfirming = true
-    if (!sendToHost("finish-review", id)) request.finish(false)
+  if (message.type === "review-prepared") {
+    if (request.terminalId !== null) return
+
+    request.terminalId = terminalId
+    if (!sendToHost("commit-review", id)) {
+      request.finish(false)
+    }
     return
   }
-  if (message.type !== "review-paired" || !request.isConfirming) return
-  if (!sendToHost("ack-review", id)) {
+  if (request.terminalId !== terminalId || !sendToHost("finish-review", id)) {
     request.finish(false)
     return
   }
 
   selectionVersion += 1
   pendingBrowserRestore = null
-  terminalLinks.pairPullRequest(target.group, existing?.id ?? id, existing)
+  terminalLinks.pairPullRequest(target.group, terminalId, existing)
   saveTethers()
   renderGroupToolbars(target.group)
   request.finish(true)
@@ -1551,7 +1559,7 @@ function handleHostMessage(message) {
   }
 
   if (reviewAcceptance?.id === id && (
-    type === "review-prepared" || type === "review-paired" || type === "review-refused"
+    type === "review-prepared" || type === "review-committed" || type === "review-refused"
   )) {
     finishReviewSuggestion(message, reviewAcceptance)
     return
