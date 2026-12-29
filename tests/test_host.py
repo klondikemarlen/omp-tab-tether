@@ -1765,11 +1765,12 @@ class NaturalPairingTests(unittest.TestCase):
             self.finish_worker()
             self.assertIsNone(self.host.pairings.binding(SECOND))
             self.host.handle_command("commit-review", SECOND)
+            self.assertEqual(self.events[-1], ("review-committed", SECOND))
+            self.assertTrue(self.host.pairings.binding(SECOND).review_group)
             self.host.handle_command("finish-review", SECOND)
 
         self.assertTrue(self.host.pairings.binding(SECOND).review_group)
         self.ptyxis.select.assert_not_called()
-        self.assertEqual(self.events[-1], ("review-committed", SECOND))
 
     def test_review_suggestion_refuses_acceptance_after_the_session_context_changes(self):
         self.observe_passively()
@@ -1820,6 +1821,8 @@ class NaturalPairingTests(unittest.TestCase):
             self.finish_worker()
             self.host.handle_command("commit-review", THIRD)
             self.assertEqual(self.events[-1], ("review-committed", THIRD, FIRST))
+            self.assertTrue(self.host.pairings.binding(FIRST).review_group)
+            self.assertEqual(self.host.pairings.binding(FIRST).reverse, ReverseTarget(OWNER, PTYXIS_A))
 
         self.host.handle_command("cancel-review", THIRD)
 
