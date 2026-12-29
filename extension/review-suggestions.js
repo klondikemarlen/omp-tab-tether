@@ -163,7 +163,10 @@ class ReviewSuggestions {
     const active = await this.#integration.getPopupActionTarget(target.tabId, actionToken)
     if (this.#acceptance !== request) return
 
-    const existing = message.existing ? this.#integration.findReusableTerminal(message.existing) : null
+    let existing = null
+    if (message.existing) {
+      existing = this.#integration.findReusableTerminal(message.existing)
+    }
     if (active !== manual || !this.#isEligible(target) || (message.existing && !existing)) {
       request.finish(false)
       return

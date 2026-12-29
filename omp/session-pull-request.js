@@ -27,7 +27,9 @@ export function trackSessionPullRequest(omp) {
     omp.on(event, reset)
   }
   omp.on("session_shutdown", (_event, ctx) => {
-    if (ctx.agent.kind === "main") manager = undefined
+    if (ctx.agent.kind === "main") {
+      manager = undefined
+    }
   })
 
   return function activePullRequest() {
@@ -43,7 +45,12 @@ export function trackSessionPullRequest(omp) {
 
     lastUserId = user?.id
     const pullRequest = user ? pullRequestFromHandoff(user.message.content) : null
-    claim = pullRequest ? { pullRequest, revision: randomUUID() } : null
+    if (!pullRequest) {
+      claim = null
+      return null
+    }
+    const revision = randomUUID()
+    claim = { pullRequest, revision }
     return claim
   }
 }
