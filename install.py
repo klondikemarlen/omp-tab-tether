@@ -22,6 +22,7 @@ EXTENSION_FILES = (
     "native-terminal-restore.js",
     "pull-request-views.js",
     "request-native-terminal-selection.js",
+    "review-suggestions.js",
     "terminal-links.js",
     "tether-state.js",
     "background.js",

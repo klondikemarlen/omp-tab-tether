@@ -1028,7 +1028,7 @@ class RestorationTests(unittest.TestCase):
             host.run()
 
         stream.seek(0)
-        for _ in range(3):
+        for _ in range(4):
             (size,) = HEADER.unpack(stream.read(HEADER.size))
             stream.seek(size, io.SEEK_CUR)
         (size,) = HEADER.unpack(stream.read(HEADER.size))
@@ -1455,12 +1455,16 @@ class NaturalPairingTests(unittest.TestCase):
 
     def record_event(
         self, _stream, kind, pairing_id, *, visit=None, head=None, existing=None, reason=None,
-        tab=None, browser_session=None, can_recheck_browser_session=False,
+        tab=None, browser_session=None, can_recheck_browser_session=False, offer=None, review_group=False,
     ):
         if kind == "learning-status":
             self.learning_statuses.append((pairing_id, visit, reason))
         elif kind == "focus-debug":
             self.events.append((kind, pairing_id, reason, tab))
+        elif offer is not None:
+            self.events.append((kind, pairing_id, offer))
+        elif review_group:
+            self.events.append((kind, pairing_id, {"reverse": True, "reviewGroup": True}))
         elif existing is not None:
             self.events.append((kind, pairing_id, existing))
         elif head is not None:
@@ -1747,6 +1751,83 @@ class NaturalPairingTests(unittest.TestCase):
             (SECOND, "monitor-ready"), (SECOND, "tab-verified"), (THIRD, "monitor-ready"),
         ])
 
+    def test_review_suggestion_binds_only_after_an_explicit_acceptance_without_switching_tabs(self):
+        self.observe_passively()
+        self.host.handle_command("observe-reviews", OBSERVATION)
+        registration = self.see_focus()
+        with patch("host.tab_tether.discovery.unique_review_claim", return_value=(registration, "current")):
+            self.host.handle_command("suggest-review", FIRST, "author/project#42")
+            self.finish_worker()
+            (_, _, offer), = self.events
+            self.assertIsNone(self.host.pairings.binding(SECOND))
+
+            self.host.handle_command("accept-review", SECOND, offer)
+            self.finish_worker()
+            self.assertIsNone(self.host.pairings.binding(SECOND))
+            self.host.handle_command("commit-review", SECOND)
+            self.assertEqual(self.events[-1], ("review-committed", SECOND))
+            self.assertTrue(self.host.pairings.binding(SECOND).review_group)
+            self.host.handle_command("finish-review", SECOND)
+
+        self.assertTrue(self.host.pairings.binding(SECOND).review_group)
+        self.ptyxis.select.assert_not_called()
+
+    def test_review_suggestion_refuses_acceptance_after_the_session_context_changes(self):
+        self.observe_passively()
+        self.host.handle_command("observe-reviews", OBSERVATION)
+        registration = self.see_focus()
+        with patch("host.tab_tether.discovery.unique_review_claim", return_value=(registration, "old")) as claim:
+            self.host.handle_command("suggest-review", FIRST, "author/project#42")
+            self.finish_worker()
+            (_, _, offer), = self.events
+
+            claim.return_value = (registration, "new")
+            self.host.handle_command("accept-review", SECOND, offer)
+            self.finish_worker()
+
+        self.assertIsNone(self.host.pairings.binding(SECOND))
+        self.assertEqual(self.events[-1], ("review-refused", SECOND))
+
+    def test_review_commit_is_refused_if_the_prepared_terminal_disappears(self):
+        self.observe_passively()
+        self.host.handle_command("observe-reviews", OBSERVATION)
+        registration = self.see_focus()
+        with patch("host.tab_tether.discovery.unique_review_claim", return_value=(registration, "current")):
+            self.host.handle_command("suggest-review", FIRST, "author/project#42")
+            self.finish_worker()
+            (_, _, offer), = self.events
+            self.host.handle_command("accept-review", SECOND, offer)
+            self.finish_worker()
+        self.assertEqual(self.events[-1], ("review-prepared", SECOND))
+
+        self.host.terminal_removed(TERMINAL)
+        self.host.handle_command("commit-review", SECOND)
+
+        self.assertEqual(self.events[-1], ("review-refused", SECOND))
+        self.assertIsNone(self.host.pairings.binding(SECOND))
+
+    def test_cancelled_review_acceptance_keeps_the_previous_forward_only_manual_tether(self):
+        self.observe_passively()
+        self.host.handle_command("observe-reviews", OBSERVATION)
+        manual = Pairing(FIRST, FRAME, TERMINAL, None)
+        self.host.pairings.bound[TERMINAL] = manual
+        registration = self.see_focus()
+        with patch("host.tab_tether.discovery.unique_review_claim", return_value=(registration, "current")):
+            self.host.handle_command("suggest-review", SECOND, "author/project#42")
+            self.finish_worker()
+            kind, request_id, offer = self.events[-1]
+            self.assertEqual((kind, request_id), ("review-offer", SECOND))
+            self.host.handle_command("accept-review", THIRD, offer)
+            self.finish_worker()
+            self.host.handle_command("commit-review", THIRD)
+            self.assertEqual(self.events[-1], ("review-committed", THIRD, FIRST))
+            self.assertTrue(self.host.pairings.binding(FIRST).review_group)
+            self.assertEqual(self.host.pairings.binding(FIRST).reverse, ReverseTarget(OWNER, PTYXIS_A))
+
+        self.host.handle_command("cancel-review", THIRD)
+
+        self.assertEqual(self.host.pairings.binding(FIRST), manual)
+
     def test_startup_advertises_supported_commands_without_observing_or_selecting(self):
         self.host.loop = Mock()
         with (
@@ -1759,6 +1840,7 @@ class NaturalPairingTests(unittest.TestCase):
             ("group-select-ready", GROUP_SELECT_CAPABILITY_ID),
             ("arm-shared-ready", GROUP_SELECT_CAPABILITY_ID),
             ("focus-debug-ready", GROUP_SELECT_CAPABILITY_ID),
+            ("review-suggestions-ready", GROUP_SELECT_CAPABILITY_ID),
             ("restore-ready", GROUP_SELECT_CAPABILITY_ID, {"canRecheckBrowserSession": True}),
         ])
         self.assertIsNone(self.host.natural.observed_after)

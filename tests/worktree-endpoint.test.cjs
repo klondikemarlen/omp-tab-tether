@@ -297,6 +297,74 @@ test("when the session switches, the listener stops claiming the old checkout an
   })
 })
 
+test("when the latest user turn is a GitHub handoff, OMP reports the PR from its Location only", async (t) => {
+  // Arrange
+  const { emit, path, user } = await makeSession(t)
+  await emit("session_start")
+  user(githubHandoff("https://github.com/Example/Private-Project/pull/42/files?query=private#diff-line",
+    "https://github.com/example/private-project/pull/43"))
+
+  // Act
+  const { pullRequest } = JSON.parse(await readResponse(path, "P"))
+
+  // Assert
+  assert.equal(pullRequest, "example/private-project#42")
+})
+
+test("when the user starts unrelated work, OMP withdraws its previous PR claim", async (t) => {
+  // Arrange
+  const { emit, path, user } = await makeSession(t)
+  await emit("session_start")
+  user(githubHandoff("https://github.com/example/project/pull/42"))
+  assert.equal(JSON.parse(await readResponse(path, "P")).pullRequest, "example/project#42")
+
+  // Act
+  user("Investigate the project configuration. See https://github.com/example/project/pull/42 for background.")
+
+  // Assert
+  assert.equal(await readResponse(path, "P"), "null")
+})
+
+test("when a conversation moves between PRs, returning to the first PR does not revive its old offer", async (t) => {
+  // Arrange
+  const { emit, path, user } = await makeSession(t)
+  await emit("session_start")
+  const firstHandoff = githubHandoff("https://github.com/example/project/pull/42")
+  user(firstHandoff)
+  const first = JSON.parse(await readResponse(path, "P"))
+
+  // Act
+  user(githubHandoff("https://github.com/example/project/pull/43"))
+  const second = JSON.parse(await readResponse(path, "P"))
+  user(firstHandoff)
+  const returned = JSON.parse(await readResponse(path, "P"))
+
+  // Assert
+  assert.equal(second.pullRequest, "example/project#43")
+  assert.equal(returned.pullRequest, "example/project#42")
+  const revisionId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+  assert.match(first.revision, revisionId)
+  assert.match(returned.revision, revisionId)
+  assert.notEqual(returned.revision, first.revision)
+})
+
+test("when a GitHub handoff comes from an issue, its selected PR link does not establish a claim", async (t) => {
+  // Arrange
+  const { emit, path, user } = await makeSession(t)
+  await emit("session_start")
+
+  // Act
+  user(githubHandoff("https://github.com/example/project/issues/42",
+    "https://github.com/example/project/pull/42"))
+
+  // Assert
+  assert.equal(await readResponse(path, "P"), "null")
+})
+
+function githubHandoff(location, selection = "Selected lines") {
+  return `# OMP Agent Handoff\n\n## GitHub\n- Location: ${location}\n\n## Selected text\n\`\`\`\n${selection}\n\`\`\``
+}
+
 test("shutdown racing session startup leaves no socket behind", async (t) => {
   const { emit, path } = await makeSession(t)
 
@@ -370,6 +438,8 @@ async function makeSession(t) {
   const path = join(runtimeDir, `omp-tab-tether-${process.pid}.sock`)
   const handlers = new Map()
   const launchCwd = process.cwd()
+  const entries = new Map()
+  let leaf
   const session = {
     id: "initial",
     cwd: launchCwd,
@@ -381,12 +451,14 @@ async function makeSession(t) {
     sessionManager: {
       getCwd: () => session.cwd,
       getSessionId: () => session.id,
+      getLeafId: () => leaf,
+      getEntry: (id) => entries.get(id),
     },
   }
-  const emit = (event, contextOverrides, payload) => handlers.get(event)(payload, {
-    ...context,
-    ...contextOverrides,
-  })
+  const emit = (event, contextOverrides, payload) => {
+    const eventContext = { ...context, ...contextOverrides }
+    return Promise.all(handlers.get(event).map((handler) => handler(payload, eventContext)))
+  }
 
   function bash(command, cwd, contextOverrides, resultOverrides) {
     const call = {
@@ -406,11 +478,27 @@ async function makeSession(t) {
     })
   }
 
+  function user(text) {
+    const id = String(entries.size + 1)
+    entries.set(id, {
+      id,
+      parentId: leaf,
+      type: "message",
+      message: {
+        role: "user",
+        content: [{ type: "text", text }],
+      },
+    })
+    leaf = id
+  }
+
   process.env.XDG_RUNTIME_DIR = runtimeDir
   delete globalThis[contextKey]
   worktreeEndpoint({
     on(event, handler) {
-      handlers.set(event, handler)
+      const listeners = handlers.get(event) ?? []
+      listeners.push(handler)
+      handlers.set(event, listeners)
     },
   })
   t.after(async () => {
@@ -439,13 +527,14 @@ async function makeSession(t) {
     path,
     runtimeDir,
     session,
+    user,
   }
 }
 
-function readResponse(path) {
+function readResponse(path, request = "W") {
   return new Promise((resolve, reject) => {
     const client = createConnection(path)
-    client.once("connect", () => client.write("W"))
+    client.once("connect", () => client.write(request))
     let response = ""
     client.setEncoding("utf8")
     client.on("data", (chunk) => {

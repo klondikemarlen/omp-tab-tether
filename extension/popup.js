@@ -3,6 +3,7 @@
 const refreshIntervalMs = 500
 const pairingStatus = document.getElementById("pairing-status")
 const pairButton = document.getElementById("pair")
+const reviewSuggestionButton = document.getElementById("review-suggestion")
 const picker = document.getElementById("picker")
 const pickerStatus = document.getElementById("picker-status")
 const cancelButton = document.getElementById("cancel")
@@ -31,6 +32,7 @@ let refreshTimer
 let currentRefresh
 
 pairButton.addEventListener("click", handlePairingAction)
+reviewSuggestionButton.addEventListener("click", handleReviewSuggestion)
 cancelButton.addEventListener("click", handlePairingAction)
 resumeTabButton.addEventListener("click", handleResumeTab)
 naturalSwitch.addEventListener("click", handleNaturalPairingAction)
@@ -79,7 +81,7 @@ async function loadPopupState(tab) {
     if (tab) {
       nextState = await backgroundPage.refreshPopupTab(tab)
     } else {
-      nextState = await backgroundPage.getPopupState(tabId)
+      nextState = await backgroundPage.refreshPopupState(tabId)
     }
   } catch {
     // The panel has no usable state until the background page responds.
@@ -116,6 +118,7 @@ function renderPairingControls() {
   }
 
   pairButton.hidden = action !== "pair" && action !== "add"
+  reviewSuggestionButton.hidden = !popupState?.reviewOffer
   picker.hidden = !isPicking
   resumeTabButton.hidden = !canResumeTab
   restoreHint.hidden = !popupState || popupState.canEditTethers
@@ -123,6 +126,7 @@ function renderPairingControls() {
 
   if (
     (focusedControl === pairButton && pairButton.hidden) ||
+    (focusedControl === reviewSuggestionButton && reviewSuggestionButton.hidden) ||
     (focusedControl === cancelButton && picker.hidden) ||
     (focusedControl === resumeTabButton && resumeTabButton.hidden)
   ) {
@@ -262,6 +266,7 @@ function updateControlAvailability() {
   const canUseControls = Boolean(popupState) && !isChangingState
   const canEditTethers = canUseControls && popupState.canEditTethers
   setAttribute(pairButton, "aria-disabled", String(!canUseControls))
+  setAttribute(reviewSuggestionButton, "aria-disabled", String(!canUseControls || !popupState?.reviewOffer))
   setAttribute(cancelButton, "aria-disabled", String(!canUseControls))
   setAttribute(resumeTabButton, "aria-disabled", String(!canEditTethers))
   setAttribute(naturalSwitch, "aria-disabled", String(!canUseControls))
@@ -299,6 +304,17 @@ async function changePopupState(operation, feedback, failureMessage, unappliedMe
     updateControlAvailability()
     scheduleRefresh()
   }
+}
+
+function handleReviewSuggestion() {
+  if (isChangingState || !popupState?.reviewOffer) return
+
+  const { actionToken, reviewOffer } = popupState
+  return changePopupState(
+    () => backgroundPage.acceptReviewSuggestion(tabId, actionToken, reviewOffer),
+    pairingFeedback,
+    "The suggested terminal no longer matches. Try again or pair a tab manually.",
+  )
 }
 
 function handlePairingAction() {

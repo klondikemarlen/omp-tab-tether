@@ -163,6 +163,25 @@ const terminalLinks = new globalThis.TerminalLinks({
   recordDebugEvent,
   onLinksRemoved: renderAfterLinkRemoval,
 })
+const reviewSuggestions = new globalThis.ReviewSuggestions({
+  postToHost,
+  canDiscoverTarget,
+  getPopupActionTarget,
+  stopDiscovery,
+  findReusableTerminal(id) {
+    const terminal = terminalLinks.findTerminal(id)
+    if (!terminal || terminal.group) return null
+
+    return terminal
+  },
+  adopt(target, terminalId, existing) {
+    selectionVersion += 1
+    pendingBrowserRestore = null
+    terminalLinks.pairPullRequest(target.group, terminalId, existing)
+    saveTethers()
+    renderGroupToolbars(target.group)
+  },
+})
 let debugLog = ""
 let pending = null
 let port = null
@@ -193,6 +212,8 @@ let lastDebugFirefoxTabId = null
 Object.assign(globalThis, {
   refreshPopupTab,
   getPopupState,
+  refreshPopupState,
+  acceptReviewSuggestion: (tabId, actionToken, offerId) => reviewSuggestions.accept(tabId, actionToken, offerId),
   runPairingAction,
   removeTerminalLink,
   setTerminalLinkEnabled,
@@ -714,7 +735,12 @@ function refreshPopupTab(tab) {
   observeTab(tab, {
     fromPopup: true,
   })
-  return getPopupState(tab.id)
+  return refreshPopupState(tab.id)
+}
+
+function refreshPopupState(tabId) {
+  reviewSuggestions.refresh(eligibleTabs.get(tabId))
+  return getPopupState(tabId)
 }
 
 function getPopupState(tabId) {
@@ -729,11 +755,13 @@ function getPopupState(tabId) {
   }
 
   const canToggleTether = Boolean(links.length || isDisabled)
+  const offerId = reviewSuggestions.offerFor(tabId)
   return {
     status,
     action,
     links,
     actionToken: popupActionToken(target),
+    reviewOffer: offerId,
     tetherEnabled: !isDisabled,
     canToggleTether,
     canEditTethers: managedTetherUpdate.canEditTethers,
@@ -796,6 +824,7 @@ async function runPairingAction(tabId, expectedAction, actionToken) {
   if (expectedAction === "cancel") {
     cancelPending()
   } else {
+    reviewSuggestions.cancelAcceptance()
     armTarget(target)
   }
   return true
@@ -891,8 +920,9 @@ async function setNaturalPairingEnabled(enabled, permissionRequest) {
     }
     naturalPairingEnabled = hasGrant
     if (naturalPairingEnabled) {
-      recordDebugEvent("Natural pairing enabled. Select a public pull request tab to start an attempt.")
+      recordDebugEvent("Natural pairing enabled. Select a pull request tab to start an attempt.")
       startObservation()
+      reviewSuggestions.observe(observationId)
       startFocusDebug()
     } else {
       recordDebugEvent("Natural pairing was not enabled because its Firefox permissions are no longer granted.")
@@ -942,6 +972,9 @@ function startObservation() {
 
   observationId = crypto.randomUUID()
   sendToHost("observe", observationId)
+  if (naturalPairingEnabled) {
+    reviewSuggestions.observe(observationId)
+  }
 }
 
 function stopObservation() {
@@ -949,6 +982,7 @@ function stopObservation() {
 
   const id = observationId
   observationId = null
+  reviewSuggestions.stop()
   focusDebugId = null
   isLearningReady = false
   sendToHost("unwatch", id)
@@ -1006,6 +1040,16 @@ function beginVisit(target) {
 async function lookupVisitHead(visit) {
   const { target, controller } = visit
   try {
+    const lookup = reviewSuggestions.lookup(target)
+    if (lookup) {
+      const offer = await lookup
+      if (discovery !== visit) return
+      if (offer) {
+        clearDiscovery()
+        return
+      }
+    }
+
     const head = await globalThis.fetchPullRequestHead(target.pullRequest, controller.signal)
     if (discovery !== visit) return
 
@@ -1326,6 +1370,7 @@ function resetConnection() {
   observationId = null
   focusDebugId = null
   supportsFocusDebug = false
+  reviewSuggestions.resetConnection()
   isLearningReady = false
   isGroupSelectionReady = false
   isSharedArmingReady = false
@@ -1379,6 +1424,8 @@ function handleHostMessage(message) {
     } else if (type === "focus-debug-ready") {
       supportsFocusDebug = true
       startFocusDebug()
+    } else if (type === "review-suggestions-ready") {
+      reviewSuggestions.markReady()
     } else if (type === "selection-cleared" && isGroupSelectionReady) {
       terminalSelectionTarget = null
       pendingBrowserRestore = null
@@ -1386,6 +1433,8 @@ function handleHostMessage(message) {
     }
     return
   }
+
+  if (reviewSuggestions.handleMessage(message)) return
 
   if (type === "selection-verified") {
     finishVerifiedBrowserRestore(id, message.visit)
@@ -1992,9 +2041,10 @@ async function activatePairedView({ terminal, target, version, revision, order }
   }
 }
 
-function renderAfterLinkRemoval({ target, group }) {
+function renderAfterLinkRemoval({ target, group, terminal }) {
   saveTethers()
   if (group) {
+    reviewSuggestions.dropGroup(terminal.id)
     renderGroupToolbars(group)
   } else if (!target.isDetached) {
     renderToolbar(target)

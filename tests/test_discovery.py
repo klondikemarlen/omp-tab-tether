@@ -35,7 +35,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
     while True:
         connection, _ = server.accept()
         with connection:
-            if connection.recv(1) != b"W":
+            if connection.recv(1) != sys.argv[2].encode("ascii"):
                 continue
             if not response_file.exists():
                 time.sleep(30)
@@ -125,13 +125,13 @@ class DiscoveryTests(unittest.TestCase):
         self.make_record(instance, pid=process.pid)
         return process
 
-    def start_endpoint_session(self, checkout, instance, response):
+    def start_endpoint_session(self, checkout, instance, response, *, request="W"):
         response_file = self.workspace / f"{instance}.response"
         if response is not None:
             response_file.write_bytes(response)
 
         process = subprocess.Popen(
-            [sys.executable, "-c", ENDPOINT_FIXTURE, response_file],
+            [sys.executable, "-c", ENDPOINT_FIXTURE, response_file, request],
             cwd=checkout,
             stdout=subprocess.PIPE,
         )
@@ -146,6 +146,20 @@ class DiscoveryTests(unittest.TestCase):
     def stop_session(self, process):
         process.terminate()
         process.wait(timeout=2)
+
+    def test_only_one_live_session_may_claim_the_exact_review(self):
+        revision = "82bde679-eda9-4452-93e6-62eaa70805e8"
+        pull_request = "author/project#42"
+        claim = json.dumps({"pullRequest": pull_request, "revision": revision}).encode("utf-8")
+        process, _ = self.start_endpoint_session(self.workspace, FIRST, claim, request="P")
+        different_claim = json.dumps({"pullRequest": "author/project#43", "revision": revision}).encode("utf-8")
+        _, response = self.start_endpoint_session(self.workspace, SECOND, different_claim, request="P")
+
+        match = discovery.unique_review_claim(pull_request)
+        self.assertEqual((match[0].pid, match[1]), (process.pid, revision))
+
+        response.write_bytes(claim)
+        self.assertIsNone(discovery.unique_review_claim(pull_request))
 
     def test_snapshot_includes_a_live_registration_before_its_first_focus(self):
         self.make_record(FIRST)

@@ -116,7 +116,7 @@
       this.endExchange()
     }
 
-    handleMessage({ type, id, reverse, head, browserSession, canRecheckBrowserSession }) {
+    handleMessage({ type, id, reverse, head, reviewGroup, browserSession, canRecheckBrowserSession }) {
       if (id === this.#capabilityId) {
         if (type !== "restore-ready") return null
 
@@ -157,9 +157,11 @@
         if (!exchange.settle || !pendingTerminals.has(id)) return "handled"
 
         if (typeof reverse === "boolean") {
-          const isLearned = typeof head?.repository === "string" &&
+          const isLearned = reviewGroup === true || (
+            typeof head?.repository === "string" &&
             typeof head.branch === "string" &&
             typeof head.sha === "string"
+          )
           provenTerminals.set(id, {
             reverse,
             isLearned,
