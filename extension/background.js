@@ -187,12 +187,19 @@ let viewSequence = 0
 let manualSequence = 0
 let debugEnabled = false
 let supportsFocusDebug = false
+let supportsReviewSuggestions = false
+let reviewQuery = null
+let reviewOffer = null
+let reviewAcceptance = null
+let nextReviewCheckAt = 0
 let focusDebugId = null
 let lastDebugFirefoxTabId = null
 
 Object.assign(globalThis, {
   refreshPopupTab,
   getPopupState,
+  refreshPopupState,
+  acceptReviewSuggestion,
   runPairingAction,
   removeTerminalLink,
   setTerminalLinkEnabled,
@@ -714,7 +721,15 @@ function refreshPopupTab(tab) {
   observeTab(tab, {
     fromPopup: true,
   })
-  return getPopupState(tab.id)
+  return refreshPopupState(tab.id)
+}
+
+function refreshPopupState(tabId) {
+  const target = eligibleTabs.get(tabId)
+  if (target && performance.now() >= nextReviewCheckAt) {
+    queryReviewSuggestion(target)
+  }
+  return getPopupState(tabId)
 }
 
 function getPopupState(tabId) {
@@ -734,6 +749,7 @@ function getPopupState(tabId) {
     action,
     links,
     actionToken: popupActionToken(target),
+    reviewOffer: reviewOffer?.target.tabId === tabId && canSuggestReview(reviewOffer.target) ? reviewOffer.id : null,
     tetherEnabled: !isDisabled,
     canToggleTether,
     canEditTethers: managedTetherUpdate.canEditTethers,
@@ -768,6 +784,111 @@ async function getPopupActionTarget(tabId, actionToken) {
 
   lastFirefoxWindowId = activeTab.windowId
   return target
+}
+
+function canSuggestReview(target) {
+  if (!supportsReviewSuggestions || !observationId || !target || !canDiscoverTarget(target)) return false
+
+  const [repository, number] = target.pullRequest.split("#")
+  return repository.length <= 140 && Number.isSafeInteger(Number(number))
+}
+
+function queryReviewSuggestion(target) {
+  if (!canSuggestReview(target) || reviewAcceptance) return null
+  if (reviewQuery?.target === target) return reviewQuery.promise
+
+  reviewQuery?.finish(null)
+  nextReviewCheckAt = performance.now() + 1_000
+  const id = crypto.randomUUID()
+  let resolve
+  const promise = new Promise((settle) => {
+    resolve = settle
+  })
+  const timer = setTimeout(() => finish(null), 1_500)
+  const query = { id, target, promise, finish }
+  reviewQuery = query
+  if (!postToHost({ type: "suggest-review", id, pullRequest: target.pullRequest })) finish(null)
+  return promise
+
+  function finish(offer) {
+    if (reviewQuery !== query) return
+
+    clearTimeout(timer)
+    reviewQuery = null
+    reviewOffer = typeof offer === "string" && canSuggestReview(target) ? { target, id: offer } : null
+    resolve(reviewOffer)
+  }
+}
+
+async function acceptReviewSuggestion(tabId, actionToken, offerId) {
+  const offer = reviewOffer
+  if (!offer || offer.id !== offerId || offer.target.tabId !== tabId || reviewAcceptance) return false
+  if (reviewQuery) await reviewQuery.promise
+  const manual = await getPopupActionTarget(tabId, actionToken)
+  if (
+    !manual ||
+    reviewOffer?.id !== offerId ||
+    !canSuggestReview(offer.target) ||
+    reviewAcceptance
+  ) return false
+
+  stopDiscovery()
+  reviewOffer = null
+  const id = crypto.randomUUID()
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => finish(false), 1_500)
+    const request = { id, target: offer.target, manual, actionToken, finish }
+    reviewAcceptance = request
+    if (!postToHost({ type: "accept-review", id, offer: offerId })) finish(false)
+
+    function finish(accepted) {
+      if (reviewAcceptance !== request) return
+
+      clearTimeout(timer)
+      reviewAcceptance = null
+      if (!accepted) sendToHost("cancel-review", id)
+      resolve(accepted)
+    }
+  })
+}
+
+async function finishReviewSuggestion(message, request) {
+  if (message.type !== "review-paired") {
+    request.finish(false)
+    return
+  }
+
+  const { target, manual, actionToken, id } = request
+  const active = await getPopupActionTarget(target.tabId, actionToken)
+  if (reviewAcceptance !== request) return
+
+  const existing = message.existing ? terminalLinks.findTerminal(message.existing) : undefined
+  if (
+    active !== manual ||
+    !canSuggestReview(target) ||
+    (message.existing && (!existing || existing.group))
+  ) {
+    request.finish(false)
+    return
+  }
+
+  if (!sendToHost("finish-review", id)) {
+    request.finish(false)
+    return
+  }
+
+  selectionVersion += 1
+  pendingBrowserRestore = null
+  terminalLinks.pairPullRequest(target.group, existing?.id ?? id, existing)
+  saveTethers()
+  renderGroupToolbars(target.group)
+  request.finish(true)
+}
+
+function refreshReviewObservation() {
+  if (supportsReviewSuggestions && observationId && naturalPairingEnabled) {
+    sendToHost("observe-reviews", observationId)
+  }
 }
 
 async function runPairingAction(tabId, expectedAction, actionToken) {
@@ -891,8 +1012,9 @@ async function setNaturalPairingEnabled(enabled, permissionRequest) {
     }
     naturalPairingEnabled = hasGrant
     if (naturalPairingEnabled) {
-      recordDebugEvent("Natural pairing enabled. Select a public pull request tab to start an attempt.")
+      recordDebugEvent("Natural pairing enabled. Select a pull request tab to start an attempt.")
       startObservation()
+      refreshReviewObservation()
       startFocusDebug()
     } else {
       recordDebugEvent("Natural pairing was not enabled because its Firefox permissions are no longer granted.")
@@ -942,6 +1064,7 @@ function startObservation() {
 
   observationId = crypto.randomUUID()
   sendToHost("observe", observationId)
+  refreshReviewObservation()
 }
 
 function stopObservation() {
@@ -949,6 +1072,9 @@ function stopObservation() {
 
   const id = observationId
   observationId = null
+  reviewQuery?.finish(null)
+  reviewAcceptance?.finish(false)
+  reviewOffer = null
   focusDebugId = null
   isLearningReady = false
   sendToHost("unwatch", id)
@@ -1006,6 +1132,16 @@ function beginVisit(target) {
 async function lookupVisitHead(visit) {
   const { target, controller } = visit
   try {
+    const lookup = queryReviewSuggestion(target)
+    if (lookup) {
+      const offer = await lookup
+      if (discovery !== visit) return
+      if (offer) {
+        clearDiscovery()
+        return
+      }
+    }
+
     const head = await globalThis.fetchPullRequestHead(target.pullRequest, controller.signal)
     if (discovery !== visit) return
 
@@ -1326,6 +1462,10 @@ function resetConnection() {
   observationId = null
   focusDebugId = null
   supportsFocusDebug = false
+  supportsReviewSuggestions = false
+  reviewQuery?.finish(null)
+  reviewAcceptance?.finish(false)
+  reviewOffer = null
   isLearningReady = false
   isGroupSelectionReady = false
   isSharedArmingReady = false
@@ -1379,11 +1519,23 @@ function handleHostMessage(message) {
     } else if (type === "focus-debug-ready") {
       supportsFocusDebug = true
       startFocusDebug()
+    } else if (type === "review-suggestions-ready") {
+      supportsReviewSuggestions = true
+      refreshReviewObservation()
     } else if (type === "selection-cleared" && isGroupSelectionReady) {
       terminalSelectionTarget = null
       pendingBrowserRestore = null
       selectionVersion += 1
     }
+    return
+  }
+
+  if (type === "review-offer" && reviewQuery?.id === id) {
+    reviewQuery.finish(message.offer)
+    return
+  }
+  if (reviewAcceptance?.id === id && (type === "review-paired" || type === "review-refused")) {
+    finishReviewSuggestion(message, reviewAcceptance)
     return
   }
 
@@ -1992,9 +2144,10 @@ async function activatePairedView({ terminal, target, version, revision, order }
   }
 }
 
-function renderAfterLinkRemoval({ target, group }) {
+function renderAfterLinkRemoval({ target, group, terminal }) {
   saveTethers()
   if (group) {
+    if (supportsReviewSuggestions) sendToHost("drop-review-group", terminal.id)
     renderGroupToolbars(group)
   } else if (!target.isDetached) {
     renderToolbar(target)

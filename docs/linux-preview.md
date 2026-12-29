@@ -51,7 +51,13 @@ If you upgrade from 0.8.1 or earlier, reinstall the add-on manually, or replace 
 
 2. Start OMP in the PR checkout. If you start on `main`, have the main agent run `cd /absolute/path/to/pr-worktree && git status` as one Bash command. This also works after resuming a saved session. Instead of `git status`, you can use `pwd`, `git rev-parse HEAD`, or `git rev-parse --show-toplevel`. A nested shell or `git -C` can work in a different checkout, so Tab Tether won’t use either to select one. Editing a file by absolute path doesn’t select its worktree. No separate worktree-status plugin is required.
 3. Turn on the **Natural pairing** switch in Firefox and approve the optional permission. Visit the public PR and its matching terminal as you work. The first visit moves nothing. Later, return to those same tabs yourself. Two consistent visits can establish a link; you do not need to race between applications.
-4. Other views of that PR can now follow the linked terminal. If two sessions report the same checkout, the branch or commit differs from the published PR head, or the PR is private, pair the terminal explicitly instead.
+4. Other views of that PR can now follow the linked terminal. If two sessions report the same checkout or the branch or commit differs from the published PR head, pair explicitly instead.
+
+### Get a suggestion for a private PR
+
+With **Natural pairing** enabled, submit a GitHub pull request handoff in your OMP session, then open the Tab Tether popup on that PR. Tab Tether uses the handoff’s **Location**, not links in the selected text. If one participating OMP session matches and its Ptyxis tab has been identified, choose **Pair this PR with this terminal?**. This links the PR’s other recognized views without moving either tab.
+
+If the PR or terminal changes before acceptance, the old suggestion no longer applies. If there’s no suggestion, including when two sessions report the same PR, use **Pair a tab…**. A related GitHub issue or a PR mentioned in prose does not establish a match.
 
 ### Troubleshoot a pair
 
@@ -69,7 +75,7 @@ Use **Copy log** to share it if needed. Logging is off by default, stays in memo
 
 The Firefox extension recognizes GitHub PR URLs and keeps their tab IDs in the browser. The helper uses accessibility metadata to identify the selected terminal. During pairing it listens specifically for Ptyxis clearing its own GTK notification: that message identifies the focused tab by UUID. It does not read notification text. The helper sends that UUID back to the same Ptyxis process to select the terminal. Native messages to Firefox carry pairing IDs, not URLs, terminal output or keystrokes.
 
-With natural pairing enabled, Firefox asks GitHub for the selected public PR’s head repository, branch and commit without sending login credentials. The helper checks that metadata against the checkout of a focused OMP session running Tab Tether. It doesn’t match by window title or by which terminal last received a keystroke.
+With natural pairing enabled, the suggestion check sends just the repository and PR number to the local helper. It does not pass the handoff, a URL, or credentials. If no suggestion applies, the public-PR check can ask GitHub anonymously for the PR’s head repository, branch and commit and compare those against the checkout. Neither check matches by window title or by which terminal last received a keystroke.
 
 To survive an add-on update, Firefox saves linked tab markers and preferences in your profile. The helper keeps one file per terminal binding in your private Linux runtime directory (`$XDG_RUNTIME_DIR/omp-tab-tether-pairings-v1`). A learned binding includes the public PR’s head repository, branch, and commit at pairing time so the helper can check the session’s local checkout. Manual links need no PR information. Neither side saves page contents or terminal text. This is for updates while the apps stay open, not a backup across browser restarts or desktop logins.
 

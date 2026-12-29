@@ -236,8 +236,9 @@
       this.recordDebugEvent("Tab paired with a terminal.")
     }
 
-    pairPullRequest(group, id) {
-      const terminal = this.#registerTerminal(id, true)
+    pairPullRequest(group, id, existing) {
+      const terminal = existing ?? this.#registerTerminal(id, true)
+      terminal.reverseReady = true
       terminal.group = group
       group.links.set(id, terminal)
       group.linkRevision += 1
@@ -410,6 +411,7 @@
       this.#onLinksRemoved({
         target,
         group,
+        terminal,
       })
       this.#forgetUnreferencedTerminal(terminal)
     }

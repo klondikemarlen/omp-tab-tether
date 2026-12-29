@@ -49,6 +49,8 @@ GITHUB_REMOTE = re.compile(
     re.IGNORECASE,
 )
 HEAD_SHA = re.compile(r"[0-9a-f]{40}")
+PULL_REQUEST_ID = re.compile(r"[a-z0-9-]+/[a-z0-9_.-]+#[1-9][0-9]{0,15}")
+CLAIM_REVISION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,68 @@ def snapshot_registrations() -> dict[str, Registration]:
                 os.close(registry_fd)
     except (OSError, IncompleteWorktreeInspection):
         return {}
+
+
+def is_pull_request_id(value):
+    return (
+        isinstance(value, str)
+        and len(value) <= 157
+        and PULL_REQUEST_ID.fullmatch(value) is not None
+        and int(value.rsplit("#", 1)[1]) < 2**53
+    )
+
+
+def unique_review_claim(pull_request):
+    """Return one live OMP claim, never the first of several matching sessions."""
+    registrations = snapshot_registrations()
+    if not registrations:
+        return None
+
+    uid = os.getuid()
+    deadline = time.monotonic() + MAX_MATCH_SECONDS
+    match = None
+    try:
+        with _private_runtime_directory(uid) as runtime_fd:
+            for registration in registrations.values():
+                if not _is_live(registration, uid):
+                    return None
+
+                with _connect_endpoint(runtime_fd, registration.pid, uid, deadline) as endpoint:
+                    endpoint.sendall(b"P")
+                    response = _read_worktree_response(endpoint, deadline)
+                if not response:
+                    # Older plugins close the socket for an unknown request.
+                    continue
+
+                claim = json.loads(response.decode("utf-8"), object_pairs_hook=_unique_json_keys)
+                if claim is None:
+                    continue
+                if (
+                    type(claim) is not dict
+                    or claim.keys() != {"pullRequest", "revision"}
+                    or not is_pull_request_id(claim["pullRequest"])
+                    or not isinstance(claim["revision"], str)
+                    or CLAIM_REVISION.fullmatch(claim["revision"]) is None
+                ):
+                    return None
+                if claim["pullRequest"] == pull_request:
+                    if match is not None:
+                        return None
+                    match = registration, claim["revision"]
+
+            if match is None:
+                return None
+            latest = snapshot_registrations()
+            if latest.keys() != registrations.keys():
+                return None
+            if any(
+                (registration.pid, registration.start_ticks) != (latest[instance].pid, latest[instance].start_ticks)
+                for instance, registration in registrations.items()
+            ):
+                return None
+            return match
+    except (OSError, ValueError, RecursionError, IncompleteWorktreeInspection):
+        return None
 
 
 def arm_focus_reporting() -> bool:
