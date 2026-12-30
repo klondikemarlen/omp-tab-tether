@@ -1902,7 +1902,9 @@ async function readLastFocusedFirefoxView(options) {
     const window = await browser.windows.getLastFocused({
       populate: true,
     })
-    if (window.incognito || (options?.requireUnfocused && window.focused !== false)) return null
+    if (window.incognito || (options?.requireUnfocused && window.focused !== false)) {
+      return null
+    }
 
     return window.tabs?.find((tab) => tab.active)
   } catch {
