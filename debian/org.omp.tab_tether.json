@@ -1,6 +1,6 @@
 {
   "name": "org.omp.tab_tether",
-  "description": "Observe explicitly paired Ptyxis terminals",
+  "description": "Link Firefox tabs with Ptyxis tabs or Tern panes",
   "path": "/usr/lib/omp-tab-tether/tab_tether.py",
   "type": "stdio",
   "allowed_extensions": [

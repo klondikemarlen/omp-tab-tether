@@ -1,5 +1,9 @@
 host/tab_tether.py usr/lib/omp-tab-tether
 host/discovery.py usr/lib/omp-tab-tether
 host/restoration.py usr/lib/omp-tab-tether
+host/tern_panes.py usr/lib/omp-tab-tether
+tern/plugin.toml usr/share/omp-tab-tether/tern
+tern/window.luau usr/share/omp-tab-tether/tern
+tern/bridge.py usr/share/omp-tab-tether/tern
 debian/org.omp.tab_tether.json usr/lib/mozilla/native-messaging-hosts
 debian/tab-tether.xpi usr/share/omp-tab-tether

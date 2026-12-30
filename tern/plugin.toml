@@ -1,0 +1,6 @@
+schema = 1
+id = "omp-tab-tether"
+name = "OMP Tab Tether"
+version = "0.12.0"
+description = "Pair Firefox tabs with Tern terminal and agent panes on Linux."
+window = "window.luau"

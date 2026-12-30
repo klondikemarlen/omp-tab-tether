@@ -19,14 +19,13 @@ Architecture: all
 Depends: at-spi2-core,
          gir1.2-atspi-2.0,
          git,
-         ptyxis,
          python3,
          python3-gi,
          ${misc:Depends}
-Suggests: xdg-native-messaging-proxy
-Description: pair Firefox pull request tabs with Ptyxis terminals
- Paired Firefox pull request tabs and Ptyxis terminals can follow tab
- selection in either application without navigating Firefox.
+Suggests: ptyxis, xdg-native-messaging-proxy
+Description: pair Firefox tabs with Ptyxis tabs or Tern panes
+ Follow linked tabs and panes in either application without navigating Firefox.
+ For Tern, install the included window plugin with Tern's plugin manager.
  .
  This package provides the Firefox native messaging host and an unsigned
  add-on for temporary loading from about:debugging. For sandboxed Firefox,

@@ -39,7 +39,8 @@ test("when the popup opens on an existing PR, reading its status does not connec
 
   // Assert
   assert.equal(state.action, "pair")
-  assert.match(state.status, /Ready to pair/)
+  assert.match(state.status, /Ready to pair with a Ptyxis tab or Tern pane/)
+  assert.match(state.status, /Tern requires the optional Tab Tether plugin/)
   assert.equal(firefox.connections.length, 0)
 })
 
@@ -91,8 +92,9 @@ test("when a user arms a PR in the popup, the native port receives only an opaqu
   ])
   const state = await firefox.getPopupState(1)
   assert.equal(state.action, "cancel")
-  assert.match(state.status, /Select a Ptyxis terminal within 30 seconds/)
-  assert.match(firefox.titles.get(1), /Select a Ptyxis terminal within 30 seconds/)
+  const instructions = /Within 30 seconds, select a Ptyxis tab or run “Pair with Firefox” from Tern’s command palette/
+  assert.match(state.status, instructions)
+  assert.match(firefox.titles.get(1), instructions)
   assert.doesNotMatch(firefox.titles.get(1), /click/i)
   assert.equal(firefox.badges.get(1), "?")
 })
@@ -429,6 +431,26 @@ test("activating a paired tab in a Firefox window without keyboard focus sends n
     type: "arm-shared",
     id: pairId,
   }])
+})
+
+test("activating a paired tab in the last-used Firefox window while another app is foreground sends no request", async () => {
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+    prTab(2, secondPr),
+  ])
+  const terminal = await firefox.pair(2)
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  connection.receive.emit("reverse-ready", terminal)
+  firefox.selectTab(1)
+  await setImmediate()
+  firefox.focusWindow(-1)
+  const beforeActivation = connection.sent.length
+
+  firefox.activateTab(2)
+  await setImmediate()
+
+  assert.deepEqual(connection.sent.slice(beforeActivation), [])
 })
 
 test("an older Firefox activation cannot select its terminal after a newer activation", async () => {
@@ -1402,6 +1424,83 @@ test("a freshly verified terminal selection works even when Gecko still reports 
   assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
 })
 
+test("a verified Tern selection leaves the keyboard on the foreground Firefox tab", async () => {
+  const firefox = await openFirefox([
+    prTab(1, firstPr, 10),
+    prTab(2, secondPr, 10),
+    prTab(3, firstPr, 20),
+    prTab(4, nonPr, 20),
+  ])
+  const terminal = await firefox.pair(3)
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  firefox.selectTab(4)
+  firefox.selectTab(2)
+  connection.receive.emit("selected", terminal)
+  await setImmediate()
+  const proof = connection.sent.at(-1)
+  assert.equal(proof.type, "verify-selection")
+
+  connection.receive.emit("selection-verified", terminal, {
+    visit: proof.visit,
+    tern: true,
+  })
+  await setImmediate()
+
+  assert.deepEqual(firefox.activations, [])
+})
+
+test("a verified Tern selection updates the paired Firefox tab without focusing its window", async () => {
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+    prTab(2, secondPr),
+  ])
+  const terminal = await firefox.pair(1)
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  firefox.selectTab(2)
+  connection.chooseTerminal(terminal)
+  await setImmediate()
+  const proof = connection.sent.at(-1)
+  assert.equal(proof.type, "verify-selection")
+
+  connection.receive.emit("selection-verified", terminal, {
+    visit: proof.visit,
+    tern: true,
+  })
+  await setImmediate()
+
+  assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
+  assert.equal(firefox.focusedWindowId, -1)
+})
+
+test("a verified Tern selection does not switch Firefox after the user returns during lookup", async () => {
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+    prTab(2, secondPr),
+  ])
+  const terminal = await firefox.pair(1)
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  firefox.selectTab(2)
+  connection.chooseTerminal(terminal)
+  await setImmediate()
+  const proof = connection.sent.at(-1)
+  assert.equal(proof.type, "verify-selection")
+  const resumeLookup = firefox.pauseLookup(1)
+
+  connection.receive.emit("selection-verified", terminal, {
+    visit: proof.visit,
+    tern: true,
+  })
+  await setImmediate()
+  firefox.focusWindow(10)
+  resumeLookup()
+  await setImmediate()
+
+  assert.deepEqual(firefox.activations, [])
+})
+
 test("an expired foreground proof is not accepted or replaced with a Gecko focus guess", async () => {
   const firefox = await openFirefox([
     prTab(1, firstPr),
@@ -1716,7 +1815,7 @@ test("when native startup fails, the popup offers a retry instead of leaving the
 
   // Assert
   const state = await firefox.getPopupState(1)
-  assert.match(state.status, /Ptyxis helper unavailable/)
+  assert.match(state.status, /Linux helper unavailable/)
   assert.equal(state.action, "pair")
   assert.equal(firefox.badges.get(1), "!")
 })
@@ -2100,9 +2199,9 @@ test("when the native helper fails, debug logging omits URLs, opaque IDs, and er
   const { debugLog } = firefox.getPopupState(1)
   const events = debugLog.split("\n").slice(-3).map((line) => line.slice(25))
   assert.deepEqual(events, [
-    "Requested a connection to the Ptyxis helper.",
+    "Requested a connection to the Linux helper.",
     "Pairing started. Waiting for a terminal.",
-    "Could not send a message to the Ptyxis helper.",
+    "Could not send a message to the Linux helper.",
   ])
   assert.doesNotMatch(debugLog, /private-owner|private-repo|pair-1|secret|private helper error/)
 })
@@ -3138,7 +3237,7 @@ test("an older helper cannot arm shared pairing or receive natural visits withou
 
   // Assert
   assert.equal(accepted, true)
-  assert.match(waiting.status, /Update the Ptyxis helper/)
+  assert.match(waiting.status, /Update the Linux helper/)
   assert.equal(firefox.getPopupState(2).action, "pair")
   assert.deepEqual(linkIds(firefox, 2), [])
   assert.match(debugLog, /Waiting for the Ptyxis helper to acknowledge natural pairing/)
@@ -6205,6 +6304,7 @@ async function openFirefox(tabList, {
 
         const window = {
           id: lastFocusedWindowId,
+          focused: lastFocusedWindowId === focusedWindowId,
         }
         if (populate) {
           window.tabs = [...tabs.values()]

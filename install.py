@@ -65,7 +65,7 @@ def install(sandboxed):
     manifest = Path.home() / ".mozilla/native-messaging-hosts" / f"{HOST}.json"
     registration = {
         "name": HOST,
-        "description": "Link matching Firefox pull requests and Ptyxis terminals",
+        "description": "Link Firefox tabs with Ptyxis tabs or Tern panes",
         "path": str(executable),
         "type": "stdio",
         "allowed_extensions": [EXTENSION_ID],
@@ -75,7 +75,7 @@ def install(sandboxed):
             for filename in EXTENSION_FILES:
                 archive.write(ROOT / "extension" / filename, filename)
 
-    for module in ("discovery.py", "restoration.py"):
+    for module in ("discovery.py", "restoration.py", "tern_panes.py"):
         with installation_file(destination / module, 0o600) as staged:
             shutil.copyfile(ROOT / "host" / module, staged)
 

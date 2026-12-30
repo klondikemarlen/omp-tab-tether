@@ -3,7 +3,7 @@
     "message": "Natural pairing"
   },
   "naturalPairingHint": {
-    "message": "Submit a GitHub pull request handoff in OMP, then check this popup for a pairing suggestion. For public pull requests without a suggestion, visit the matching Ptyxis tab twice to pair."
+    "message": "For Ptyxis, submit a GitHub pull request handoff in OMP, then check this popup for a pairing suggestion. For public pull requests without a suggestion, visit the matching Ptyxis tab twice to pair."
   },
   "naturalPairingPrivacy": {
     "message": "Suggestions compare the pull request number and repository locally. The public-PR fallback sends those identifiers to GitHub without credentials. Turning natural pairing off keeps existing pairs. Revoke permission in Firefox’s add-on settings."
