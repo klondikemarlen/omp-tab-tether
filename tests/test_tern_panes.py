@@ -38,7 +38,7 @@ class TernPaneTests(unittest.TestCase):
 
     def pair(self, pairing_id, window, number):
         self.host.handle_command("arm-shared", pairing_id)
-        self.assertTrue(self.host.tern.pair(Pane(window, number)))
+        return self.host.tern.pair(Pane(window, number))
 
     def event(self, window, kind, number, visit=0):
         parameters = GLib.Variant("(stt)", (kind, number, visit))
@@ -88,17 +88,20 @@ class TernPaneTests(unittest.TestCase):
         )
 
     def test_only_the_selected_window_can_confirm_the_firefox_switch(self):
-        self.pair(FIRST, WINDOW, 7)
-        self.pair(SECOND, OTHER_WINDOW, 7)
+        self.assertTrue(self.pair(FIRST, WINDOW, 7))
+        self.assertTrue(self.pair(SECOND, OTHER_WINDOW, 7))
         self.events.clear()
 
         self.event(WINDOW, "focus", 7)
         self.host.handle_command("verify-selection", FIRST, visit_token=25)
-        self.event(OTHER_WINDOW, "verified", 7, 25)
-        self.event(WINDOW, "verified", 7, 25)
+        self.assertEqual(self.events[-1], ("selected", FIRST, {}))
+        self.events.clear()
 
-        self.assertEqual(self.events[-2:], [
-            ("selected", FIRST, {}),
+        self.event(OTHER_WINDOW, "verified", 7, 25)
+        self.assertEqual(self.events, [])
+
+        self.event(WINDOW, "verified", 7, 25)
+        self.assertEqual(self.events, [
             ("selection-verified", FIRST, {"visit": 25, "tern": True}),
         ])
 
@@ -106,8 +109,9 @@ class TernPaneTests(unittest.TestCase):
         self.pair(FIRST, WINDOW, 7)
         self.events.clear()
 
-        self.pair(SECOND, WINDOW, 7)
+        accepted = self.pair(SECOND, WINDOW, 7)
 
+        self.assertTrue(accepted)
         self.assertEqual(self.events, [("paired-existing", SECOND, {"existing": FIRST})])
         self.bus.emit_signal.assert_not_called()
 

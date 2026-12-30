@@ -433,7 +433,8 @@ test("activating a paired tab in a Firefox window without keyboard focus sends n
   }])
 })
 
-test("activating a paired tab in the last-used Firefox window while another app is foreground sends no request", async () => {
+test("when another app has focus, activating a tab in the last-used Firefox window sends no request", async () => {
+  // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
     prTab(2, secondPr),
@@ -447,10 +448,12 @@ test("activating a paired tab in the last-used Firefox window while another app 
   firefox.focusWindow(-1)
   const beforeActivation = connection.sent.length
 
+  // Act
   firefox.activateTab(2)
   await setImmediate()
 
-  assert.deepEqual(connection.sent.slice(beforeActivation), [])
+  // Assert
+  assert.equal(connection.sent.length, beforeActivation)
 })
 
 test("an older Firefox activation cannot select its terminal after a newer activation", async () => {
@@ -1424,7 +1427,8 @@ test("a freshly verified terminal selection works even when Gecko still reports 
   assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
 })
 
-test("a verified Tern selection leaves the keyboard on the foreground Firefox tab", async () => {
+test("when Firefox has focus, a verified Tern selection leaves the current tab alone", async () => {
+  // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr, 10),
     prTab(2, secondPr, 10),
@@ -1441,16 +1445,19 @@ test("a verified Tern selection leaves the keyboard on the foreground Firefox ta
   const proof = connection.sent.at(-1)
   assert.equal(proof.type, "verify-selection")
 
+  // Act
   connection.receive.emit("selection-verified", terminal, {
     visit: proof.visit,
     tern: true,
   })
   await setImmediate()
 
+  // Assert
   assert.deepEqual(firefox.activations, [])
 })
 
-test("a verified Tern selection updates the paired Firefox tab without focusing its window", async () => {
+test("when Firefox is in the background, a verified Tern selection shows the paired tab without focusing its window", async () => {
+  // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
     prTab(2, secondPr),
@@ -1464,17 +1471,20 @@ test("a verified Tern selection updates the paired Firefox tab without focusing 
   const proof = connection.sent.at(-1)
   assert.equal(proof.type, "verify-selection")
 
+  // Act
   connection.receive.emit("selection-verified", terminal, {
     visit: proof.visit,
     tern: true,
   })
   await setImmediate()
 
+  // Assert
   assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
   assert.equal(firefox.focusedWindowId, -1)
 })
 
-test("a verified Tern selection does not switch Firefox after the user returns during lookup", async () => {
+test("when the user returns to Firefox during lookup, a verified Tern selection does not switch tabs", async () => {
+  // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
     prTab(2, secondPr),
@@ -1489,6 +1499,7 @@ test("a verified Tern selection does not switch Firefox after the user returns d
   assert.equal(proof.type, "verify-selection")
   const resumeLookup = firefox.pauseLookup(1)
 
+  // Act
   connection.receive.emit("selection-verified", terminal, {
     visit: proof.visit,
     tern: true,
@@ -1498,6 +1509,7 @@ test("a verified Tern selection does not switch Firefox after the user returns d
   resumeLookup()
   await setImmediate()
 
+  // Assert
   assert.deepEqual(firefox.activations, [])
 })
 
