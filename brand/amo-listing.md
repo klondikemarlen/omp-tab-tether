@@ -12,11 +12,15 @@ Pair your localhost preview and pull request with the same terminal, or link a s
 
 **Link your first terminal**
 
-1. Open the Firefox tab you want to link in a regular window. In the **OMP Tab Tether** toolbar panel, choose **Pair with terminal**.
+1. Open the Firefox tab you want to link in a regular window. In the **OMP Tab Tether** toolbar panel, choose **Pair a tab…**.
 2. Within 30 seconds, switch to the Ptyxis tab you want to link.
-3. Reopen the panel. **Linked in both directions with Ptyxis** means at least one linked terminal supports switching both ways. Paused links stay paused. To link a second terminal, choose **Add another terminal**.
+3. Reopen the panel to see the link. Choose **Pair a tab…** again to add another terminal.
 
-Manual pairing works with private pull requests and needs no extra plugin. To learn pairs for public pull requests, [install Tab Tether’s own Oh My Pi plugin](https://github.com/klondikemarlen/omp-tab-tether/blob/main/docs/linux-preview.md#let-matching-tabs-pair-automatically). Start OMP in the pull request’s checkout, or follow the same guide to track worktrees when you start on `main`. Choose **Enable natural pairing** in Firefox and approve the permission. Two separate visits to the same pull request and matching terminal can link them. If two terminals match, pair them manually.
+**Link a related issue**
+
+With add-on 0.13.0 or later, keep the paired pull request open and choose **Check for a linked PR** on a GitHub issue in the same Firefox container. If one closing pull request matches one terminal, you can pair the issue with that terminal. This works for private repositories too, without another login or an API request.
+
+Manual pairing with Ptyxis needs no extra plugin. To learn pairs for public pull requests, [install Tab Tether’s own Oh My Pi plugin](https://github.com/klondikemarlen/omp-tab-tether/blob/main/docs/linux-preview.md#let-matching-tabs-pair-automatically). Start OMP in the pull request’s checkout, or follow the same guide to track worktrees when you start on `main`. Turn on **Natural pairing** in Firefox and approve the permission. Two separate visits to the same pull request and matching terminal can link them. If two terminals match, pair them manually.
 
 **Why Firefox asks for permissions**
 

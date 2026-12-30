@@ -16,7 +16,7 @@ See the [Linux guide](docs/linux-preview.md) to install from source, link more t
 
 Tab Tether uses these permissions to show the pull request or terminal you choose. It sends no data to the developer. Your tab-to-terminal links and local checkout information stay on your computer. Manual pairing makes no GitHub API requests.
 
-- **`github.com` (required):** Tab Tether recognizes pull request and issue URLs. Starting with add-on 0.13.0, checking or accepting an issue suggestion also reads the issue page’s embedded data locally to identify closing PRs. No issue data leaves Firefox.
+- **`github.com` (required):** Tab Tether recognizes pull request URLs to select the right open tab. See [what stays in Firefox and what the helper receives](docs/linux-preview.md#what-crosses-the-boundary).
 - **`api.github.com` (optional):** If you enable natural pairing, Tab Tether sends GitHub the repository name and PR number without login credentials. The helper compares the public PR’s head repository, branch, and commit with your local checkout. Decline this permission to keep using manual pairing without API requests.
 - **Native messaging:** Firefox talks to the Linux helper to select an already open terminal. Neither component reads terminal output or keystrokes.
 - **Local storage:** Firefox remembers whether you enabled natural pairing. In 0.8.1, links last only until the add-on restarts. For later versions, see [which links survive an update](docs/linux-preview.md#pair-tabs-in-firefox).
