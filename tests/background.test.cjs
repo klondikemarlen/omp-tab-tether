@@ -71,7 +71,7 @@ test("regular tabs without URL access can pair, but private tabs cannot start pa
   assert.deepEqual(firefox.requests, [])
 })
 
-test("when a user arms a PR in the popup, the native port receives only an opaque ID and the popup offers cancel", async () => {
+test("when a user arms a PR in the popup, the native port receives only an opaque ID", async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
@@ -90,12 +90,41 @@ test("when a user arms a PR in the popup, the native port receives only an opaqu
       id: "pair-1",
     },
   ])
+})
+
+test("when pairing starts, the popup explains both terminal gestures and offers cancel", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+
+  // Act
+  await firefox.act(1, "pair")
   const state = await firefox.getPopupState(1)
+
+  // Assert
   assert.equal(state.action, "cancel")
-  const instructions = /Within 30 seconds, select a Ptyxis tab or run “Pair with Firefox” from Tern’s command palette/
-  assert.match(state.status, instructions)
-  assert.match(firefox.titles.get(1), instructions)
+  assert.match(state.status, /Within 30 seconds, select a Ptyxis tab or run “Pair with Firefox” from Tern’s command palette/)
+})
+
+test("when pairing starts, the toolbar title describes the terminal gestures without asking for another click", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+
+  // Act
+  await firefox.act(1, "pair")
+
+  // Assert
+  assert.match(firefox.titles.get(1), /Within 30 seconds, select a Ptyxis tab or run “Pair with Firefox” from Tern’s command palette/)
   assert.doesNotMatch(firefox.titles.get(1), /click/i)
+})
+
+test("when pairing starts, the toolbar badge shows a pending request", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+
+  // Act
+  await firefox.act(1, "pair")
+
+  // Assert
   assert.equal(firefox.badges.get(1), "?")
 })
 

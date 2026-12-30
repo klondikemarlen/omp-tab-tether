@@ -45,9 +45,9 @@ class TernPaneTests(unittest.TestCase):
         self.host.tern.receive(self.bus, window, PATH, INTERFACE, "PaneEvent", parameters)
 
     def test_equal_pane_numbers_in_different_windows_are_not_interchangeable(self):
-        self.pair(FIRST, WINDOW, 7)
-        self.pair(SECOND, OTHER_WINDOW, 7)
-        self.pair(THIRD, WINDOW, 8)
+        self.assertTrue(self.pair(FIRST, WINDOW, 7))
+        self.assertTrue(self.pair(SECOND, OTHER_WINDOW, 7))
+        self.assertTrue(self.pair(THIRD, WINDOW, 8))
 
         self.host.handle_command("select-siblings", FIRST, siblings=[SECOND, THIRD])
         self.host.handle_command("select-group", FIRST)
@@ -55,34 +55,60 @@ class TernPaneTests(unittest.TestCase):
         self.bus.emit_signal.assert_called_once_with(
             WINDOW, PATH, INTERFACE, "PaneCommand", GLib.Variant("(stat)", ("select", 7, [8])),
         )
+
+    def test_selecting_a_tern_pane_does_not_select_a_ptyxis_tab(self):
+        self.assertTrue(self.pair(FIRST, WINDOW, 7))
+
+        self.host.handle_command("select-group", FIRST)
+
         self.ptyxis.select.assert_not_called()
 
-    def test_lost_window_never_routes_to_a_surviving_pane_with_the_same_number(self):
-        self.pair(FIRST, WINDOW, 7)
-        self.pair(SECOND, OTHER_WINDOW, 7)
+    def test_losing_a_window_reports_only_its_pairing_to_firefox(self):
+        self.assertTrue(self.pair(FIRST, WINDOW, 7))
+        self.assertTrue(self.pair(SECOND, OTHER_WINDOW, 7))
         self.events.clear()
+
+        self.host.tern.window_lost(self.bus, WINDOW)
+
+        self.assertEqual(self.events, [("forgotten", FIRST, {})])
+
+    def test_lost_window_never_routes_to_a_surviving_pane_with_the_same_number(self):
+        self.assertTrue(self.pair(FIRST, WINDOW, 7))
+        self.assertTrue(self.pair(SECOND, OTHER_WINDOW, 7))
 
         self.host.tern.window_lost(self.bus, WINDOW)
         self.host.handle_command("select-group", FIRST)
         self.host.handle_command("select-group", SECOND)
 
-        self.assertEqual(self.events, [("forgotten", FIRST, {})])
         self.bus.emit_signal.assert_called_once_with(
             OTHER_WINDOW, PATH, INTERFACE, "PaneCommand", GLib.Variant("(stat)", ("select", 7, [])),
         )
 
     def test_a_closed_pane_cannot_confirm_a_pending_browser_switch(self):
-        self.pair(FIRST, WINDOW, 7)
-        self.pair(SECOND, WINDOW, 8)
+        self.assertTrue(self.pair(FIRST, WINDOW, 7))
+        self.assertTrue(self.pair(SECOND, WINDOW, 8))
         self.event(WINDOW, "focus", 7)
         self.host.handle_command("verify-selection", FIRST, visit_token=25)
+        self.bus.emit_signal.assert_called_once_with(
+            WINDOW, PATH, INTERFACE, "PaneCommand", GLib.Variant("(stat)", ("verify", 7, [25])),
+        )
         self.events.clear()
+
+        self.event(WINDOW, "closed", 7)
+        self.event(WINDOW, "verified", 7, 25)
+
+        self.assertEqual(self.events, [("forgotten", FIRST, {})])
+
+    def test_selecting_a_closed_pane_does_not_switch_to_its_neighbor(self):
+        self.assertTrue(self.pair(FIRST, WINDOW, 7))
+        self.assertTrue(self.pair(SECOND, WINDOW, 8))
+        self.event(WINDOW, "focus", 7)
+        self.host.handle_command("verify-selection", FIRST, visit_token=25)
 
         self.event(WINDOW, "closed", 7)
         self.event(WINDOW, "verified", 7, 25)
         self.host.handle_command("select-group", FIRST)
 
-        self.assertEqual(self.events, [("forgotten", FIRST, {})])
         self.bus.emit_signal.assert_called_once_with(
             WINDOW, PATH, INTERFACE, "PaneCommand", GLib.Variant("(stat)", ("verify", 7, [25])),
         )
