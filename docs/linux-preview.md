@@ -43,7 +43,9 @@ If you upgrade from 0.8.1 or earlier, reinstall the add-on manually, or replace 
 
 ### Pair a Tern pane
 
-Use version 0.12.0 or later of both the add-on and helper. With Tern 1.0.7 and the Ubuntu package, install the optional Tern plugin as your desktop user:
+Use version 0.12.0 or later of both the add-on and helper. If either download still offers an older version, use the [source installation](#install-the-companion-helper) and [temporary Firefox preview](#pair-tabs-in-firefox) from the same checkout.
+
+With Tern 1.0.7 and the Ubuntu package, install the optional Tern plugin as your desktop user:
 
 ```sh
 tern plugin install /usr/share/omp-tab-tether/tern
