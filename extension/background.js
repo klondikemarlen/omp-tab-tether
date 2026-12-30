@@ -606,7 +606,10 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
   if (!existingManualTab && !pullRequest && !fromPopup) return
 
   const manualTab = observeManualTab(tab, existingManualTab)
-  const issue = pullRequest ? null : issueFromUrl(tab.url)
+  let issue = null
+  if (!pullRequest) {
+    issue = issueFromUrl(tab.url)
+  }
   if (manualTab.issue !== issue) {
     manualTab.issue = issue
     manualTab.revision += 1
@@ -865,7 +868,8 @@ async function checkIssueSuggestion(tabId, actionToken) {
   const tab = tabs.find((candidate) => candidate.id === tabId)
   if (!tab?.active || !tabMatchesTarget(tab, target) || issueFromUrl(tab.url) !== issue) return null
 
-  const pullRequests = new Set(links.pullRequestUrls.map(pullRequestFromUrl))
+  const closingPullRequests = links.pullRequestUrls.map(pullRequestFromUrl)
+  const pullRequests = new Set(closingPullRequests)
   const context = firefoxContext(tab)
   const match = findIssueTether(tabs, pullRequests, context)
   if (!match) return null
