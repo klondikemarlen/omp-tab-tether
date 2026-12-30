@@ -156,6 +156,7 @@ button[aria-disabled="true"] {
 }
 
 #resume-tab,
+#issue-suggestion,
 #cancel,
 #copy-log {
   margin-block-start: 0.5rem;

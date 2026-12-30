@@ -3,6 +3,7 @@
 const {
   github,
   pullRequestFromUrl,
+  issueFromUrl,
   standaloneCommitFromUrl,
   firefoxContext,
   PullRequestGroups,
@@ -214,6 +215,8 @@ Object.assign(globalThis, {
   getPopupState,
   refreshPopupState,
   acceptReviewSuggestion: (tabId, actionToken, offerId) => reviewSuggestions.accept(tabId, actionToken, offerId),
+  checkIssueSuggestion,
+  acceptIssueSuggestion,
   runPairingAction,
   removeTerminalLink,
   setTerminalLinkEnabled,
@@ -572,6 +575,7 @@ function observeManualTab(tab, target) {
       viewId,
       revision: 0,
       isDetached: false,
+      issue: null,
       didExpire: false,
     }
     terminalLinks.trackManualTab(target)
@@ -602,6 +606,14 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
   if (!existingManualTab && !pullRequest && !fromPopup) return
 
   const manualTab = observeManualTab(tab, existingManualTab)
+  let issue = null
+  if (!pullRequest) {
+    issue = issueFromUrl(tab.url)
+  }
+  if (manualTab.issue !== issue) {
+    manualTab.issue = issue
+    manualTab.revision += 1
+  }
 
   if (!pullRequest) {
     renderToolbar(manualTab)
@@ -756,12 +768,14 @@ function getPopupState(tabId) {
 
   const canToggleTether = Boolean(links.length || isDisabled)
   const offerId = reviewSuggestions.offerFor(tabId)
+  const canCheckIssue = canSuggestIssuePairing(target)
   return {
     status,
     action,
     links,
     actionToken: popupActionToken(target),
     reviewOffer: offerId,
+    canCheckIssue,
     tetherEnabled: !isDisabled,
     canToggleTether,
     canEditTethers: managedTetherUpdate.canEditTethers,
@@ -792,10 +806,112 @@ async function getPopupActionTarget(tabId, actionToken) {
     if (!tabMatchesTarget(activeTab, view)) return null
   } else if (resolvePullRequest(activeTab)) {
     return null
+  } else if (target.issue && issueFromUrl(activeTab.url) !== target.issue) {
+    return null
   }
 
   lastFirefoxWindowId = activeTab.windowId
   return target
+}
+
+function canSuggestIssuePairing(target) {
+  return Boolean(
+    target?.issue &&
+    isLiveTarget(target) &&
+    !pending &&
+    managedTetherUpdate.canEditTethers &&
+    !terminalLinks.hasManualLinks(target)
+  )
+}
+
+function findIssueTether(tabs, pullRequests, context) {
+  let match = null
+  for (const tab of tabs) {
+    const view = eligibleTabs.get(tab.id)
+    if (!view || view.group.context !== context || !pullRequests.has(view.pullRequest)) {
+      continue
+    }
+    if (!isLiveTarget(view) || !tabMatchesTarget(tab, view)) {
+      continue
+    }
+
+    for (const terminal of terminalLinks.linkedTerminals(view.manualTab)) {
+      if (match && (match.terminal !== terminal || match.view.group !== view.group)) {
+        return null
+      }
+      match = { view, terminal }
+    }
+  }
+  return match
+}
+
+async function checkIssueSuggestion(tabId, actionToken) {
+  const target = await getPopupActionTarget(tabId, actionToken)
+  if (!canSuggestIssuePairing(target)) return null
+
+  const issue = target.issue
+  let results
+  try {
+    // Read GitHub's issue metadata only on an explicit popup gesture.
+    results = await browser.tabs.executeScript(tabId, {
+      file: "/read-issue-links.js",
+    })
+  } catch {
+    // Navigation or withheld site access can prevent injection.
+    return null
+  }
+
+  const [links] = results
+  if (!links || issueFromUrl(links.issueUrl) !== issue) {
+    return null
+  }
+  if (!links.pullRequestUrls.length) return null
+
+  // Read both ends together: Firefox can deliver navigation and close events late.
+  const tabs = await browser.tabs.query({ url: `${github}/*` })
+  if (!isPopupActionTarget(target, actionToken) || !canSuggestIssuePairing(target)) {
+    return null
+  }
+
+  const tab = tabs.find((candidate) => candidate.id === tabId)
+  if (!tab?.active || !tabMatchesTarget(tab, target) || issueFromUrl(tab.url) !== issue) {
+    return null
+  }
+
+  const closingPullRequests = links.pullRequestUrls.map(pullRequestFromUrl)
+  const pullRequests = new Set(closingPullRequests)
+  const context = firefoxContext(tab)
+  const match = findIssueTether(tabs, pullRequests, context)
+  if (!match) return null
+
+  return {
+    actionToken,
+    pullRequest: match.view.pullRequest,
+    terminalId: match.terminal.id,
+    label: `Terminal ${match.terminal.number}`,
+  }
+}
+
+async function acceptIssueSuggestion(tabId, offer) {
+  const current = await checkIssueSuggestion(tabId, offer.actionToken)
+  if (!current || current.pullRequest !== offer.pullRequest || current.terminalId !== offer.terminalId) {
+    return false
+  }
+
+  const target = manualTabs.get(tabId)
+  const existing = terminalLinks.findTerminal(current.terminalId)
+  if (!existing || !isPopupActionTarget(target, offer.actionToken) || !canSuggestIssuePairing(target)) {
+    return false
+  }
+
+  pendingBrowserRestore = null
+  selectionVersion += 1
+  terminalLinks.pairManualTab(target, ++manualSequence, {
+    existing,
+  })
+  saveTethers()
+  renderToolbar(target)
+  return true
 }
 
 async function runPairingAction(tabId, expectedAction, actionToken) {

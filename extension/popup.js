@@ -4,6 +4,8 @@ const refreshIntervalMs = 500
 const pairingStatus = document.getElementById("pairing-status")
 const pairButton = document.getElementById("pair")
 const reviewSuggestionButton = document.getElementById("review-suggestion")
+const issueCheck = document.getElementById("issue-check")
+const issueSuggestionButton = document.getElementById("issue-suggestion")
 const picker = document.getElementById("picker")
 const pickerStatus = document.getElementById("picker-status")
 const cancelButton = document.getElementById("cancel")
@@ -26,6 +28,7 @@ const debugFeedback = document.getElementById("debug-feedback")
 let backgroundPage
 let tabId
 let popupState = null
+let issueOffer = null
 let nextTerminalRowNumber = 0
 let isChangingState = false
 let refreshTimer
@@ -33,6 +36,7 @@ let currentRefresh
 
 pairButton.addEventListener("click", handlePairingAction)
 reviewSuggestionButton.addEventListener("click", handleReviewSuggestion)
+issueSuggestionButton.addEventListener("click", handleIssueSuggestion)
 cancelButton.addEventListener("click", handlePairingAction)
 resumeTabButton.addEventListener("click", handleResumeTab)
 naturalSwitch.addEventListener("click", handleNaturalPairingAction)
@@ -119,6 +123,15 @@ function renderPairingControls() {
 
   pairButton.hidden = action !== "pair" && action !== "add"
   reviewSuggestionButton.hidden = !popupState?.reviewOffer
+  issueCheck.hidden = !popupState?.canCheckIssue
+  if (issueCheck.hidden || issueOffer?.actionToken !== popupState.actionToken) {
+    issueOffer = null
+  }
+  if (issueOffer) {
+    setText(issueSuggestionButton, `Pair issue with ${issueOffer.label}`)
+  } else {
+    setText(issueSuggestionButton, "Check for a linked PR")
+  }
   picker.hidden = !isPicking
   resumeTabButton.hidden = !canResumeTab
   restoreHint.hidden = !popupState || popupState.canEditTethers
@@ -127,6 +140,7 @@ function renderPairingControls() {
   if (
     (focusedControl === pairButton && pairButton.hidden) ||
     (focusedControl === reviewSuggestionButton && reviewSuggestionButton.hidden) ||
+    (focusedControl === issueSuggestionButton && issueCheck.hidden) ||
     (focusedControl === cancelButton && picker.hidden) ||
     (focusedControl === resumeTabButton && resumeTabButton.hidden)
   ) {
@@ -267,6 +281,7 @@ function updateControlAvailability() {
   const canEditTethers = canUseControls && popupState.canEditTethers
   setAttribute(pairButton, "aria-disabled", String(!canUseControls))
   setAttribute(reviewSuggestionButton, "aria-disabled", String(!canUseControls || !popupState?.reviewOffer))
+  setAttribute(issueSuggestionButton, "aria-disabled", String(!canUseControls || !popupState?.canCheckIssue))
   setAttribute(cancelButton, "aria-disabled", String(!canUseControls))
   setAttribute(resumeTabButton, "aria-disabled", String(!canEditTethers))
   setAttribute(naturalSwitch, "aria-disabled", String(!canUseControls))
@@ -314,6 +329,32 @@ function handleReviewSuggestion() {
     () => backgroundPage.acceptReviewSuggestion(tabId, actionToken, reviewOffer),
     pairingFeedback,
     "The suggested terminal no longer matches. Try again or pair a tab manually.",
+  )
+}
+
+function handleIssueSuggestion() {
+  if (isChangingState || !popupState?.canCheckIssue) {
+    return
+  }
+
+  if (issueOffer) {
+    const offer = issueOffer
+    issueOffer = null
+    return changePopupState(
+      () => backgroundPage.acceptIssueSuggestion(tabId, offer),
+      pairingFeedback,
+      "The suggested pairing changed. Check again or pair a tab manually.",
+    )
+  }
+
+  const { actionToken } = popupState
+  return changePopupState(
+    async () => {
+      issueOffer = await backgroundPage.checkIssueSuggestion(tabId, actionToken)
+      return Boolean(issueOffer)
+    },
+    pairingFeedback,
+    "Couldn’t verify a single paired PR. Reload the issue or pair a tab manually.",
   )
 }
 

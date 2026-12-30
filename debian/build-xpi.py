@@ -11,6 +11,7 @@ EXTENSION_FILES = (
     "managed-tether-update.js",
     "native-terminal-restore.js",
     "pull-request-views.js",
+    "read-issue-links.js",
     "request-native-terminal-selection.js",
     "review-suggestions.js",
     "terminal-links.js",
