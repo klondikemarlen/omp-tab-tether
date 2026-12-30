@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.12.0
+
+- [Pair a Firefox tab with a Tern pane](docs/linux-preview.md#pair-a-tern-pane) on Linux. Select a different linked tab or pane without moving keyboard focus. Ptyxis still works without the Tern plugin.
+
 ## 0.11.0
 
 - Get a pairing suggestion for a private GitHub PR after submitting its handoff in OMP. Accept it to link the related review tabs without interrupting either app.

@@ -12,7 +12,7 @@
     if (!isGroupSelectionReady && candidateCount > 1) return false
     if (!isSharedArmingReady && candidateCount > terminalSiblingsPerFrame + 1) return false
 
-    recordDebugEvent("Requested selection of the paired Ptyxis tab.")
+    recordDebugEvent("Requested selection of the paired terminal.")
     if (!isGroupSelectionReady) {
       return postToHost({
         type: "select",

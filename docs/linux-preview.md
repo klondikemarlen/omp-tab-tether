@@ -1,10 +1,10 @@
-# Connect Firefox to a Ptyxis terminal on Linux
+# Connect Firefox to Ptyxis or Tern on Linux
 
-Link the Firefox tabs and Ptyxis terminals you use together. Tab Tether keeps a visible linked tab when it can. Otherwise it tries the preferred link, based on your last manual choice. If the helper can’t safely show that terminal, it leaves Ptyxis alone rather than switching to a different one.
+Link the Firefox tabs and terminals you use together. Tab Tether keeps a visible linked tab when it can. Otherwise it tries the preferred link, based on your last manual choice. If that terminal is gone, Tab Tether won’t pick another by name or directory.
 
 ## Install the companion helper
 
-The Firefox add-on and the helper run on the same Linux desktop. Use Firefox 142 or later, Ptyxis installed by your distribution at `/usr/bin/ptyxis`, and a desktop that makes terminal focus available through its accessibility service (AT-SPI). GNOME on Wayland is the tested setup. Manual pairing does not require Oh My Pi or a separate login.
+The Firefox add-on and the helper run on the same Linux desktop. Use Firefox 142 or later, a desktop with an accessibility service (AT-SPI), and either your distribution’s Ptyxis at `/usr/bin/ptyxis` or [Tern with the window plugin](#pair-a-tern-pane). GNOME on Wayland is the tested setup. Manual pairing does not require Oh My Pi or a separate login.
 
 **Ubuntu 26.04 (Resolute).** Follow [Configure APT](obs-apt.md#configure-apt) to add the OBS repository and install `omp-tab-tether`.
 
@@ -27,7 +27,7 @@ Check the add-on version in `about:addons` and the helper version with `dpkg-que
    Firefox removes temporary add-ons when it restarts. To use the preview again, repeat **Load Temporary Add-on** with the same XPI. The Mozilla-installed add-on does not need this step.
 
 2. Open the Firefox tab you want to pair, such as your localhost preview. In the Extensions menu (or on the toolbar if pinned), open **OMP Tab Tether** and choose **Pair a tab…**. Use a regular window, not a private one.
-3. Immediately select the intended Ptyxis terminal. The popup closes when Firefox loses focus; that's expected. You have 30 seconds. If Firefox asks to allow the native host, review the prompt and retry pairing if it expires.
+3. Select the intended Ptyxis terminal or run **Pair with Firefox** in the intended Tern pane. The popup closes when Firefox loses focus; that's expected. You have 30 seconds. If Firefox asks to allow the native host, review the prompt and retry pairing if it expires.
 4. Reopen the popup on the same Firefox tab to see its paired terminals. To add another terminal, choose **Pair a tab…** again. To pair another Firefox tab with the same terminal, start from that Firefox tab.
 5. Choose **Unpair** beside a terminal to stop following it. If the row says other views of the PR are affected, this also removes the shared PR pairing. Other tabs’ individual manual pairings stay intact.
 
@@ -40,6 +40,22 @@ If **Unpair** is unavailable just after an update, wait for Tab Tether to finish
 If an update is waiting because the helper couldn’t identify the running Firefox instance, leave both apps open and reopen **OMP Tab Tether** in the toolbar to retry the check. You don’t need to unpair first.
 
 If you upgrade from 0.8.1 or earlier, reinstall the add-on manually, or replace a temporary preview without an update handoff, pair again. Use **Pair a tab…** for a single Firefox tab, or [let Tab Tether relearn the PR](#let-matching-tabs-pair-automatically) to pair across its overview, diff and commit views. Use Firefox’s Add-ons Manager for normal updates.
+
+### Pair a Tern pane
+
+Use version 0.12.0 or later of both the add-on and helper. If either download still offers an older version, use the [source installation](#install-the-companion-helper) and [temporary Firefox preview](#pair-tabs-in-firefox) from the same checkout.
+
+With Tern 1.0.7 and the Ubuntu package, install the optional Tern plugin as your desktop user:
+
+```sh
+tern plugin install /usr/share/omp-tab-tether/tern
+```
+
+From a source checkout, use `tern plugin install ./tern` instead. [Tern copies the plugin](https://github.com/stencil-hq/tern/blob/e66a2e03e3953996fdecf3edcadeae647b37aa78/docs/src/reference/cli.md#tern-plugin-install), so repeat the installation with `--force` to update it. To remove it, run `tern plugin remove omp-tab-tether`.
+
+Choose **Pair a tab…** in Firefox, then open Tern’s command palette in a running terminal or agent pane and choose **Pair with Firefox**. Repeat for each link. Selecting a different linked pane can change the tab shown in background Firefox. Returning to the same pane by switching applications alone does not count as a pane change. Selecting a linked Firefox tab can show its pane inside the original Tern window without bringing that window forward.
+
+Tern links last for the live connection. Pair again after closing the pane or window, reloading the plugin or restarting the Firefox add-on or helper. Natural pairing and PR suggestions currently require Ptyxis.
 
 ### Let matching tabs pair automatically
 
@@ -73,7 +89,11 @@ Use **Copy log** to share it if needed. Logging is off by default, stays in memo
 
 ## What crosses the boundary
 
-The Firefox extension recognizes GitHub PR URLs and keeps their tab IDs in the browser. The helper uses accessibility metadata to identify the selected terminal. During pairing it listens specifically for Ptyxis clearing its own GTK notification: that message identifies the focused tab by UUID. It does not read notification text. The helper sends that UUID back to the same Ptyxis process to select the terminal. Native messages to Firefox carry pairing IDs, not URLs, terminal output or keystrokes.
+The Firefox extension recognizes GitHub PR URLs and keeps their tab IDs in the browser. Native messages for manual pairing carry pairing IDs, not URLs, terminal output or keystrokes.
+
+For Ptyxis, the helper uses accessibility metadata to identify the selected terminal. During pairing it listens specifically for Ptyxis clearing its own GTK notification: that message identifies the focused tab by UUID. It does not read notification text. The helper sends that UUID back to the same Ptyxis process to select the terminal.
+
+For Tern, **Pair with Firefox** starts a local bridge for that window. It exchanges pane IDs and selection confirmations with the helper over your desktop session bus. The helper keeps these links in memory, not in the saved Ptyxis pairings.
 
 With natural pairing enabled, the suggestion check sends just the repository and PR number to the local helper. It does not pass the handoff, a URL, or credentials. If no suggestion applies, Firefox may send the identifier to GitHub in an anonymous request, even for a private PR. If GitHub returns a public head, the helper compares it with the local checkout. Neither check matches by window title or by which terminal last received a keystroke.
 
@@ -84,4 +104,4 @@ To survive an add-on update, Firefox saves linked tab markers and preferences in
 If you installed the add-on from Mozilla, remove it in Firefox’s Add-ons Manager (`about:addons`). If you loaded the temporary preview, remove it in `about:debugging`. If you copied the XPI for sandbox access, remove that copy and its now-empty directory. Firefox manages any portal permission separately; apt does not grant or revoke it.
 
 - **Apt installation:** `sudo apt purge omp-tab-tether` removes the package and its host registration. To remove the archive too, follow [Configure APT](obs-apt.md#configure-apt). After an upgrade, refresh any sandbox copy and reload the temporary add-on.
-- **Source installation:** remove `~/.mozilla/native-messaging-hosts/org.omp.tab_tether.json`. Under `${XDG_DATA_HOME:-$HOME/.local/share}/omp-tab-tether/`, remove `tab_tether.py`, `discovery.py`, `restoration.py`, `tab-tether.xpi` and any cached Python bytecode for those modules. Leave other native hosts and registrations alone. To update instead, rerun the installer and reload the temporary add-on.
+- **Source installation:** remove `~/.mozilla/native-messaging-hosts/org.omp.tab_tether.json`. Under `${XDG_DATA_HOME:-$HOME/.local/share}/omp-tab-tether/`, remove `tab_tether.py`, `discovery.py`, `restoration.py`, `tern_panes.py`, `tab-tether.xpi` and any cached Python bytecode for those modules. Leave other native hosts and registrations alone. To update instead, rerun the installer and reload the temporary add-on.

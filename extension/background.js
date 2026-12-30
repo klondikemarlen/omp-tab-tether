@@ -61,16 +61,16 @@ const terminalFocusDebugMessages = {
 
 const pairingStates = {
   ineligible: {
-    status: "Private Firefox tabs cannot be linked to Ptyxis.",
+    status: "Private Firefox tabs cannot be paired.",
     action: null,
   },
   ready: {
-    status: "Ready to pair with a Ptyxis terminal.",
+    status: "Ready to pair with a Ptyxis tab or Tern pane. Tern requires the optional Tab Tether plugin.",
     action: "pair",
     badge: "",
   },
   waiting: {
-    status: `Select a Ptyxis terminal within ${pairingTimeoutSeconds} seconds.`,
+    status: `Within ${pairingTimeoutSeconds} seconds, select a Ptyxis tab or run “Pair with Firefox” from Tern’s command palette.`,
     action: "cancel",
     badge: "?",
   },
@@ -80,12 +80,12 @@ const pairingStates = {
     badge: "…",
   },
   paired: {
-    status: "Linked to Ptyxis. Terminal-to-Firefox switching only.",
+    status: "Linked. Terminal-to-Firefox switching only.",
     action: "add",
     badge: "ON",
   },
   twoWay: {
-    status: "Linked in both directions with Ptyxis.",
+    status: "Linked in both directions.",
     action: "add",
     badge: "ON",
   },
@@ -100,12 +100,12 @@ const pairingStates = {
     badge: "ON",
   },
   unavailable: {
-    status: "Ptyxis helper unavailable. Check the native host installation, then try again.",
+    status: "Linux helper unavailable. Check the native host installation, then try again.",
     action: "pair",
     badge: "!",
   },
   legacyGroup: {
-    status: "Update the Ptyxis helper to switch among linked terminals.",
+    status: "Update the Linux helper to switch among linked terminals.",
     action: "add",
     badge: "ON",
   },
@@ -115,7 +115,7 @@ const pairingStates = {
     badge: "!",
   },
   waitingForHelper: {
-    status: "Waiting for shared pairing support. Update the Ptyxis helper if it does not respond.",
+    status: "Waiting for shared pairing support. Update the Linux helper if it does not respond.",
     action: "cancel",
     badge: "?",
   },
@@ -1322,7 +1322,7 @@ function connectHost() {
   try {
     connection = browser.runtime.connectNative(nativeHost)
   } catch {
-    recordDebugEvent("Could not connect to the Ptyxis helper. Check the native host installation, then try again.")
+    recordDebugEvent("Could not connect to the Linux helper. Check the native host installation, then try again.")
     isHostUnavailable = true
     renderAllToolbars()
     return false
@@ -1330,14 +1330,14 @@ function connectHost() {
 
   port = connection
   isHostUnavailable = false
-  recordDebugEvent("Requested a connection to the Ptyxis helper.")
+  recordDebugEvent("Requested a connection to the Linux helper.")
   connection.onMessage.addListener((message) => {
     if (port === connection) handleHostMessage(message)
   })
   connection.onDisconnect.addListener(() => {
     if (port !== connection) return
 
-    recordDebugEvent("Ptyxis helper disconnected. Check that it is installed and running before trying again.")
+    recordDebugEvent("Linux helper disconnected. Check that it is installed and running before trying again.")
     resetConnection()
   })
   return true
@@ -1358,7 +1358,7 @@ function postToHost(message) {
     connection.postMessage(message)
     return port === connection
   } catch {
-    recordDebugEvent("Could not send a message to the Ptyxis helper.")
+    recordDebugEvent("Could not send a message to the Linux helper.")
     resetConnection()
     connection.disconnect()
     return false
@@ -1437,7 +1437,7 @@ function handleHostMessage(message) {
   if (reviewSuggestions.handleMessage(message)) return
 
   if (type === "selection-verified") {
-    finishVerifiedBrowserRestore(id, message.visit)
+    finishVerifiedBrowserRestore(message)
     return
   }
 
@@ -1500,7 +1500,7 @@ function handleHostMessage(message) {
     if (type === "expired") {
       recordDebugEvent("Pairing expired.")
     } else {
-      recordDebugEvent("Ptyxis helper cancelled pairing.")
+      recordDebugEvent("Linux helper cancelled pairing.")
     }
     renderAllToolbars()
     return
@@ -1895,14 +1895,16 @@ async function showPairedTab(terminal) {
   }
 }
 
-async function readLastFocusedFirefoxView() {
+async function readLastFocusedFirefoxView(options) {
   try {
     // The browser's actual last-used window may be inaccessible. A tab query
     // with lastFocusedWindow silently falls back to an accessible window.
     const window = await browser.windows.getLastFocused({
       populate: true,
     })
-    if (window.incognito) return null
+    if (window.incognito || (options?.requireUnfocused && window.focused !== false)) {
+      return null
+    }
 
     return window.tabs?.find((tab) => tab.active)
   } catch {
@@ -1969,7 +1971,7 @@ function isCurrentBrowserRestore({ terminal, target, version, revision, deadline
     performance.now() < deadline
 }
 
-async function finishVerifiedBrowserRestore(id, visit) {
+async function finishVerifiedBrowserRestore({ id, visit, tern }) {
   const restore = pendingBrowserRestore
   if (!restore || restore.terminal.id !== id || restore.version !== visit) return
 
@@ -1980,7 +1982,10 @@ async function finishVerifiedBrowserRestore(id, visit) {
   const tab = await readLiveTab(target)
   if (!tab || tab.active || !isCurrentBrowserRestore(restore)) return
 
-  const selectedView = await readLastFocusedFirefoxView()
+  // Tern verifies pane selection, not OS keyboard focus. Ptyxis supplies foreground proof.
+  const selectedView = await readLastFocusedFirefoxView({
+    requireUnfocused: tern === true,
+  })
   if (
     !tabMatchesTarget(tab, target) ||
     !isCurrentBrowserRestore(restore) ||
@@ -1990,8 +1995,6 @@ async function finishVerifiedBrowserRestore(id, visit) {
     return
   }
 
-  // The helper just confirmed this exact terminal still owns keyboard focus.
-  // Firefox's own focus snapshots can disagree with the compositor.
   await activatePairedView(restore)
 }
 

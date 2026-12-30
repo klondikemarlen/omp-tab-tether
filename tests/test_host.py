@@ -15,6 +15,7 @@ from gi.repository import Gio, GLib
 
 from host.discovery import CheckoutMatches, Registration
 from host.restoration import STORE_DIRECTORY, PairingStore, browser_session
+from host.tern_panes import TernPanes
 
 from host.tab_tether import (
     ACCESSIBLE_ROOT,
@@ -610,6 +611,7 @@ class ReverseSelectionTests(unittest.TestCase):
         self.host = NativeHost.__new__(NativeHost)
         self.host.staged_group = None
         self.host.pairings = Pairings(lambda *event: self.events.append(event), clock=lambda: 0)
+        self.host.tern = TernPanes(self.host.pairings, self.host.emit, self.host.clear_terminal_selection)
         self.host.pairing_store = PairingStore(None)
         self.host.capture = None
         self.host.passive_capture = None

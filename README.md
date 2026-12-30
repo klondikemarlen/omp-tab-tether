@@ -1,8 +1,8 @@
 # OMP Tab Tether
 
-Keep Firefox and Ptyxis on the same pull request without moving keyboard focus. Selecting a linked terminal can show its PR in Firefox. When the link supports both directions, selecting the PR can also show its terminal.
+Keep Firefox and your terminal on the same pull request without moving keyboard focus. Selecting a linked terminal can show its PR in Firefox. When the link supports both directions, selecting the PR can also show its terminal.
 
-## Get started
+## Get started with Ptyxis
 
 You need desktop Firefox 142 or later and Ptyxis on the same Linux desktop. GNOME on Wayland is the tested setup. Manual pairing doesn’t require Oh My Pi.
 
@@ -10,7 +10,7 @@ You need desktop Firefox 142 or later and Ptyxis on the same Linux desktop. GNOM
 2. **Add Tab Tether to Firefox.** Open [OMP Tab Tether on Firefox Add-ons](https://addons.mozilla.org/firefox/addon/omp-tab-tether/). If the listing is unavailable, [load the temporary preview included with the helper](docs/linux-preview.md#pair-tabs-in-firefox). Snap and Flatpak Firefox need [an extra setup step](docs/linux-preview.md#install-the-companion-helper).
 3. **Pair your first terminal.** On a regular Firefox tab, choose **OMP Tab Tether → Pair a tab…**, then select the Ptyxis tab within 30 seconds. Reopen the popup to see your paired terminals.
 
-See the [Linux guide](docs/linux-preview.md) to install from source, link more terminals, or remove a link. If you start Oh My Pi on `main` and move into a PR worktree, [set up natural pairing for that workflow](docs/linux-preview.md#let-matching-tabs-pair-automatically).
+See the [Linux guide](docs/linux-preview.md) to install from source, link more terminals, or remove a link. In Ptyxis, you can also [set up natural pairing](docs/linux-preview.md#let-matching-tabs-pair-automatically) with Oh My Pi.
 
 ## Why Firefox asks for permissions
 

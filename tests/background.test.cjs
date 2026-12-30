@@ -39,8 +39,19 @@ test("when the popup opens on an existing PR, reading its status does not connec
 
   // Assert
   assert.equal(state.action, "pair")
-  assert.match(state.status, /Ready to pair/)
   assert.equal(firefox.connections.length, 0)
+})
+
+test("when a PR is unpaired, the popup identifies the optional plugin needed for Tern", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+
+  // Act
+  const state = await firefox.getPopupState(1)
+
+  // Assert
+  assert.match(state.status, /Ready to pair with a Ptyxis tab or Tern pane/)
+  assert.match(state.status, /Tern requires the optional Tab Tether plugin/)
 })
 
 test("regular tabs without URL access can pair, but private tabs cannot start pairing", async () => {
@@ -70,7 +81,7 @@ test("regular tabs without URL access can pair, but private tabs cannot start pa
   assert.deepEqual(firefox.requests, [])
 })
 
-test("when a user arms a PR in the popup, the native port receives only an opaque ID and the popup offers cancel", async () => {
+test("when a user arms a PR in the popup, the native port receives only an opaque ID", async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
@@ -89,11 +100,52 @@ test("when a user arms a PR in the popup, the native port receives only an opaqu
       id: "pair-1",
     },
   ])
+})
+
+test("when pairing starts, the popup offers cancel", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+
+  // Act
+  await firefox.act(1, "pair")
   const state = await firefox.getPopupState(1)
+
+  // Assert
   assert.equal(state.action, "cancel")
-  assert.match(state.status, /Select a Ptyxis terminal within 30 seconds/)
-  assert.match(firefox.titles.get(1), /Select a Ptyxis terminal within 30 seconds/)
+})
+
+test("when pairing starts, the popup explains both terminal gestures", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+
+  // Act
+  await firefox.act(1, "pair")
+  const state = await firefox.getPopupState(1)
+
+  // Assert
+  assert.match(state.status, /Within 30 seconds, select a Ptyxis tab or run “Pair with Firefox” from Tern’s command palette/)
+})
+
+test("when pairing starts, the toolbar title describes the terminal gestures without asking for another click", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+
+  // Act
+  await firefox.act(1, "pair")
+
+  // Assert
+  assert.match(firefox.titles.get(1), /Within 30 seconds, select a Ptyxis tab or run “Pair with Firefox” from Tern’s command palette/)
   assert.doesNotMatch(firefox.titles.get(1), /click/i)
+})
+
+test("when pairing starts, the toolbar badge shows a pending request", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+
+  // Act
+  await firefox.act(1, "pair")
+
+  // Assert
   assert.equal(firefox.badges.get(1), "?")
 })
 
@@ -429,6 +481,29 @@ test("activating a paired tab in a Firefox window without keyboard focus sends n
     type: "arm-shared",
     id: pairId,
   }])
+})
+
+test("when another app has focus, activating a tab in the last-used Firefox window sends no request", async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+    prTab(2, secondPr),
+  ])
+  const terminal = await firefox.pair(2)
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  connection.receive.emit("reverse-ready", terminal)
+  firefox.selectTab(1)
+  await setImmediate()
+  firefox.focusWindow(-1)
+  const beforeActivation = connection.sent.length
+
+  // Act
+  firefox.activateTab(2)
+  await setImmediate()
+
+  // Assert
+  assert.equal(connection.sent.length, beforeActivation)
 })
 
 test("an older Firefox activation cannot select its terminal after a newer activation", async () => {
@@ -1402,6 +1477,121 @@ test("a freshly verified terminal selection works even when Gecko still reports 
   assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
 })
 
+test("when Firefox has focus, a verified Tern selection leaves the current tab alone", async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, firstPr, 10),
+    prTab(2, secondPr, 10),
+    prTab(3, firstPr, 20),
+    prTab(4, nonPr, 20),
+  ])
+  const terminal = await firefox.pair(3)
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  firefox.selectTab(4)
+  firefox.selectTab(2)
+  connection.receive.emit("selected", terminal)
+  await setImmediate()
+  const proof = connection.sent.at(-1)
+  assert.equal(proof.type, "verify-selection")
+
+  // Act
+  connection.receive.emit("selection-verified", terminal, {
+    visit: proof.visit,
+    tern: true,
+  })
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(firefox.activations, [])
+})
+
+test("when Firefox is in the background, a verified Tern selection shows the paired tab", async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+    prTab(2, secondPr),
+  ])
+  const terminal = await firefox.pair(1)
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  firefox.selectTab(2)
+  firefox.focusWindow(-1)
+  connection.receive.emit("selected", terminal)
+  await setImmediate()
+  const proof = connection.sent.at(-1)
+  assert.equal(proof.type, "verify-selection")
+
+  // Act
+  connection.receive.emit("selection-verified", terminal, {
+    visit: proof.visit,
+    tern: true,
+  })
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
+})
+
+test("when a verified Tern selection changes tabs, Firefox stays in the background", async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+    prTab(2, secondPr),
+  ])
+  const terminal = await firefox.pair(1)
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  firefox.selectTab(2)
+  firefox.focusWindow(-1)
+  connection.receive.emit("selected", terminal)
+  await setImmediate()
+  const proof = connection.sent.at(-1)
+  assert.equal(proof.type, "verify-selection")
+
+  // Act
+  connection.receive.emit("selection-verified", terminal, {
+    visit: proof.visit,
+    tern: true,
+  })
+  await setImmediate()
+
+  // Assert
+  assert.equal(firefox.focusedWindowId, -1)
+})
+
+test("when the user returns to Firefox during lookup, a verified Tern selection does not switch tabs", { timeout: 2000 }, async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+    prTab(2, secondPr),
+  ])
+  const terminal = await firefox.pair(1)
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  firefox.selectTab(2)
+  firefox.focusWindow(-1)
+  connection.receive.emit("selected", terminal)
+  await setImmediate()
+  const proof = connection.sent.at(-1)
+  assert.equal(proof.type, "verify-selection")
+  const lookupStarted = Promise.withResolvers()
+  const resumeLookup = firefox.pauseLookup(1, lookupStarted.resolve)
+
+  // Act
+  connection.receive.emit("selection-verified", terminal, {
+    visit: proof.visit,
+    tern: true,
+  })
+  await lookupStarted.promise
+  firefox.focusWindow(10)
+  resumeLookup()
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(firefox.activations, [])
+})
+
 test("an expired foreground proof is not accepted or replaced with a Gecko focus guess", async () => {
   const firefox = await openFirefox([
     prTab(1, firstPr),
@@ -1716,7 +1906,7 @@ test("when native startup fails, the popup offers a retry instead of leaving the
 
   // Assert
   const state = await firefox.getPopupState(1)
-  assert.match(state.status, /Ptyxis helper unavailable/)
+  assert.match(state.status, /Linux helper unavailable/)
   assert.equal(state.action, "pair")
   assert.equal(firefox.badges.get(1), "!")
 })
@@ -2100,9 +2290,9 @@ test("when the native helper fails, debug logging omits URLs, opaque IDs, and er
   const { debugLog } = firefox.getPopupState(1)
   const events = debugLog.split("\n").slice(-3).map((line) => line.slice(25))
   assert.deepEqual(events, [
-    "Requested a connection to the Ptyxis helper.",
+    "Requested a connection to the Linux helper.",
     "Pairing started. Waiting for a terminal.",
-    "Could not send a message to the Ptyxis helper.",
+    "Could not send a message to the Linux helper.",
   ])
   assert.doesNotMatch(debugLog, /private-owner|private-repo|pair-1|secret|private helper error/)
 })
@@ -3138,7 +3328,7 @@ test("an older helper cannot arm shared pairing or receive natural visits withou
 
   // Assert
   assert.equal(accepted, true)
-  assert.match(waiting.status, /Update the Ptyxis helper/)
+  assert.match(waiting.status, /Update the Linux helper/)
   assert.equal(firefox.getPopupState(2).action, "pair")
   assert.deepEqual(linkIds(firefox, 2), [])
   assert.match(debugLog, /Waiting for the Ptyxis helper to acknowledge natural pairing/)
@@ -6205,6 +6395,7 @@ async function openFirefox(tabList, {
 
         const window = {
           id: lastFocusedWindowId,
+          focused: lastFocusedWindowId === focusedWindowId,
         }
         if (populate) {
           window.tabs = [...tabs.values()]
@@ -6242,7 +6433,9 @@ async function openFirefox(tabList, {
         }))
       },
       async get(tabId) {
-        await pausedLookups.get(tabId)
+        const pause = pausedLookups.get(tabId)
+        pause?.onStart?.()
+        await pause?.promise
         const tab = tabs.get(tabId)
         if (!tab) {
           throw new Error("Tab closed")
@@ -6538,11 +6731,9 @@ async function openFirefox(tabList, {
       tabs.get(tabId).windowId = windowId
       onAttached.emit(tabId)
     },
-    pauseLookup(tabId) {
-      let resolve
-      pausedLookups.set(tabId, new Promise((done) => {
-        resolve = done
-      }))
+    pauseLookup(tabId, onStart) {
+      const { promise, resolve } = Promise.withResolvers()
+      pausedLookups.set(tabId, { promise, onStart })
       return () => {
         pausedLookups.delete(tabId)
         resolve()

@@ -19,10 +19,11 @@ import gi
 from gi.repository import Gio, GLib
 
 if __package__:
-    from . import discovery, restoration
+    from . import discovery, restoration, tern_panes
 else:
     import discovery
     import restoration
+    import tern_panes
 
 gi.require_version("Atspi", "2.0")
 Atspi = import_module("gi.repository.Atspi")
@@ -206,6 +207,7 @@ def write_event(
     can_recheck_browser_session=False,
     offer=None,
     review_group=False,
+    tern=False,
 ):
     event = {
         "type": kind,
@@ -217,6 +219,8 @@ def write_event(
         event["offer"] = offer
     if review_group:
         event["reviewGroup"] = True
+    if tern:
+        event["tern"] = True
     if visit is not None:
         event["visit"] = visit
     if reverse is not None:
@@ -2032,6 +2036,7 @@ class NativeHost:
         self.loop = GLib.MainLoop()
         self.decoder = CommandDecoder()
         self.pairings = Pairings(self.emit)
+        self.tern = tern_panes.TernPanes(self.pairings, self.emit, self.clear_terminal_selection)
         self.staged_group = None
         self.active_frames = set()
         self.focused_terminals = set()
@@ -2059,25 +2064,31 @@ class NativeHost:
         self.natural.stop()
         self.loop.quit()
 
+    def clear_terminal_selection(self):
+        self.natural.cancel_motion()
+        self.emit("selection-cleared", GROUP_SELECT_CAPABILITY_ID)
+
     def emit(self, kind, pairing_id, **fields):
-        if self.capture is not None and self.capture.pairing_id == pairing_id:
-            if kind in ("paired", "paired-existing", "forgotten", "expired"):
+        if kind in ("paired", "paired-existing", "forgotten", "expired"):
+            self.tern.disarm(pairing_id)
+            if self.capture is not None and self.capture.pairing_id == pairing_id:
                 self.close_capture()
 
         if kind == "forgotten":
             self.pairing_store.forget(pairing_id)
             self.discard_staged_link(pairing_id)
             self.natural.discard_candidate(pairing_id)
-        if kind == "paired-existing" or (kind == "paired" and not fields):
-            pair = self.pairings.binding(fields.get("existing", pairing_id))
-            self.natural.discard_evidence(
-                lambda evidence: (
-                    evidence.focus.selection.terminal == pair.terminal or evidence.focus.reverse == pair.reverse
-                )
-            )
-
         if kind in ("paired", "paired-existing", "natural-forgotten", "review-group-dropped"):
-            self.remember_pairing(self.pairings.binding(fields.get("existing") or pairing_id))
+            pair = self.pairings.binding(fields.get("existing") or pairing_id)
+            # Only Ptyxis links have checkout evidence or survive a host restart.
+            if pair is not None:
+                if kind == "paired-existing" or (kind == "paired" and not fields):
+                    self.natural.discard_evidence(
+                        lambda evidence: (
+                            evidence.focus.selection.terminal == pair.terminal or evidence.focus.reverse == pair.reverse
+                        )
+                    )
+                self.remember_pairing(pair)
 
         try:
             write_event(sys.stdout.buffer, kind, pairing_id, **fields)
@@ -2085,6 +2096,7 @@ class NativeHost:
             self.stop()
 
     def run(self):
+        self.tern.start(self.accessibility.session_bus)
         fd = sys.stdin.fileno()
         watch = GLib.IOCondition.IN | GLib.IOCondition.HUP | GLib.IOCondition.ERR
         GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, watch, self.read_input, fd)
@@ -2188,6 +2200,9 @@ class NativeHost:
             self.unwatch(pairing_id)
             return
         if kind == "forget":
+            if pairing_id in self.tern.links:
+                self.tern.forget(pairing_id)
+                return
             if not self.pairings.has_id(pairing_id):
                 self.pairing_store.forget(pairing_id)
             self.natural.discard_candidate(pairing_id)
@@ -2195,7 +2210,10 @@ class NativeHost:
             return
         if kind == "select":
             self.natural.cancel_motion()
-            self.select_terminal(pairing_id)
+            if pairing_id in self.tern.links:
+                self.tern.select(pairing_id, ())
+            else:
+                self.select_terminal(pairing_id)
             return
         if kind == "select-group":
             self.natural.cancel_motion()
@@ -2205,15 +2223,21 @@ class NativeHost:
             else:
                 sibling_ids = set(siblings)
 
-            self.select_group(pairing_id, sibling_ids)
+            if pairing_id in self.tern.links:
+                self.tern.select(pairing_id, sibling_ids)
+            else:
+                self.select_group(pairing_id, sibling_ids)
             return
         if kind == "cancel-select":
             self.natural.cancel_motion(direction="terminal")
             return
         if kind == "verify-selection":
-            self.verify_selection(pairing_id, visit_token)
+            if pairing_id in self.tern.links:
+                self.tern.verify(pairing_id, visit_token)
+            else:
+                self.verify_selection(pairing_id, visit_token)
             return
-        if self.pairings.has_id(pairing_id):
+        if pairing_id in self.tern.links or self.pairings.has_id(pairing_id):
             return
 
         self.natural.discard_candidate(pairing_id)
@@ -2240,6 +2264,7 @@ class NativeHost:
             share_existing=kind == "arm-shared",
         )
         if self.pairings.pending is not None:
+            self.tern.arm(pairing_id)
             self.start_capture(pairing_id)
             self.pairings.expire()
 
@@ -2596,14 +2621,19 @@ class NativeHost:
     def stage_group_siblings(self, pairing_id, sibling_ids):
         if self.staged_group is not None and self.staged_group[0] != pairing_id:
             self.staged_group = None
-        if self.pairings.pending is not None or self.pairings.binding(pairing_id) is None:
+        if self.pairings.pending is not None:
+            return
+        if pairing_id not in self.tern.links and self.pairings.binding(pairing_id) is None:
             return
         if self.staged_group is None:
             self.staged_group = (pairing_id, set())
 
         _, staged_ids = self.staged_group
         requested_ids = set(sibling_ids)
-        staged_ids.update(pair.id for pair in self.pairings.bound.values() if pair.id in requested_ids)
+        if pairing_id in self.tern.links:
+            staged_ids.update(requested_ids.intersection(self.tern.links))
+        else:
+            staged_ids.update(pair.id for pair in self.pairings.bound.values() if pair.id in requested_ids)
 
     def discard_staged_link(self, pairing_id):
         if self.staged_group is None:
