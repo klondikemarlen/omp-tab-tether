@@ -1,3 +1,9 @@
+omp-tab-tether (0.12.0) resolute; urgency=medium
+
+  * Pair Firefox tabs with Tern panes using the optional Tern window plugin.
+
+ -- Marlen Brunner <klondikemarlen@gmail.com>  Wed, 30 Dec 2026 13:10:00 -0700
+
 omp-tab-tether (0.11.0) resolute; urgency=medium
 
   * Suggest a shared tether for a matching pull request handoff in OMP.
