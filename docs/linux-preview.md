@@ -43,13 +43,13 @@ If you upgrade from 0.8.1 or earlier, reinstall the add-on manually, or replace 
 
 ### Pair a Tern pane
 
-Use the 0.12.0 add-on and helper together with Tern 1.0.7. Install the optional Tern plugin as your desktop user:
+Use version 0.12.0 or later of both the add-on and helper. With Tern 1.0.7 and the Ubuntu package, install the optional Tern plugin as your desktop user:
 
 ```sh
 tern plugin install /usr/share/omp-tab-tether/tern
 ```
 
-From a source checkout, use `tern plugin install ./tern` instead. Tern copies the plugin, so repeat the installation with `--force` to update it. To remove it, run `tern plugin remove omp-tab-tether`.
+From a source checkout, use `tern plugin install ./tern` instead. [Tern copies the plugin](https://github.com/stencil-hq/tern/blob/e66a2e03e3953996fdecf3edcadeae647b37aa78/docs/src/reference/cli.md#tern-plugin-install), so repeat the installation with `--force` to update it. To remove it, run `tern plugin remove omp-tab-tether`.
 
 Choose **Pair a tab…** in Firefox, then open Tern’s command palette in a running terminal or agent pane and choose **Pair with Firefox**. Repeat for each link. Selecting a different linked pane can change the tab shown in background Firefox. Returning to the same pane by switching applications alone does not count as a pane change. Selecting a linked Firefox tab can show its pane inside the original Tern window without bringing that window forward.
 
