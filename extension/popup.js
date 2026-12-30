@@ -333,7 +333,9 @@ function handleReviewSuggestion() {
 }
 
 function handleIssueSuggestion() {
-  if (isChangingState || !popupState?.canCheckIssue) return
+  if (isChangingState || !popupState?.canCheckIssue) {
+    return
+  }
 
   if (issueOffer) {
     const offer = issueOffer

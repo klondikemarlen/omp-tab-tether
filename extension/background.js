@@ -828,8 +828,12 @@ function findIssueTether(tabs, pullRequests, context) {
   let match = null
   for (const tab of tabs) {
     const view = eligibleTabs.get(tab.id)
-    if (!view || view.group.context !== context || !pullRequests.has(view.pullRequest)) continue
-    if (!isLiveTarget(view) || !tabMatchesTarget(tab, view)) continue
+    if (!view || view.group.context !== context || !pullRequests.has(view.pullRequest)) {
+      continue
+    }
+    if (!isLiveTarget(view) || !tabMatchesTarget(tab, view)) {
+      continue
+    }
 
     for (const terminal of terminalLinks.linkedTerminals(view.manualTab)) {
       if (match && (match.terminal !== terminal || match.view.group !== view.group)) {
@@ -858,15 +862,21 @@ async function checkIssueSuggestion(tabId, actionToken) {
   }
 
   const [links] = results
-  if (!links || issueFromUrl(links.issueUrl) !== issue) return null
+  if (!links || issueFromUrl(links.issueUrl) !== issue) {
+    return null
+  }
   if (!links.pullRequestUrls.length) return null
 
   // Read both ends together: Firefox can deliver navigation and close events late.
   const tabs = await browser.tabs.query({ url: `${github}/*` })
-  if (!isPopupActionTarget(target, actionToken) || !canSuggestIssuePairing(target)) return null
+  if (!isPopupActionTarget(target, actionToken) || !canSuggestIssuePairing(target)) {
+    return null
+  }
 
   const tab = tabs.find((candidate) => candidate.id === tabId)
-  if (!tab?.active || !tabMatchesTarget(tab, target) || issueFromUrl(tab.url) !== issue) return null
+  if (!tab?.active || !tabMatchesTarget(tab, target) || issueFromUrl(tab.url) !== issue) {
+    return null
+  }
 
   const closingPullRequests = links.pullRequestUrls.map(pullRequestFromUrl)
   const pullRequests = new Set(closingPullRequests)

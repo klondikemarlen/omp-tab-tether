@@ -5,7 +5,9 @@
   const resourcePath = /^\/(?<repository>[A-Za-z\d-]+\/(?!\.{1,2}\/)[A-Za-z\d_.-]+)\/(?<kind>issues|pull)\/(?<number>[1-9]\d*)$/
 
   const page = new URL(location.href)
-  if (page.origin !== githubOrigin || page.username || page.password) return null
+  if (page.origin !== githubOrigin || page.username || page.password) {
+    return null
+  }
 
   const issuePage = resourcePath.exec(page.pathname.replace(/\/$/, ""))?.groups
   if (issuePage?.kind !== "issues") return null
@@ -54,7 +56,9 @@
     }
 
     const path = resourcePath.exec(resource.url.slice(githubOrigin.length))?.groups
-    if (path?.kind !== kind || path.number !== String(resource.number)) return null
+    if (path?.kind !== kind || path.number !== String(resource.number)) {
+      return null
+    }
 
     return path
   }
