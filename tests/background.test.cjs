@@ -1483,7 +1483,7 @@ test("when Firefox is in the background, a verified Tern selection shows the pai
   assert.equal(firefox.focusedWindowId, -1)
 })
 
-test("when the user returns to Firefox during lookup, a verified Tern selection does not switch tabs", async () => {
+test("when the user returns to Firefox during lookup, a verified Tern selection does not switch tabs", { timeout: 2000 }, async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
@@ -1497,14 +1497,15 @@ test("when the user returns to Firefox during lookup, a verified Tern selection 
   await setImmediate()
   const proof = connection.sent.at(-1)
   assert.equal(proof.type, "verify-selection")
-  const resumeLookup = firefox.pauseLookup(1)
+  const lookupStarted = Promise.withResolvers()
+  const resumeLookup = firefox.pauseLookup(1, lookupStarted.resolve)
 
   // Act
   connection.receive.emit("selection-verified", terminal, {
     visit: proof.visit,
     tern: true,
   })
-  await setImmediate()
+  await lookupStarted.promise
   firefox.focusWindow(10)
   resumeLookup()
   await setImmediate()
@@ -6354,7 +6355,9 @@ async function openFirefox(tabList, {
         }))
       },
       async get(tabId) {
-        await pausedLookups.get(tabId)
+        const pause = pausedLookups.get(tabId)
+        pause?.onStart?.()
+        await pause?.promise
         const tab = tabs.get(tabId)
         if (!tab) {
           throw new Error("Tab closed")
@@ -6650,11 +6653,9 @@ async function openFirefox(tabList, {
       tabs.get(tabId).windowId = windowId
       onAttached.emit(tabId)
     },
-    pauseLookup(tabId) {
-      let resolve
-      pausedLookups.set(tabId, new Promise((done) => {
-        resolve = done
-      }))
+    pauseLookup(tabId, onStart) {
+      const { promise, resolve } = Promise.withResolvers()
+      pausedLookups.set(tabId, { promise, onStart })
       return () => {
         pausedLookups.delete(tabId)
         resolve()
