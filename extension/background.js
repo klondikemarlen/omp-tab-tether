@@ -3,6 +3,7 @@
 const {
   github,
   pullRequestFromUrl,
+  issueFromUrl,
   standaloneCommitFromUrl,
   firefoxContext,
   PullRequestGroups,
@@ -214,6 +215,8 @@ Object.assign(globalThis, {
   getPopupState,
   refreshPopupState,
   acceptReviewSuggestion: (tabId, actionToken, offerId) => reviewSuggestions.accept(tabId, actionToken, offerId),
+  checkIssueSuggestion,
+  acceptIssueSuggestion,
   runPairingAction,
   removeTerminalLink,
   setTerminalLinkEnabled,
@@ -572,6 +575,7 @@ function observeManualTab(tab, target) {
       viewId,
       revision: 0,
       isDetached: false,
+      issue: null,
       didExpire: false,
     }
     terminalLinks.trackManualTab(target)
@@ -602,6 +606,11 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
   if (!existingManualTab && !pullRequest && !fromPopup) return
 
   const manualTab = observeManualTab(tab, existingManualTab)
+  const issue = pullRequest ? null : issueFromUrl(tab.url)
+  if (manualTab.issue !== issue) {
+    manualTab.issue = issue
+    manualTab.revision += 1
+  }
 
   if (!pullRequest) {
     renderToolbar(manualTab)
@@ -762,6 +771,7 @@ function getPopupState(tabId) {
     links,
     actionToken: popupActionToken(target),
     reviewOffer: offerId,
+    canCheckIssue: canCheckIssue(target),
     tetherEnabled: !isDisabled,
     canToggleTether,
     canEditTethers: managedTetherUpdate.canEditTethers,
@@ -796,6 +806,96 @@ async function getPopupActionTarget(tabId, actionToken) {
 
   lastFirefoxWindowId = activeTab.windowId
   return target
+}
+
+function canCheckIssue(target) {
+  return Boolean(
+    target?.issue &&
+    isLiveTarget(target) &&
+    !pending &&
+    managedTetherUpdate.canEditTethers &&
+    !terminalLinks.hasManualLinks(target)
+  )
+}
+
+function findIssueTether(pullRequests, context) {
+  let match = null
+  for (const view of eligibleTabs.values()) {
+    if (view.group.context !== context || !pullRequests.has(view.pullRequest) || !isLiveTarget(view)) {
+      continue
+    }
+
+    for (const terminal of terminalLinks.linkedTerminals(view.manualTab)) {
+      if (match && (match.terminal !== terminal || match.view.group !== view.group)) {
+        return null
+      }
+      match = { view, terminal }
+    }
+  }
+  return match
+}
+
+async function checkIssueSuggestion(tabId, actionToken) {
+  const target = await getPopupActionTarget(tabId, actionToken)
+  if (!canCheckIssue(target)) return null
+
+  const issue = target.issue
+  const tab = await readLiveTab(target)
+  if (!tab?.active || issueFromUrl(tab.url) !== issue) return null
+
+  let results
+  try {
+    // Read GitHub's issue metadata only on an explicit popup gesture.
+    results = await browser.tabs.executeScript(tabId, {
+      file: "/read-issue-links.js",
+    })
+  } catch {
+    // Navigation or withheld site access can prevent injection.
+    return null
+  }
+
+  const [links] = results
+  if (!links || issueFromUrl(links.issueUrl) !== issue) return null
+
+  const pullRequests = new Set(links.pullRequestUrls.map(pullRequestFromUrl))
+  const context = firefoxContext(tab)
+  const match = findIssueTether(pullRequests, context)
+  if (!match || !(await readLiveTab(match.view))) return null
+
+  const active = await getPopupActionTarget(tabId, actionToken)
+  if (active !== target || !canCheckIssue(target)) return null
+
+  const current = findIssueTether(pullRequests, context)
+  if (current?.view !== match.view || current.terminal !== match.terminal) return null
+
+  return {
+    actionToken,
+    pullRequest: match.view.pullRequest,
+    terminalId: match.terminal.id,
+    label: `Terminal ${match.terminal.number}`,
+  }
+}
+
+async function acceptIssueSuggestion(tabId, offer) {
+  const current = await checkIssueSuggestion(tabId, offer.actionToken)
+  if (!current || current.pullRequest !== offer.pullRequest || current.terminalId !== offer.terminalId) {
+    return false
+  }
+
+  const target = manualTabs.get(tabId)
+  const existing = terminalLinks.findTerminal(current.terminalId)
+  if (!existing || !isPopupActionTarget(target, offer.actionToken) || !canCheckIssue(target)) {
+    return false
+  }
+
+  pendingBrowserRestore = null
+  selectionVersion += 1
+  terminalLinks.pairManualTab(target, ++manualSequence, {
+    existing,
+  })
+  saveTethers()
+  renderToolbar(target)
+  return true
 }
 
 async function runPairingAction(tabId, expectedAction, actionToken) {

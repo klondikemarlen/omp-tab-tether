@@ -2127,6 +2127,207 @@ test("when debug logging is switched off, late focus events are ignored and stan
   ])
 })
 
+test("when a closing PR has a paired changes tab, accepting adds the issue to the same terminal", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, `${firstPr}/changes`), prTab(2, nonPr)], {
+    executeScript: async () => [{ issueUrl: nonPr, pullRequestUrls: [firstPr] }],
+  })
+  const terminal = await firefox.pair(1)
+  firefox.selectTab(2)
+  const popup = firefox.openPopup(2)
+  const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
+
+  // Act
+  await firefox.acceptIssueSuggestion(2, offer)
+
+  // Assert
+  assert.deepEqual([linkIds(firefox, 1), linkIds(firefox, 2)], [[terminal], [terminal]])
+})
+
+test("when accepting an issue suggestion, Firefox leaves the selected tab alone", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr), prTab(2, nonPr)], {
+    executeScript: async () => [{ issueUrl: nonPr, pullRequestUrls: [firstPr] }],
+  })
+  await firefox.pair(1)
+  firefox.selectTab(2)
+  const popup = firefox.openPopup(2)
+  const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
+
+  // Act
+  await firefox.acceptIssueSuggestion(2, offer)
+
+  // Assert
+  assert.deepEqual(firefox.activations, [])
+})
+
+test("when checking and accepting an issue, the helper receives neither issue data nor a selection", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr), prTab(2, nonPr)], {
+    executeScript: async () => [{ issueUrl: nonPr, pullRequestUrls: [firstPr] }],
+  })
+  await firefox.pair(1)
+  firefox.selectTab(2)
+  const popup = firefox.openPopup(2)
+  const [connection] = firefox.connections
+  connection.sent.length = 0
+
+  // Act
+  const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
+  await firefox.acceptIssueSuggestion(2, offer)
+
+  // Assert
+  assert.deepEqual(connection.sent, [])
+})
+
+test("when two terminals are paired to the closing PR, the issue has no suggestion", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr), prTab(2, nonPr)], {
+    executeScript: async () => [{ issueUrl: nonPr, pullRequestUrls: [firstPr] }],
+  })
+  await firefox.pair(1)
+  await firefox.pair(1)
+  firefox.selectTab(2)
+  const popup = firefox.openPopup(2)
+
+  // Act
+  const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
+
+  // Assert
+  assert.equal(offer, null)
+})
+
+test("when two closing PRs have tethers, the issue has no suggestion", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr), prTab(2, nonPr), prTab(3, secondPr)], {
+    executeScript: async () => [{ issueUrl: nonPr, pullRequestUrls: [firstPr, secondPr] }],
+  })
+  await firefox.pair(1)
+  await firefox.pair(3)
+  firefox.selectTab(2)
+  const popup = firefox.openPopup(2)
+
+  // Act
+  const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
+
+  // Assert
+  assert.equal(offer, null)
+})
+
+test("when the paired PR is in a different Firefox container, the issue has no suggestion", async () => {
+  // Arrange
+  const review = { ...prTab(1, firstPr), cookieStoreId: "firefox-container-1" }
+  const firefox = await openFirefox([review, prTab(2, nonPr)], {
+    executeScript: async () => [{ issueUrl: nonPr, pullRequestUrls: [firstPr] }],
+  })
+  await firefox.pair(1)
+  firefox.selectTab(2)
+  const popup = firefox.openPopup(2)
+
+  // Act
+  const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
+
+  // Assert
+  assert.equal(offer, null)
+})
+
+test("when the closing PR has multiple learned views, unpairing the issue keeps both review links", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr), prTab(2, nonPr), prTab(3, `${firstPr}/files`)], {
+    fetchPullRequest: () => publicPullRequestResponse("owner/project"),
+    executeScript: async () => [{ issueUrl: nonPr, pullRequestUrls: [firstPr] }],
+  })
+  const terminal = await firefox.learn(1)
+  firefox.selectTab(2)
+  const popup = firefox.openPopup(2)
+  const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
+  await firefox.acceptIssueSuggestion(2, offer)
+  assert.deepEqual(linkIds(firefox, 2), [terminal])
+
+  // Act
+  await firefox.unpair(2, terminal)
+
+  // Assert
+  assert.deepEqual([linkIds(firefox, 1), linkIds(firefox, 2), linkIds(firefox, 3)], [[terminal], [], [terminal]])
+})
+
+test("when the only closing PR link is paused, the issue has no suggestion", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr), prTab(2, nonPr)], {
+    executeScript: async () => [{ issueUrl: nonPr, pullRequestUrls: [firstPr] }],
+  })
+  const terminal = await firefox.pair(1)
+  await firefox.toggleLink(1, terminal, {
+    enabled: false,
+    kind: "manual",
+  })
+  firefox.selectTab(2)
+  const popup = firefox.openPopup(2)
+
+  // Act
+  const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
+
+  // Assert
+  assert.equal(offer, null)
+})
+
+test("when the paired PR closes before Firefox delivers its removal event, acceptance leaves the issue unpaired", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr), prTab(2, nonPr)], {
+    executeScript: async () => [{ issueUrl: nonPr, pullRequestUrls: [firstPr] }],
+  })
+  await firefox.pair(1)
+  firefox.selectTab(2)
+  const popup = firefox.openPopup(2)
+  const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
+  firefox.close(1, { deferEvent: true })
+
+  // Act
+  await firefox.acceptIssueSuggestion(2, offer)
+
+  // Assert
+  assert.deepEqual(linkIds(firefox, 2), [])
+})
+
+test("when the issue loses its closing relationship before acceptance, no link is added", async () => {
+  // Arrange
+  const links = { issueUrl: nonPr, pullRequestUrls: [firstPr] }
+  const firefox = await openFirefox([prTab(1, firstPr), prTab(2, nonPr)], {
+    executeScript: async () => [links],
+  })
+  await firefox.pair(1)
+  firefox.selectTab(2)
+  const popup = firefox.openPopup(2)
+  const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
+  links.pullRequestUrls = []
+
+  // Act
+  await firefox.acceptIssueSuggestion(2, offer)
+
+  // Assert
+  assert.deepEqual(linkIds(firefox, 2), [])
+})
+
+test("when another issue replaces the suggested one, acceptance cannot pair the new page", async () => {
+  // Arrange
+  const links = { issueUrl: nonPr, pullRequestUrls: [firstPr] }
+  const firefox = await openFirefox([prTab(1, firstPr), prTab(2, nonPr)], {
+    executeScript: async () => [links],
+  })
+  await firefox.pair(1)
+  firefox.selectTab(2)
+  const popup = firefox.openPopup(2)
+  const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
+  links.issueUrl = "https://github.com/owner/project/issues/35"
+  firefox.navigate(2, links.issueUrl)
+
+  // Act
+  await firefox.acceptIssueSuggestion(2, offer)
+
+  // Assert
+  assert.deepEqual(linkIds(firefox, 2), [])
+})
+
 test("when one local PR claim matches, the popup pairs the review views only after acceptance", async () => {
   // Arrange
   const overview = prTab(2, firstPr)
@@ -6173,6 +6374,7 @@ function prTab(id, url, windowId = 10) {
 }
 
 async function openFirefox(tabList, {
+  executeScript,
   sendError,
   nativeHost,
   idPrefix = "pair",
@@ -6408,6 +6610,7 @@ async function openFirefox(tabList, {
       },
     },
     tabs: {
+      executeScript,
       onUpdated,
       onDetached,
       onAttached,
@@ -6630,6 +6833,8 @@ async function openFirefox(tabList, {
     },
     getPopupState: background.getPopupState,
     acceptReviewSuggestion: background.acceptReviewSuggestion,
+    checkIssueSuggestion: background.checkIssueSuggestion,
+    acceptIssueSuggestion: background.acceptIssueSuggestion,
     openPopup,
     runPairingAction: background.runPairingAction,
     removeTerminalLink: background.removeTerminalLink,

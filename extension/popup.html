@@ -22,6 +22,10 @@
         <p id="restore-hint" class="hint" hidden>Unpairing and resuming are unavailable while Tab Tether checks saved pairings.</p>
         <button id="resume-tab" type="button" hidden>Resume this tab</button>
         <button id="review-suggestion" type="button" hidden>Pair this PR with this terminal?</button>
+        <div id="issue-check" hidden>
+          <p id="issue-hint" class="hint">Look for a paired PR that closes this issue. The check reads this page’s data only in Firefox.</p>
+          <button id="issue-suggestion" type="button" aria-describedby="issue-hint">Check for a linked PR</button>
+        </div>
         <button id="pair" class="primary" type="button" hidden>Pair a tab…</button>
         <div id="picker" hidden>
           <p id="picker-status" role="status"></p>

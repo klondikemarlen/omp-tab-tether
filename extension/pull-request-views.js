@@ -29,6 +29,16 @@
     return `${view.repository}#${pullRequest[1]}`
   }
 
+  function issueFromUrl(url) {
+    const view = githubViewPath(url)
+    if (!view) return null
+
+    const issue = /^issues\/([1-9]\d*)\/?$/.exec(view.path)
+    if (!issue) return null
+
+    return `${view.repository}#${issue[1]}`
+  }
+
   function standaloneCommitFromUrl(url) {
     const view = githubViewPath(url)
     if (!view) return null
@@ -81,6 +91,7 @@
   globalThis.pullRequestViews = {
     github,
     pullRequestFromUrl,
+    issueFromUrl,
     standaloneCommitFromUrl,
     firefoxContext,
     PullRequestGroups,
