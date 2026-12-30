@@ -1466,7 +1466,8 @@ test("when Firefox is in the background, a verified Tern selection shows the pai
   const [connection] = firefox.connections
   connection.receive.emit("group-select-ready", groupSelectionCapability)
   firefox.selectTab(2)
-  connection.chooseTerminal(terminal)
+  firefox.focusWindow(-1)
+  connection.receive.emit("selected", terminal)
   await setImmediate()
   const proof = connection.sent.at(-1)
   assert.equal(proof.type, "verify-selection")
@@ -1493,7 +1494,8 @@ test("when the user returns to Firefox during lookup, a verified Tern selection 
   const [connection] = firefox.connections
   connection.receive.emit("group-select-ready", groupSelectionCapability)
   firefox.selectTab(2)
-  connection.chooseTerminal(terminal)
+  firefox.focusWindow(-1)
+  connection.receive.emit("selected", terminal)
   await setImmediate()
   const proof = connection.sent.at(-1)
   assert.equal(proof.type, "verify-selection")
