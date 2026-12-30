@@ -2218,7 +2218,8 @@ test("when two closing PRs have tethers, the issue has no suggestion", async () 
 
 test("when the paired PR is in a different Firefox container, the issue has no suggestion", async () => {
   // Arrange
-  const review = { ...prTab(1, firstPr), cookieStoreId: "firefox-container-1" }
+  const review = prTab(1, firstPr)
+  review.cookieStoreId = "firefox-container-1"
   const firefox = await openFirefox([review, prTab(2, nonPr)], {
     executeScript: async () => [{ issueUrl: nonPr, pullRequestUrls: [firstPr] }],
   })
