@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.13.0
+
+- [Check a GitHub issue for a linked PR](docs/linux-preview.md#pair-an-issue-with-its-closing-pr) and pair it with the same terminal without interrupting your review. The check runs in Firefox, including for private repositories.
+
 ## 0.12.0
 
 - [Pair a Firefox tab with a Tern pane](docs/linux-preview.md#pair-a-tern-pane) on Linux. Select a different linked tab or pane without moving keyboard focus. Ptyxis still works without the Tern plugin.
