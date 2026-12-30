@@ -2245,12 +2245,13 @@ test("when the closing PR has multiple learned views, unpairing the issue keeps 
   const popup = firefox.openPopup(2)
   const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
   await firefox.acceptIssueSuggestion(2, offer)
-  assert.deepEqual(linkIds(firefox, 2), [terminal])
+  const issueLinksBeforeUnpair = linkIds(firefox, 2)
 
   // Act
   await firefox.unpair(2, terminal)
 
   // Assert
+  assert.deepEqual(issueLinksBeforeUnpair, [terminal])
   assert.deepEqual([linkIds(firefox, 1), linkIds(firefox, 2), linkIds(firefox, 3)], [[terminal], [], [terminal]])
 })
 
