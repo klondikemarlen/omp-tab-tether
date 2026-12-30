@@ -5,7 +5,8 @@ const test = require("node:test")
 const { createContext, Script } = require("node:vm")
 
 const sourcePath = join(__dirname, "../extension/read-issue-links.js")
-const readIssueLinks = new Script(readFileSync(sourcePath, "utf8"), { filename: sourcePath })
+const source = readFileSync(sourcePath, "utf8")
+const readIssueLinks = new Script(source, { filename: sourcePath })
 const issueUrl = "https://github.com/Acme/Widget/issues/48"
 
 function embeddedIssueData(issue) {
