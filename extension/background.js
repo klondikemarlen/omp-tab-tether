@@ -765,13 +765,14 @@ function getPopupState(tabId) {
 
   const canToggleTether = Boolean(links.length || isDisabled)
   const offerId = reviewSuggestions.offerFor(tabId)
+  const canCheckIssue = canSuggestIssuePairing(target)
   return {
     status,
     action,
     links,
     actionToken: popupActionToken(target),
     reviewOffer: offerId,
-    canCheckIssue: canCheckIssue(target),
+    canCheckIssue,
     tetherEnabled: !isDisabled,
     canToggleTether,
     canEditTethers: managedTetherUpdate.canEditTethers,
@@ -810,7 +811,7 @@ async function getPopupActionTarget(tabId, actionToken) {
   return target
 }
 
-function canCheckIssue(target) {
+function canSuggestIssuePairing(target) {
   return Boolean(
     target?.issue &&
     isLiveTarget(target) &&
@@ -820,12 +821,12 @@ function canCheckIssue(target) {
   )
 }
 
-function findIssueTether(pullRequests, context) {
+function findIssueTether(tabs, pullRequests, context) {
   let match = null
-  for (const view of eligibleTabs.values()) {
-    if (view.group.context !== context || !pullRequests.has(view.pullRequest) || !isLiveTarget(view)) {
-      continue
-    }
+  for (const tab of tabs) {
+    const view = eligibleTabs.get(tab.id)
+    if (!view || view.group.context !== context || !pullRequests.has(view.pullRequest)) continue
+    if (!isLiveTarget(view) || !tabMatchesTarget(tab, view)) continue
 
     for (const terminal of terminalLinks.linkedTerminals(view.manualTab)) {
       if (match && (match.terminal !== terminal || match.view.group !== view.group)) {
@@ -839,12 +840,9 @@ function findIssueTether(pullRequests, context) {
 
 async function checkIssueSuggestion(tabId, actionToken) {
   const target = await getPopupActionTarget(tabId, actionToken)
-  if (!canCheckIssue(target)) return null
+  if (!canSuggestIssuePairing(target)) return null
 
   const issue = target.issue
-  const tab = await readLiveTab(target)
-  if (!tab?.active || issueFromUrl(tab.url) !== issue) return null
-
   let results
   try {
     // Read GitHub's issue metadata only on an explicit popup gesture.
@@ -858,17 +856,19 @@ async function checkIssueSuggestion(tabId, actionToken) {
 
   const [links] = results
   if (!links || issueFromUrl(links.issueUrl) !== issue) return null
+  if (!links.pullRequestUrls.length) return null
+
+  // Read both ends together: Firefox can deliver navigation and close events late.
+  const tabs = await browser.tabs.query({ url: `${github}/*` })
+  if (!isPopupActionTarget(target, actionToken) || !canSuggestIssuePairing(target)) return null
+
+  const tab = tabs.find((candidate) => candidate.id === tabId)
+  if (!tab?.active || !tabMatchesTarget(tab, target) || issueFromUrl(tab.url) !== issue) return null
 
   const pullRequests = new Set(links.pullRequestUrls.map(pullRequestFromUrl))
   const context = firefoxContext(tab)
-  const match = findIssueTether(pullRequests, context)
-  if (!match || !(await readLiveTab(match.view))) return null
-
-  const active = await getPopupActionTarget(tabId, actionToken)
-  if (active !== target || !canCheckIssue(target)) return null
-
-  const current = findIssueTether(pullRequests, context)
-  if (current?.view !== match.view || current.terminal !== match.terminal) return null
+  const match = findIssueTether(tabs, pullRequests, context)
+  if (!match) return null
 
   return {
     actionToken,
@@ -886,7 +886,7 @@ async function acceptIssueSuggestion(tabId, offer) {
 
   const target = manualTabs.get(tabId)
   const existing = terminalLinks.findTerminal(current.terminalId)
-  if (!existing || !isPopupActionTarget(target, offer.actionToken) || !canCheckIssue(target)) {
+  if (!existing || !isPopupActionTarget(target, offer.actionToken) || !canSuggestIssuePairing(target)) {
     return false
   }
 

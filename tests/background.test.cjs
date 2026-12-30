@@ -2155,9 +2155,10 @@ test("when accepting an issue suggestion, Firefox leaves the selected tab alone"
   const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
 
   // Act
-  await firefox.acceptIssueSuggestion(2, offer)
+  const accepted = await firefox.acceptIssueSuggestion(2, offer)
 
   // Assert
+  assert.equal(accepted, true)
   assert.deepEqual(firefox.activations, [])
 })
 
@@ -2174,9 +2175,10 @@ test("when checking and accepting an issue, the helper receives neither issue da
 
   // Act
   const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
-  await firefox.acceptIssueSuggestion(2, offer)
+  const accepted = await firefox.acceptIssueSuggestion(2, offer)
 
   // Assert
+  assert.equal(accepted, true)
   assert.deepEqual(connection.sent, [])
 })
 
@@ -2271,7 +2273,7 @@ test("when the only closing PR link is paused, the issue has no suggestion", asy
   assert.equal(offer, null)
 })
 
-test("when the paired PR closes before Firefox delivers its removal event, acceptance leaves the issue unpaired", async () => {
+test("when the PR closes during the final query before its removal event, the issue stays unpaired", { timeout: 2000 }, async () => {
   // Arrange
   const firefox = await openFirefox([prTab(1, firstPr), prTab(2, nonPr)], {
     executeScript: async () => [{ issueUrl: nonPr, pullRequestUrls: [firstPr] }],
@@ -2280,10 +2282,15 @@ test("when the paired PR closes before Firefox delivers its removal event, accep
   firefox.selectTab(2)
   const popup = firefox.openPopup(2)
   const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
-  firefox.close(1, { deferEvent: true })
+  const queryStarted = Promise.withResolvers()
+  const resumeQuery = firefox.pauseGithubQuery(queryStarted.resolve)
 
   // Act
-  await firefox.acceptIssueSuggestion(2, offer)
+  const accepting = firefox.acceptIssueSuggestion(2, offer)
+  await queryStarted.promise
+  firefox.close(1, { deferEvent: true })
+  resumeQuery()
+  await accepting
 
   // Assert
   assert.deepEqual(linkIds(firefox, 2), [])
@@ -2318,14 +2325,14 @@ test("when navigation precedes the Firefox update event during acceptance, the n
   firefox.selectTab(2)
   const popup = firefox.openPopup(2)
   const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
-  const lookupStarted = Promise.withResolvers()
-  const resumeLookup = firefox.pauseLookup(1, lookupStarted.resolve)
+  const queryStarted = Promise.withResolvers()
+  const resumeQuery = firefox.pauseGithubQuery(queryStarted.resolve)
 
   // Act
   const accepting = firefox.acceptIssueSuggestion(2, offer)
-  await lookupStarted.promise
+  await queryStarted.promise
   issueTab.url = "https://github.com/owner/project/issues/35"
-  resumeLookup()
+  resumeQuery()
   await accepting
 
   // Assert
@@ -6428,6 +6435,7 @@ async function openFirefox(tabList, {
   const activations = []
   const connections = []
   const pausedLookups = new Map()
+  let pausedGithubQuery
   const inaccessiblePrivateWindows = new Set()
   const pendingTimers = new Map()
   const reloads = []
@@ -6643,8 +6651,12 @@ async function openFirefox(tabList, {
       onRemoved,
       async query({ url, active, lastFocusedWindow, windowId }) {
         if (url) {
+          if (pausedGithubQuery) {
+            pausedGithubQuery.onStart()
+            await pausedGithubQuery.promise
+          }
           const prefix = url.slice(0, -1)
-          return tabList.filter((tab) => tab.url?.startsWith(prefix))
+          return [...tabs.values()].filter((tab) => tab.url?.startsWith(prefix)).map((tab) => ({ ...tab }))
         }
 
         return [...tabs.values()].filter((tab) => {
@@ -6959,6 +6971,14 @@ async function openFirefox(tabList, {
       onDetached.emit(tabId)
       tabs.get(tabId).windowId = windowId
       onAttached.emit(tabId)
+    },
+    pauseGithubQuery(onStart) {
+      const { promise, resolve } = Promise.withResolvers()
+      pausedGithubQuery = { promise, onStart }
+      return () => {
+        pausedGithubQuery = undefined
+        resolve()
+      }
     },
     pauseLookup(tabId, onStart) {
       const { promise, resolve } = Promise.withResolvers()
