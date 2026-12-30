@@ -39,9 +39,19 @@ test("when the popup opens on an existing PR, reading its status does not connec
 
   // Assert
   assert.equal(state.action, "pair")
+  assert.equal(firefox.connections.length, 0)
+})
+
+test("when a PR is unpaired, the popup identifies the optional plugin needed for Tern", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+
+  // Act
+  const state = await firefox.getPopupState(1)
+
+  // Assert
   assert.match(state.status, /Ready to pair with a Ptyxis tab or Tern pane/)
   assert.match(state.status, /Tern requires the optional Tab Tether plugin/)
-  assert.equal(firefox.connections.length, 0)
 })
 
 test("regular tabs without URL access can pair, but private tabs cannot start pairing", async () => {
@@ -92,7 +102,7 @@ test("when a user arms a PR in the popup, the native port receives only an opaqu
   ])
 })
 
-test("when pairing starts, the popup explains both terminal gestures and offers cancel", async () => {
+test("when pairing starts, the popup offers cancel", async () => {
   // Arrange
   const firefox = await openFirefox([prTab(1, firstPr)])
 
@@ -102,6 +112,17 @@ test("when pairing starts, the popup explains both terminal gestures and offers 
 
   // Assert
   assert.equal(state.action, "cancel")
+})
+
+test("when pairing starts, the popup explains both terminal gestures", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+
+  // Act
+  await firefox.act(1, "pair")
+  const state = await firefox.getPopupState(1)
+
+  // Assert
   assert.match(state.status, /Within 30 seconds, select a Ptyxis tab or run “Pair with Firefox” from Tern’s command palette/)
 })
 
@@ -1485,7 +1506,7 @@ test("when Firefox has focus, a verified Tern selection leaves the current tab a
   assert.deepEqual(firefox.activations, [])
 })
 
-test("when Firefox is in the background, a verified Tern selection shows the paired tab without focusing its window", async () => {
+test("when Firefox is in the background, a verified Tern selection shows the paired tab", async () => {
   // Arrange
   const firefox = await openFirefox([
     prTab(1, firstPr),
@@ -1510,6 +1531,32 @@ test("when Firefox is in the background, a verified Tern selection shows the pai
 
   // Assert
   assert.deepEqual(firefox.activations, [[1, activateWithoutNavigating]])
+})
+
+test("when a verified Tern selection changes tabs, Firefox stays in the background", async () => {
+  // Arrange
+  const firefox = await openFirefox([
+    prTab(1, firstPr),
+    prTab(2, secondPr),
+  ])
+  const terminal = await firefox.pair(1)
+  const [connection] = firefox.connections
+  connection.receive.emit("group-select-ready", groupSelectionCapability)
+  firefox.selectTab(2)
+  firefox.focusWindow(-1)
+  connection.receive.emit("selected", terminal)
+  await setImmediate()
+  const proof = connection.sent.at(-1)
+  assert.equal(proof.type, "verify-selection")
+
+  // Act
+  connection.receive.emit("selection-verified", terminal, {
+    visit: proof.visit,
+    tern: true,
+  })
+  await setImmediate()
+
+  // Assert
   assert.equal(firefox.focusedWindowId, -1)
 })
 

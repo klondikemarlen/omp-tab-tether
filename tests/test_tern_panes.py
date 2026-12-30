@@ -131,22 +131,27 @@ class TernPaneTests(unittest.TestCase):
             ("selection-verified", FIRST, {"visit": 25, "tern": True}),
         ])
 
-    def test_pairing_the_same_pane_again_shares_the_existing_link(self):
+    def test_pairing_the_same_pane_again_is_accepted(self):
         self.assertTrue(self.pair(FIRST, WINDOW, 7))
-        self.events.clear()
 
         accepted = self.pair(SECOND, WINDOW, 7)
 
         self.assertTrue(accepted)
+
+    def test_pairing_the_same_pane_again_reports_the_existing_link(self):
+        self.assertTrue(self.pair(FIRST, WINDOW, 7))
+        self.events.clear()
+
+        self.pair(SECOND, WINDOW, 7)
+
         self.assertEqual(self.events, [("paired-existing", SECOND, {"existing": FIRST})])
 
     def test_pairing_the_same_pane_again_does_not_switch_panes(self):
         self.assertTrue(self.pair(FIRST, WINDOW, 7))
         self.bus.emit_signal.reset_mock()
 
-        accepted = self.pair(SECOND, WINDOW, 7)
+        self.pair(SECOND, WINDOW, 7)
 
-        self.assertTrue(accepted)
         self.bus.emit_signal.assert_not_called()
 
     def test_expired_request_does_not_accept_a_late_pair_command(self):
@@ -156,4 +161,11 @@ class TernPaneTests(unittest.TestCase):
         accepted = self.host.tern.pair(Pane(WINDOW, 7))
 
         self.assertFalse(accepted)
+
+    def test_late_pair_command_reports_expiration_to_firefox(self):
+        self.host.handle_command("arm-shared", FIRST)
+        self.host.pairings.clock = lambda: self.host.pairings.pending.deadline
+
+        self.host.tern.pair(Pane(WINDOW, 7))
+
         self.assertEqual(self.events, [("expired", FIRST, {})])
