@@ -73,7 +73,15 @@ Tern links last for the live connection. Pair again after closing the pane or wi
 
 With **Natural pairing** enabled, submit a GitHub pull request handoff in your OMP session, then open the Tab Tether popup on that PR. Tab Tether uses the handoff’s **Location**, not links in the selected text. If one participating OMP session matches and its Ptyxis tab has been identified, choose **Pair this PR with this terminal?**. This links the PR’s other recognized views without moving either tab.
 
-If the PR or terminal changes before acceptance, the old suggestion no longer applies. If there’s no suggestion, including when two sessions report the same PR, use **Pair a tab…**. A related GitHub issue or a PR mentioned in prose does not establish a match.
+If the PR or terminal changes before acceptance, the old suggestion no longer applies. If there’s no suggestion, including when two sessions report the same PR, use **Pair a tab…**. An issue or a PR mentioned in prose does not establish a handoff match.
+
+### Pair an issue with its closing PR
+
+With Firefox add-on 0.13.0 or later, keep the paired PR tab open. In the same Firefox container, open the unpaired issue tab and choose **Check for a linked PR** in the popup. This works with manual and learned links, even with Natural pairing off. For private repositories, use the GitHub page you’re already signed into.
+
+If exactly one closing PR and terminal match, choose **Pair issue with Terminal 1** (the number may differ). Neither app switches. The issue gets its own link, so you can unpair it without changing the PR’s links.
+
+The check uses GitHub’s closing relationships from the loaded page, not mentions. If the page is out of date or you navigated from another issue, reload it and check again. If no unique match is available, choose **Pair a tab…** instead.
 
 ### Troubleshoot a pair
 
@@ -89,7 +97,7 @@ Use **Copy log** to share it if needed. Logging is off by default, stays in memo
 
 ## What crosses the boundary
 
-The Firefox extension recognizes GitHub PR URLs and keeps their tab IDs in the browser. Native messages for manual pairing carry pairing IDs, not URLs, terminal output or keystrokes.
+The Firefox extension recognizes GitHub PR and issue URLs. Only when you check or accept an issue suggestion does it parse the issue page’s embedded data in Firefox to identify closing PRs. This makes no network request and sends no issue data to the helper. Native messages for manual pairing carry pairing IDs, not URLs, terminal output or keystrokes.
 
 For Ptyxis, the helper uses accessibility metadata to identify the selected terminal. During pairing it listens specifically for Ptyxis clearing its own GTK notification: that message identifies the focused tab by UUID. It does not read notification text. The helper sends that UUID back to the same Ptyxis process to select the terminal.
 
