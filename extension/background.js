@@ -802,6 +802,8 @@ async function getPopupActionTarget(tabId, actionToken) {
     if (!tabMatchesTarget(activeTab, view)) return null
   } else if (resolvePullRequest(activeTab)) {
     return null
+  } else if (target.issue && issueFromUrl(activeTab.url) !== target.issue) {
+    return null
   }
 
   lastFirefoxWindowId = activeTab.windowId

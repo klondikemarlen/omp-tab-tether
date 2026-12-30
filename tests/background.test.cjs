@@ -2308,6 +2308,30 @@ test("when the issue loses its closing relationship before acceptance, no link i
   assert.deepEqual(linkIds(firefox, 2), [])
 })
 
+test("when navigation precedes the Firefox update event during acceptance, the new issue stays unpaired", { timeout: 2000 }, async () => {
+  // Arrange
+  const issueTab = prTab(2, nonPr)
+  const firefox = await openFirefox([prTab(1, firstPr), issueTab], {
+    executeScript: async () => [{ issueUrl: nonPr, pullRequestUrls: [firstPr] }],
+  })
+  await firefox.pair(1)
+  firefox.selectTab(2)
+  const popup = firefox.openPopup(2)
+  const offer = await firefox.checkIssueSuggestion(2, popup.actionToken)
+  const lookupStarted = Promise.withResolvers()
+  const resumeLookup = firefox.pauseLookup(1, lookupStarted.resolve)
+
+  // Act
+  const accepting = firefox.acceptIssueSuggestion(2, offer)
+  await lookupStarted.promise
+  issueTab.url = "https://github.com/owner/project/issues/35"
+  resumeLookup()
+  await accepting
+
+  // Assert
+  assert.deepEqual(linkIds(firefox, 2), [])
+})
+
 test("when another issue replaces the suggested one, acceptance cannot pair the new page", async () => {
   // Arrange
   const links = { issueUrl: nonPr, pullRequestUrls: [firstPr] }

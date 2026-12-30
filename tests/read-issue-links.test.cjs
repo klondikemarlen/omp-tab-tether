@@ -69,8 +69,10 @@ test("when the issue route matches despite page URL decorations and repository c
 
 test("when the script runs twice in the same page, the second run reads the issue again", () => {
   // Arrange
-  const page = issuePage(issueUrl, issueDocument([]))
+  const page = issuePage(issueUrl, issueDocument([{ number: 49, url: "https://github.com/Acme/Widget/pull/49" }]))
   readIssueLinks.runInContext(page)
+  const [script] = page.document.querySelectorAll('script[type="application/json"][data-target="react-app.embeddedData"]')
+  script.textContent = issueDocument([])
 
   // Act
   const result = readIssueLinks.runInContext(page)
