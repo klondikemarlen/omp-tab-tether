@@ -1640,7 +1640,7 @@ class LocalEvidenceTests(unittest.TestCase):
         self.matching_review_claims_mock.assert_not_called()
         self.assertFalse(self.host.pairings.bound)
 
-    def test_lists_exact_matches_and_chooses_only_the_second_without_switching(self):
+    def test_lists_distinct_exact_matches_in_focus_order_without_pairing(self):
         self.enable_suggestions()
         self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
         self.review_claims[(OTHER_OMP_INSTANCE, PULL_REQUEST)] = OTHER_REVISION
@@ -1654,15 +1654,24 @@ class LocalEvidenceTests(unittest.TestCase):
         self.assertNotEqual(latest["terminalLabel"], previous["terminalLabel"])
         self.assertFalse(self.host.pairings.bound)
 
+    def test_choosing_the_second_offer_pairs_only_that_terminal_without_switching(self):
+        self.enable_suggestions()
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
+        self.review_claims[(OTHER_OMP_INSTANCE, PULL_REQUEST)] = OTHER_REVISION
+        self.see_focus()
+        self.see_focus(OTHER_FOCUSED, PTYXIS_B, instance=OTHER_OMP_INSTANCE, pid=701)
+        _, _, (_, previous) = self.lookup_suggestions()
+        self.events.clear()
+
         self.host.handle_command("accept-review", SECOND, previous["id"])
         self.finish_worker()
-        self.assertEqual(self.events[-1], ("review-prepared", SECOND))
-        self.assertFalse(self.host.pairings.bound)
-
+        bound_before_commit = bool(self.host.pairings.bound)
         self.host.handle_command("commit-review", SECOND)
         self.finish_worker()
-        self.assertEqual(self.events[-1], ("review-committed", SECOND))
         self.host.handle_command("finish-review", SECOND)
+
+        self.assertFalse(bound_before_commit)
+        self.assertEqual(self.events, [("review-prepared", SECOND), ("review-committed", SECOND)])
 
         self.assertEqual(self.host.pairings.bound, {
             TERMINAL: Pairing(SECOND, FRAME, TERMINAL, ReverseTarget(OWNER, PTYXIS_A)),

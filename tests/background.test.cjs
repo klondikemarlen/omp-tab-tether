@@ -2172,25 +2172,17 @@ test("when the second suggestion is accepted, only that terminal and the current
   assert.deepEqual(firefox.requests, [])
 })
 
-async function openSharedTerminalSuggestion(sourceOffer) {
+test("when a terminal is paired elsewhere, its suggestion shows only the public offer fields", async () => {
+  // Arrange
   const overview = prTab(1, firstPr)
   const otherTab = prTab(2, nonPr)
   const firefox = await openFirefox([overview, otherTab])
-  const original = await firefox.pair(overview.id)
-  await firefox.toggleLink(overview.id, original, { enabled: false })
   const existing = await firefox.pair(otherTab.id)
   await firefox.setSuggestionsEnabled(true)
-  const offer = { ...sourceOffer, existing }
-  const popup = await openSuggestedPullRequest(firefox, overview.id, [offer])
-  return { firefox, overview, otherTab, original, existing, popup, offer }
-}
-
-test("when a terminal is paired elsewhere, its suggestion shows only the public offer fields", async () => {
-  // Arrange
-  const { firefox, overview } = await openSharedTerminalSuggestion(firstOffer)
+  const offer = { ...firstOffer, existing }
 
   // Act
-  const popup = firefox.getPopupState(overview.id)
+  const popup = await openSuggestedPullRequest(firefox, overview.id, [offer])
 
   // Assert
   assert.deepEqual(listedSuggestions(popup), [
@@ -2200,7 +2192,15 @@ test("when a terminal is paired elsewhere, its suggestion shows only the public 
 
 test("when a tab navigates after accepting a shared terminal, its new link and prior pause survive", async () => {
   // Arrange
-  const { firefox, overview, original, existing, popup, offer } = await openSharedTerminalSuggestion(firstOffer)
+  const overview = prTab(1, firstPr)
+  const otherTab = prTab(2, nonPr)
+  const firefox = await openFirefox([overview, otherTab])
+  const original = await firefox.pair(overview.id)
+  await firefox.toggleLink(overview.id, original, { enabled: false })
+  const existing = await firefox.pair(otherTab.id)
+  await firefox.setSuggestionsEnabled(true)
+  const offer = { ...firstOffer, existing }
+  const popup = await openSuggestedPullRequest(firefox, overview.id, [offer])
   const { accepted } = await completeSuggestion(firefox, overview.id, popup, offer)
 
   // Act
@@ -2214,13 +2214,22 @@ test("when a tab navigates after accepting a shared terminal, its new link and p
 
 test("when a suggested terminal is unpaired here, its link on the other tab survives", async () => {
   // Arrange
-  const { firefox, overview, otherTab, original, existing, popup, offer } = await openSharedTerminalSuggestion(firstOffer)
-  await completeSuggestion(firefox, overview.id, popup, offer)
+  const overview = prTab(1, firstPr)
+  const otherTab = prTab(2, nonPr)
+  const firefox = await openFirefox([overview, otherTab])
+  const original = await firefox.pair(overview.id)
+  await firefox.toggleLink(overview.id, original, { enabled: false })
+  const existing = await firefox.pair(otherTab.id)
+  await firefox.setSuggestionsEnabled(true)
+  const offer = { ...firstOffer, existing }
+  const popup = await openSuggestedPullRequest(firefox, overview.id, [offer])
+  const { accepted } = await completeSuggestion(firefox, overview.id, popup, offer)
 
   // Act
   const removed = await firefox.unpair(overview.id, existing)
 
   // Assert
+  assert.equal(accepted, true)
   assert.equal(removed, true)
   assert.deepEqual(linkIds(firefox, overview.id), [original])
   assert.deepEqual(linkIds(firefox, otherTab.id), [existing])
@@ -2228,16 +2237,27 @@ test("when a suggested terminal is unpaired here, its link on the other tab surv
 
 test("when a suggestion upgrades a one-way link, the original tab can select that same terminal", async () => {
   // Arrange
-  const { firefox, overview, otherTab, existing, popup, offer } = await openSharedTerminalSuggestion(firstOffer)
-  await completeSuggestion(firefox, overview.id, popup, offer)
+  const overview = prTab(1, firstPr)
+  const otherTab = prTab(2, nonPr)
+  const firefox = await openFirefox([overview, otherTab])
+  const existing = await firefox.pair(otherTab.id)
+  await firefox.setSuggestionsEnabled(true)
+  const offer = { ...firstOffer, existing }
+  const popup = await openSuggestedPullRequest(firefox, overview.id, [offer])
   const [connection] = firefox.connections
-  const beforeSelection = connection.sent.length
+  const initialDirection = firefox.getPopupState(otherTab.id).kind
 
   // Act
+  const { accepted } = await completeSuggestion(firefox, overview.id, popup, offer)
+  const beforeSelection = connection.sent.length
   firefox.selectTab(otherTab.id)
   await setImmediate()
 
   // Assert
+  assert.equal(initialDirection, "paired")
+  assert.equal(accepted, true)
+  assert.deepEqual(linkIds(firefox, overview.id), [existing])
+  assert.equal(firefox.getPopupState(otherTab.id).kind, "twoWay")
   assert.deepEqual(connection.sent.slice(beforeSelection), [{ type: "select", id: existing }])
 })
 
