@@ -886,7 +886,7 @@ function handleHostMessage(message) {
 }
 
 function renderTerminalToolbars(terminal) {
-  for (const target of terminal.targets) {
+  for (const target of terminalLinks.linkedTargets(terminal)) {
     if (!target.isDetached) {
       renderToolbar(target)
     }
@@ -1119,7 +1119,7 @@ async function showPairedTab(terminal) {
 
   const { windowId } = selectedView
   lastFirefoxWindowId = windowId
-  const candidateTargets = [...terminal.targets]
+  const candidateTargets = [...terminalLinks.linkedTargets(terminal)]
   candidateTargets.sort((left, right) =>
     terminalLinks.firefoxSelectionOrder(right, terminal) - terminalLinks.firefoxSelectionOrder(left, terminal),
   )

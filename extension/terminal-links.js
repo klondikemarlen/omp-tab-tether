@@ -5,6 +5,7 @@
     #terminalNumber = 0
     #terminalsById = new Map()
     #tabEdges = new WeakMap()
+    #targetsByTerminal = new WeakMap()
 
     constructor({ forgetTerminal, cancelTerminalSelection, recordDebugEvent, onLinksRemoved }) {
       this.forgetTerminal = forgetTerminal
@@ -19,6 +20,10 @@
 
     findTerminal(id) {
       return this.#terminalsById.get(id)
+    }
+
+    linkedTargets(terminal) {
+      return this.#targetsByTerminal.get(terminal).values()
     }
 
     hasLinks(target) {
@@ -52,7 +57,7 @@
 
         const terminal = this.findTerminal(id) ?? this.#registerTerminal(id, evidence.reverse, label)
         links.set(id, { terminal, ...state })
-        terminal.targets.add(target)
+        this.#targetsByTerminal.get(terminal).add(target)
         newestOrder = Math.max(newestOrder, state.firefoxSelectionOrder, state.terminalSelectionOrder)
       }
       for (const link of record.manualLinks) restore(link)
@@ -133,7 +138,7 @@
         firefoxSelectionOrder: order,
         terminalSelectionOrder: order,
       })
-      terminal.targets.add(target)
+      this.#targetsByTerminal.get(terminal).add(target)
       target.revision += 1
       this.recordDebugEvent("Tab paired with a terminal.")
       return terminal
@@ -164,7 +169,7 @@
     }
 
     removeReviewLinks(terminal) {
-      for (const target of terminal.targets) {
+      for (const target of this.linkedTargets(terminal)) {
         if (this.#tabEdges.get(target).get(terminal.id).requiresReviewProof) {
           this.removeTerminalLinks(target, terminal.id)
         }
@@ -173,7 +178,7 @@
 
     removeTerminal(terminal) {
       this.#terminalsById.delete(terminal.id)
-      for (const target of terminal.targets) {
+      for (const target of this.linkedTargets(terminal)) {
         this.removeTerminalLinks(target, terminal.id)
       }
     }
@@ -193,8 +198,8 @@
         reverseReady,
         label: label ?? `Terminal ${number}`,
         savedLabel: label,
-        targets: new Set(),
       }
+      this.#targetsByTerminal.set(terminal, new Set())
       this.#terminalsById.set(id, terminal)
       return terminal
     }
@@ -206,13 +211,14 @@
 
       const { terminal } = link
       links.delete(id)
-      terminal.targets.delete(target)
+      const targets = this.#targetsByTerminal.get(terminal)
+      targets.delete(target)
       target.revision += 1
       this.cancelTerminalSelection(target)
       this.recordDebugEvent("Tab unpaired.")
       this.onLinksRemoved(target)
       // Forgetting the last reference can synchronously reset the graph.
-      if (!terminal.targets.size && this.findTerminal(id) === terminal) {
+      if (!targets.size && this.findTerminal(id) === terminal) {
         this.#terminalsById.delete(id)
         this.forgetTerminal(id)
       }
