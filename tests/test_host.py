@@ -1691,10 +1691,13 @@ class LocalEvidenceTests(unittest.TestCase):
         second_kind, second_id, second_lookup = self.lookup_suggestions(THIRD)
 
         self.assertEqual((first_kind, first_id), ("review-offers", FIRST))
+        latest, previous = first_lookup
+        self.assertNotEqual(latest["id"], previous["id"])
+        self.assertNotEqual(latest["terminalLabel"], previous["terminalLabel"])
         self.assertEqual((second_kind, second_id), ("review-offers", THIRD))
         self.assertEqual(
             [(offer["id"], offer["terminalLabel"]) for offer in second_lookup],
-            [(offer["id"], offer["terminalLabel"]) for offer in reversed(first_lookup)],
+            [(previous["id"], previous["terminalLabel"]), (latest["id"], latest["terminalLabel"])],
         )
 
     def test_pair_during_a_popup_refresh_still_validates_the_chosen_offer(self):

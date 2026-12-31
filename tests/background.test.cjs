@@ -2123,19 +2123,23 @@ test("when the second offer is prepared, Firefox requests its commit without lin
   const accepted = firefox.acceptSuggestion(files.id, popup.actionToken, secondOffer.id)
   await setImmediate()
   const { id } = connection.sent.at(-1)
+  const beforePreparation = connection.sent.slice(beforePair)
   connection.receive.emit("review-prepared", id)
   await setImmediate()
-  const beforeCommit = linkIds(firefox, files.id)
+  const afterPreparation = connection.sent.slice(beforePair)
+  const linksBeforeCommit = linkIds(firefox, files.id)
   connection.receive.emit("review-committed", id)
-  await accepted
+  const didPair = await accepted
 
   // Assert
-  assert.deepEqual(beforeCommit, [])
-  assert.deepEqual(connection.sent.slice(beforePair), [
+  assert.deepEqual(beforePreparation, [{ type: "accept-review", id, offer: secondOffer.id }])
+  assert.deepEqual(afterPreparation, [
     { type: "accept-review", id, offer: secondOffer.id },
     { type: "commit-review", id },
-    { type: "finish-review", id },
   ])
+  assert.deepEqual(linksBeforeCommit, [])
+  assert.equal(didPair, true)
+  assert.deepEqual(connection.sent.slice(beforePair + afterPreparation.length), [{ type: "finish-review", id }])
 })
 
 async function completeSuggestion(firefox, tabId, popup, offer) {
@@ -2190,7 +2194,7 @@ test("when a terminal is paired elsewhere, its suggestion shows only the public 
   ])
 })
 
-test("when a tab navigates after accepting a shared terminal, its new link and prior pause survive", async () => {
+test("when a tab navigates after accepting a shared terminal, its direct links survive", async () => {
   // Arrange
   const overview = prTab(1, firstPr)
   const otherTab = prTab(2, nonPr)
@@ -2209,7 +2213,28 @@ test("when a tab navigates after accepting a shared terminal, its new link and p
   // Assert
   assert.equal(accepted, true)
   assert.deepEqual(linkIds(firefox, overview.id), [original, existing])
-  assert.equal(firefox.getPopupState(overview.id).links[0].manual.isPaused, true)
+})
+
+test("when a tab navigates after accepting a shared terminal, its prior manual link stays paused", async () => {
+  // Arrange
+  const overview = prTab(1, firstPr)
+  const otherTab = prTab(2, nonPr)
+  const firefox = await openFirefox([overview, otherTab])
+  const original = await firefox.pair(overview.id)
+  await firefox.toggleLink(overview.id, original, { enabled: false })
+  const existing = await firefox.pair(otherTab.id)
+  await firefox.setSuggestionsEnabled(true)
+  const offer = { ...firstOffer, existing }
+  const popup = await openSuggestedPullRequest(firefox, overview.id, [offer])
+  const { accepted } = await completeSuggestion(firefox, overview.id, popup, offer)
+
+  // Act
+  firefox.navigate(overview.id, "https://example.org/")
+
+  // Assert
+  assert.equal(accepted, true)
+  const priorLink = firefox.getPopupState(overview.id).links.find(({ id }) => id === original)
+  assert.equal(priorLink.manual.isPaused, true)
 })
 
 test("when a suggested terminal is unpaired here, its link on the other tab survives", async () => {
@@ -2224,15 +2249,20 @@ test("when a suggested terminal is unpaired here, its link on the other tab surv
   const offer = { ...firstOffer, existing }
   const popup = await openSuggestedPullRequest(firefox, overview.id, [offer])
   const { accepted } = await completeSuggestion(firefox, overview.id, popup, offer)
+  const [connection] = firefox.connections
+  const beforeUnpair = connection.sent.length
 
   // Act
   const removed = await firefox.unpair(overview.id, existing)
+  await setImmediate()
 
   // Assert
   assert.equal(accepted, true)
   assert.equal(removed, true)
   assert.deepEqual(linkIds(firefox, overview.id), [original])
   assert.deepEqual(linkIds(firefox, otherTab.id), [existing])
+  const forgotten = connection.sent.slice(beforeUnpair).filter(({ type }) => type === "forget")
+  assert.deepEqual(forgotten, [])
 })
 
 test("when a suggestion upgrades a one-way link, the original tab can select that same terminal", async () => {
@@ -2888,7 +2918,7 @@ async function openLegacyReview() {
     previousVersion: "0.14.0",
   })
   const [connection] = firefox.connections
-  return { firefox, connection, terminal, overview, pausedFiles, commit, changedReview, replaced, unmarked }
+  return { firefox, connection, terminal, overview, pausedFiles, commit, changedReview, replaced, unmarked, tabs, tabValues }
 }
 
 async function restoreLegacyReview() {
@@ -2996,6 +3026,45 @@ test("when another update follows an unpair, only the remaining direct links are
     [pausedFiles.id, [terminal]],
     [commit.id, [terminal]],
   ])
+})
+
+async function reopenImportedReview(review) {
+  const updated = await reopenFirefoxAfterUpdate(review.firefox, review.tabs, review.tabValues)
+  const [connection] = updated.connections
+  connection.receive.emit("restored", review.terminal, { reverse: true, reviewGroup: true })
+  await setImmediate()
+  return updated
+}
+
+test("when a second update restores a paused review tab, the imported link remains paused", async () => {
+  // Arrange
+  const review = await restoreLegacyReview()
+  const { firefox, overview, pausedFiles, terminal } = review
+  await firefox.unpair(overview.id, terminal)
+
+  // Act
+  const updated = await reopenImportedReview(review)
+
+  // Assert
+  assert.deepEqual(linkIds(updated, pausedFiles.id), [terminal])
+  assert.equal(updated.getPopupState(pausedFiles.id).links[0].manual.isPaused, true)
+})
+
+test("when a commit tab leaves its review after a second update, the imported link ends", async () => {
+  // Arrange
+  const review = await restoreLegacyReview()
+  const { firefox, overview, commit, terminal } = review
+  await firefox.unpair(overview.id, terminal)
+  const updated = await reopenImportedReview(review)
+  const beforeNavigation = linkIds(updated, commit.id)
+
+  // Act
+  updated.navigate(commit.id, secondPr)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(beforeNavigation, [terminal])
+  assert.deepEqual(linkIds(updated, commit.id), [])
 })
 
 test("when a tab leaves the imported review, its old shared link stops following it", async () => {
