@@ -299,7 +299,9 @@ async function changePopupState(button, operation, feedback, failureMessage) {
   setText(feedback, "")
 
   try {
-    if (await operation(popupState) === false) setText(feedback, failureMessage)
+    if (await operation(popupState) === false) {
+      setText(feedback, failureMessage)
+    }
   } catch {
     setText(feedback, failureMessage)
   } finally {

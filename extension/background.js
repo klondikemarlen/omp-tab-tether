@@ -341,7 +341,9 @@ function detachTab(tabId) {
     cancelTerminalSelection(trackedTab)
     trackedTab.isDetached = true
     trackedTab.revision += 1
-    if (pending?.target === trackedTab) cancelPending()
+    if (pending?.target === trackedTab) {
+      cancelPending()
+    }
     resetToolbar(tabId)
   }
 }
@@ -354,7 +356,9 @@ function removeTab(tabId) {
     trackedTab.isDetached = true
     trackedTabs.delete(tabId)
     cancelTerminalSelection(trackedTab)
-    if (pending?.target === trackedTab) cancelPending()
+    if (pending?.target === trackedTab) {
+      cancelPending()
+    }
     terminalLinks.removeTabLinks(trackedTab)
   }
   if (disabledTabs.delete(tabId)) saveTethers()
@@ -918,8 +922,9 @@ async function finishPairing(request, existing) {
   }
 
   clearPending()
+  const terminalId = existing?.id ?? id
   terminalLinks.pairTab(target, pairingOrder, {
-    id: existing?.id ?? id,
+    id: terminalId,
     reverseReady: request.reverseReady,
   })
   saveTethers()

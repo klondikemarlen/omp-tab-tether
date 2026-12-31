@@ -83,7 +83,9 @@
 
     *linkedTerminals(target, { includePaused = false } = {}) {
       for (const link of this.#tabEdges.get(target).values()) {
-        if (includePaused || !link.isPaused) yield link.terminal
+        if (includePaused || !link.isPaused) {
+          yield link.terminal
+        }
       }
     }
 
@@ -193,10 +195,11 @@
 
     #registerTerminal(id, reverseReady, label) {
       const number = ++this.#terminalNumber
+      const displayLabel = label ?? `Terminal ${number}`
       const terminal = {
         id,
         reverseReady,
-        label: label ?? `Terminal ${number}`,
+        label: displayLabel,
         savedLabel: label,
       }
       this.#targetsByTerminal.set(terminal, new Set())
