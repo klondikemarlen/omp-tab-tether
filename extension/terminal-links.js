@@ -60,7 +60,9 @@
         this.#targetsByTerminal.get(terminal).add(target)
         newestOrder = Math.max(newestOrder, state.firefoxSelectionOrder, state.terminalSelectionOrder)
       }
-      for (const link of record.manualLinks) restore(link)
+      for (const link of record.manualLinks) {
+        restore(link)
+      }
 
       // Before 0.15 a shared link covered every matching view. Import only
       // marked, still-matching tabs; an existing direct edge takes precedence.
@@ -68,11 +70,12 @@
         for (const { id, order } of legacyGroup.links) {
           if (links.has(id)) continue
 
+          const isPaused = record.pausedNaturalLinks.includes(id)
           restore({
             id,
             reviewKey: target.reviewKey,
             requiresReviewProof: true,
-            isPaused: record.pausedNaturalLinks.includes(id),
+            isPaused,
             firefoxSelectionOrder: record.naturalViewOrder,
             terminalSelectionOrder: order,
           })
@@ -91,10 +94,11 @@
 
     *linkSnapshots(target) {
       for (const { terminal, isPaused } of this.#tabEdges.get(target).values()) {
+        const manual = Object.freeze({ isPaused })
         yield Object.freeze({
           id: terminal.id,
           label: terminal.label,
-          manual: Object.freeze({ isPaused }),
+          manual,
         })
       }
     }

@@ -309,16 +309,18 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
 
   const key = reviewKey(tab, pullRequest)
   if (!target) {
+    const tabId = tab.id
+    const viewId = ++viewSequence
     target = {
-      tabId: tab.id,
-      viewId: ++viewSequence,
+      tabId,
+      viewId,
       revision: 0,
       didExpire: false,
       pullRequest,
       reviewKey: key,
     }
     terminalLinks.trackTab(target)
-    trackedTabs.set(tab.id, target)
+    trackedTabs.set(tabId, target)
   } else if (target.reviewKey !== key) {
     target.revision += 1
     target.pullRequest = pullRequest

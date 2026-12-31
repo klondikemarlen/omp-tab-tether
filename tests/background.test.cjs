@@ -2878,28 +2878,34 @@ async function reopenFirefoxAfterUpdate(original, tabs, tabValues) {
 function legacyGroupUpdateFixture({ groupTabIds, commitTabId, pausedTabIds = [], directTabIds = [] }) {
   const terminal = "legacy-terminal"
   const updateId = "update-from-0.14.0"
-  const tabs = groupTabIds.map((tabId) => ({
-    tabId,
-    marker: `legacy-tab-${tabId}`,
-    groupIndex: 0,
-    isDisabled: false,
-    returningGroupIndexes: [],
-    commitSha: tabId === commitTabId ? commitSha : undefined,
-    manualLinks: directTabIds.includes(tabId) ? [
-      {
+  const tabValues = new Map()
+  const tabs = groupTabIds.map((tabId) => {
+    const marker = `legacy-tab-${tabId}`
+    const savedCommit = tabId === commitTabId ? commitSha : undefined
+    const manualLinks = []
+    if (directTabIds.includes(tabId)) {
+      manualLinks.push({
         id: terminal,
         isPaused: false,
         firefoxSelectionOrder: 2,
         terminalSelectionOrder: 3,
-      },
-    ] : [],
-    pausedNaturalLinks: pausedTabIds.includes(tabId) ? [terminal] : [],
-    naturalViewOrder: 0,
-  }))
-  const tabValues = new Map(tabs.map(({ tabId, marker }) => [
-    tabId,
-    new Map([["liveTetherTab", marker]]),
-  ]))
+      })
+    }
+    const pausedNaturalLinks = pausedTabIds.includes(tabId) ? [terminal] : []
+    tabValues.set(tabId, new Map([["liveTetherTab", marker]]))
+
+    return {
+      tabId,
+      marker,
+      groupIndex: 0,
+      isDisabled: false,
+      returningGroupIndexes: [],
+      commitSha: savedCommit,
+      manualLinks,
+      pausedNaturalLinks,
+      naturalViewOrder: 0,
+    }
+  })
   const storage = {
     liveTethersV1: {
       tabs,
@@ -2933,9 +2939,11 @@ async function openLegacyReview(tabs, { storage, tabValues }) {
 }
 
 async function restoreLegacyReview(members, { commitTabId, pausedTabIds } = {}) {
-  const tabs = [prTab(1, nonPr), ...members]
+  const idle = prTab(1, nonPr)
+  const tabs = [idle, ...members]
+  const groupTabIds = members.map((tab) => tab.id)
   const { storage, tabValues, terminal } = legacyGroupUpdateFixture({
-    groupTabIds: members.map((tab) => tab.id),
+    groupTabIds,
     commitTabId,
     pausedTabIds,
   })
