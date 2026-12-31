@@ -1,72 +1,67 @@
 "use strict"
 
 const refreshIntervalMs = 500
+const actionablePairingStates = new Set(["busy", "linkedAndBusy", "unavailable", "expired", "legacyGroup"])
+const pairingHeading = document.getElementById("pairing-heading")
 const pairingStatus = document.getElementById("pairing-status")
-const pairButton = document.getElementById("pair")
-const reviewSuggestionButton = document.getElementById("review-suggestion")
-const issueCheck = document.getElementById("issue-check")
-const issueSuggestionButton = document.getElementById("issue-suggestion")
-const picker = document.getElementById("picker")
-const pickerStatus = document.getElementById("picker-status")
-const cancelButton = document.getElementById("cancel")
-const resumeTabButton = document.getElementById("resume-tab")
-const restoreHint = document.getElementById("restore-hint")
 const pairingFeedback = document.getElementById("pairing-feedback")
 const partners = document.getElementById("partners")
 const emptyPartners = document.getElementById("empty")
-const terminalRows = new Map()
-const naturalSwitch = document.getElementById("natural")
-const naturalState = document.getElementById("natural-state")
-const naturalFeedback = document.getElementById("natural-pairing-feedback")
+const resumeTabButton = document.getElementById("resume-tab")
+const pairButton = document.getElementById("pair")
+const picker = document.getElementById("picker")
+const pickerStatus = document.getElementById("picker-status")
+const cancelButton = document.getElementById("cancel")
+const suggestionsPanel = document.getElementById("suggestions-panel")
+const suggestionsHeading = document.getElementById("suggestions-heading")
+const suggestionsHint = document.getElementById("suggestions-hint")
+const suggestions = document.getElementById("suggestions")
+const suggestionsSwitch = document.getElementById("suggestions-toggle")
+const suggestionsState = document.getElementById("suggestions-state")
+const suggestionsFeedback = document.getElementById("suggestions-feedback")
+const debugPanel = document.getElementById("debug-panel")
+const debugHeading = document.getElementById("debug-heading")
 const debugSwitch = document.getElementById("debug")
 const debugState = document.getElementById("debug-state")
 const debugEvents = document.getElementById("debug-events")
 const debugLog = document.getElementById("debug-log")
 const copyLog = document.getElementById("copy-log")
 const debugFeedback = document.getElementById("debug-feedback")
+const terminalRows = new Map()
+const suggestionRows = new Map()
 
 let backgroundPage
 let tabId
 let popupState = null
-let issueOffer = null
-let nextTerminalRowNumber = 0
 let isChangingState = false
 let refreshTimer
 let currentRefresh
 
 pairButton.addEventListener("click", handlePairingAction)
-reviewSuggestionButton.addEventListener("click", handleReviewSuggestion)
-issueSuggestionButton.addEventListener("click", handleIssueSuggestion)
 cancelButton.addEventListener("click", handlePairingAction)
 resumeTabButton.addEventListener("click", handleResumeTab)
-naturalSwitch.addEventListener("click", handleNaturalPairingAction)
-debugSwitch.addEventListener("click", handleDebugAction)
+suggestionsSwitch.addEventListener("click", handleSuggestionsToggle)
+debugSwitch.addEventListener("click", handleDebugToggle)
 copyLog.addEventListener("click", handleCopyLog)
 initializePopup()
 
 async function initializePopup() {
   const { version } = browser.runtime.getManifest()
   document.getElementById("version").textContent = `v${version}`
-
-  const { getMessage } = browser.i18n
-  setText(document.getElementById("natural-pairing-heading"), getMessage("naturalPairingHeading"))
-  setText(document.getElementById("natural-pairing-hint"), getMessage("naturalPairingHint"))
-  setText(document.getElementById("natural-pairing-privacy"), getMessage("naturalPairingPrivacy"))
-  setText(document.getElementById("manual-pairing-privacy"), getMessage("manualPairingPrivacy"))
-
   try {
-    const [tab] = await browser.tabs.query({
-      active: true,
-      currentWindow: true,
-    })
+    const [tab] = await browser.tabs.query({ active: true, currentWindow: true })
     if (tab?.incognito) {
       setText(pairingStatus, "Pairing isn’t available in private windows.")
-      document.getElementById("settings").hidden = true
+      return
+    }
+    if (!tab) {
+      renderPopupState(null)
       return
     }
 
-    tabId = tab?.id
+    tabId = tab.id
     backgroundPage = await browser.runtime.getBackgroundPage()
+    setText(suggestionsHeading, browser.i18n.getMessage("suggestionsHeading"))
     refreshPopup(tab)
   } catch {
     renderPopupState(null)
@@ -74,24 +69,22 @@ async function initializePopup() {
 }
 
 function refreshPopup(tab) {
-  currentRefresh = loadPopupState(tab).finally(() => {
-    if (!isChangingState) scheduleRefresh()
+  currentRefresh = readPopupState(tab).then(nextState => {
+    if (isChangingState) return
+
+    renderPopupState(nextState)
+    scheduleRefresh()
   })
 }
 
-async function loadPopupState(tab) {
-  let nextState = null
+async function readPopupState(tab) {
   try {
-    if (tab) {
-      nextState = await backgroundPage.refreshPopupTab(tab)
-    } else {
-      nextState = await backgroundPage.refreshPopupState(tabId)
-    }
-  } catch {
-    // The panel has no usable state until the background page responds.
-  }
+    if (tab) return await backgroundPage.refreshPopupTab(tab)
 
-  renderPopupState(nextState)
+    return await backgroundPage.refreshPopupState(tabId)
+  } catch {
+    return null
+  }
 }
 
 function scheduleRefresh() {
@@ -101,172 +94,148 @@ function scheduleRefresh() {
 function renderPopupState(nextState) {
   popupState = nextState
   renderPairingControls()
-  renderTerminalLinks(popupState?.links ?? [])
-  renderSwitch(naturalSwitch, naturalState, popupState?.naturalPairingEnabled)
-  renderSwitch(debugSwitch, debugState, popupState?.debugEnabled)
+  renderTerminalRows(popupState?.links ?? [], terminalRows, partners, createPairedRow, pairingHeading)
+  renderSuggestions()
   renderDebugLog()
   updateControlAvailability()
 }
 
 function renderPairingControls() {
   const focusedControl = document.activeElement
-  const action = popupState?.action
-  const isPicking = action === "cancel"
+  const isPicking = popupState?.action === "cancel"
   const canResumeTab = popupState?.canToggleTether && !popupState.tetherEnabled
+  let notice = ""
 
-  pairingStatus.hidden = isPicking
-  if (isPicking) {
-    setText(pickerStatus, popupState.status)
-  } else {
-    setText(pairingStatus, popupState?.status ?? "Couldn’t read Tab Tether status.")
+  if (!popupState || popupState.kind === "ineligible") {
+    notice = "Couldn’t check this tab. Reopen the popup to try again."
+  } else if (actionablePairingStates.has(popupState.kind)) {
+    notice = popupState.status
+  } else if (!isPicking && !popupState.canEditTethers && (popupState.links.length || canResumeTab)) {
+    notice = "Wait for saved pairings to finish loading."
   }
 
-  pairButton.hidden = action !== "pair" && action !== "add"
-  reviewSuggestionButton.hidden = !popupState?.reviewOffer
-  issueCheck.hidden = !popupState?.canCheckIssue
-  if (issueCheck.hidden || issueOffer?.actionToken !== popupState.actionToken) {
-    issueOffer = null
-  }
-  if (issueOffer) {
-    setText(issueSuggestionButton, `Pair issue with ${issueOffer.label}`)
-  } else {
-    setText(issueSuggestionButton, "Check for a linked PR")
-  }
+  setText(pairingStatus, notice)
+  setText(pickerStatus, isPicking ? popupState.status : "")
+  pairButton.hidden = !canStartPairing()
   picker.hidden = !isPicking
   resumeTabButton.hidden = !canResumeTab
-  restoreHint.hidden = !popupState || popupState.canEditTethers
-  emptyPartners.hidden = !popupState || popupState.links.length > 0 || (!action && !canResumeTab)
+  emptyPartners.hidden = !popupState || popupState.kind === "ineligible" || popupState.links.length > 0
 
-  if (
+  if (focusedControl === pairButton && isPicking) {
+    cancelButton.focus()
+  } else if (focusedControl === cancelButton && !isPicking && !pairButton.hidden) {
+    pairButton.focus()
+  } else if (
     (focusedControl === pairButton && pairButton.hidden) ||
-    (focusedControl === reviewSuggestionButton && reviewSuggestionButton.hidden) ||
-    (focusedControl === issueSuggestionButton && issueCheck.hidden) ||
     (focusedControl === cancelButton && picker.hidden) ||
     (focusedControl === resumeTabButton && resumeTabButton.hidden)
   ) {
-    focusPairingAction()
+    pairingHeading.focus()
   }
 }
 
-function focusPairingAction() {
-  if (!pairButton.hidden) {
-    pairButton.focus()
-  } else if (!picker.hidden) {
-    cancelButton.focus()
-  } else if (!resumeTabButton.hidden) {
-    resumeTabButton.focus()
-  } else {
-    pairingStatus.focus()
-  }
-}
+function renderTerminalRows(terminals, rows, list, createRow, fallbackFocus) {
+  const liveIds = new Set()
 
-function renderTerminalLinks(links) {
-  for (const link of links) {
-    let row = terminalRows.get(link.id)
+  // A refresh never reuses a button for a different terminal or moves an existing row.
+  for (const terminal of terminals) {
+    liveIds.add(terminal.id)
+    let row = rows.get(terminal.id)
     if (!row) {
-      row = createTerminalRow(link.id)
-      terminalRows.set(link.id, row)
+      row = createRow(terminal.id)
+      rows.set(terminal.id, row)
+      list.append(row.item)
     }
-    renderTerminalRow(row, link)
-  }
 
-  if (terminalRows.size > links.length) {
-    const liveIds = new Set(links.map(({ id }) => id))
-    for (const [id, { item }] of terminalRows) {
-      if (liveIds.has(id)) continue
-
-      if (item.contains(document.activeElement)) focusPairingAction()
-      item.remove()
-      terminalRows.delete(id)
+    setText(row.label, terminal.label)
+    setAttribute(row.button, "aria-label", `${row.button.textContent} ${terminal.label}`)
+    if (row.resumeButton) {
+      if (!terminal.manual?.isPaused && document.activeElement === row.resumeButton) fallbackFocus.focus()
+      row.resumeButton.hidden = !terminal.manual?.isPaused
+      setAttribute(row.resumeButton, "aria-label", `Resume pairing with ${terminal.label}`)
     }
   }
 
-  partners.hidden = links.length === 0
+  for (const [id, row] of rows) {
+    if (liveIds.has(id)) continue
+
+    if (row.item.contains(document.activeElement)) fallbackFocus.focus()
+    row.item.remove()
+    rows.delete(id)
+  }
+
+  list.hidden = rows.size === 0
 }
 
-function createTerminalRow(id) {
+function createTerminalRow(buttonText, buttonClass, onClick) {
   const item = document.createElement("li")
-  const description = document.createElement("div")
   const label = document.createElement("span")
-  const scope = document.createElement("small")
-  nextTerminalRowNumber += 1
-  scope.id = `unpair-scope-${nextTerminalRowNumber}`
-  scope.textContent = "Unpairing also affects other views of this PR."
-  const paused = document.createElement("small")
-  paused.textContent = "A pairing is paused for this tab."
-  description.append(label, scope, paused)
-
+  label.className = "terminal-name"
   const actions = document.createElement("div")
   actions.className = "row-actions"
+  const button = document.createElement("button")
+  button.type = "button"
+  button.className = buttonClass
+  button.textContent = buttonText
+  button.addEventListener("click", () => onClick(button))
+  actions.append(button)
+  item.append(label, actions)
+  return { item, label, actions, button }
+}
+
+function createPairedRow(terminalId) {
+  const row = createTerminalRow("Unpair", "unpair", button => handleRemoveTerminalLink(terminalId, button))
   const resumeButton = document.createElement("button")
   resumeButton.type = "button"
   resumeButton.className = "resume-pairing"
   resumeButton.textContent = "Resume"
-  resumeButton.addEventListener("click", () => handleResumeTerminal(id))
-
-  const unpairButton = document.createElement("button")
-  unpairButton.type = "button"
-  unpairButton.className = "unpair"
-  unpairButton.textContent = "Unpair"
-  unpairButton.addEventListener("click", () => handleRemoveTerminalLink(id))
-
-  actions.append(resumeButton, unpairButton)
-  item.append(description, actions)
-  partners.append(item)
-  return {
-    item,
-    label,
-    scope,
-    paused,
-    resumeButton,
-    unpairButton,
-    pausedKind: null,
-  }
+  resumeButton.addEventListener("click", () => handleResumeTerminal(terminalId, resumeButton))
+  row.actions.prepend(resumeButton)
+  row.resumeButton = resumeButton
+  return row
 }
 
-function renderTerminalRow(row, { label, manual, natural }) {
-  setText(row.label, label)
-  setAttribute(row.unpairButton, "aria-label", `Unpair ${label}`)
-  row.scope.hidden = !natural
-  if (natural) {
-    setAttribute(row.unpairButton, "aria-describedby", row.scope.id)
-  } else {
-    row.unpairButton.removeAttribute("aria-describedby")
+function createSuggestionRow(offerId) {
+  return createTerminalRow("Pair", "pair-suggestion", button => handleSuggestion(offerId, button))
+}
+
+function renderSuggestions() {
+  const isEnabled = popupState?.suggestionsEnabled === true
+  const needsHelperUpdate = isEnabled && popupState.suggestionsAvailable === false
+  const offers = isEnabled && !needsHelperUpdate ? popupState.suggestions : []
+  const isUnavailable = !popupState || popupState.kind === "ineligible"
+  let hintMessage = "suggestionsOffHint"
+  if (needsHelperUpdate) {
+    hintMessage = "suggestionsUpdateHint"
+  } else if (isEnabled) {
+    hintMessage = "suggestionsEmptyHint"
   }
 
-  row.pausedKind = null
-  if (manual?.isPaused) {
-    row.pausedKind = "manual"
-  } else if (natural?.isPaused) {
-    row.pausedKind = "natural"
-  }
-
-  row.paused.hidden = !row.pausedKind
-  if (row.pausedKind) {
-    setAttribute(row.resumeButton, "aria-label", `Resume ${row.pausedKind} pairing with ${label} for this tab`)
-  } else if (document.activeElement === row.resumeButton) {
-    row.unpairButton.focus()
-  }
-  row.resumeButton.hidden = !row.pausedKind
+  renderTerminalRows(offers, suggestionRows, suggestions, createSuggestionRow, suggestionsHeading)
+  renderSwitch(suggestionsSwitch, suggestionsState, isEnabled)
+  suggestionsHint.hidden = offers.length > 0
+  if (!suggestionsHint.hidden) setText(suggestionsHint, browser.i18n.getMessage(hintMessage))
+  if (isUnavailable && suggestionsPanel.contains(document.activeElement)) pairingHeading.focus()
+  suggestionsPanel.hidden = isUnavailable
 }
 
 function renderSwitch(button, label, isEnabled) {
-  let message = "settingUnavailable"
-  if (isEnabled === true) {
-    message = "settingOn"
-  } else if (isEnabled === false) {
-    message = "settingOff"
-  }
-
+  const message = isEnabled ? "settingOn" : "settingOff"
   setText(label, browser.i18n.getMessage(message))
-  setAttribute(button, "aria-checked", String(isEnabled === true))
+  setAttribute(button, "aria-checked", String(isEnabled))
 }
 
 function renderDebugLog() {
-  if (!popupState?.debugEnabled && debugEvents.contains(document.activeElement)) {
-    debugSwitch.focus()
+  const isUnavailable = !popupState || popupState.kind === "ineligible"
+  if (isUnavailable && debugPanel.contains(document.activeElement)) {
+    pairingHeading.focus()
+  } else if (!popupState?.debugEnabled && debugEvents.contains(document.activeElement)) {
+    debugHeading.focus()
   }
+
+  debugPanel.hidden = isUnavailable
   debugEvents.hidden = !popupState?.debugEnabled
+  renderSwitch(debugSwitch, debugState, popupState?.debugEnabled === true)
 
   const log = popupState?.debugLog ?? ""
   if (debugLog.textContent === log) return
@@ -279,19 +248,26 @@ function renderDebugLog() {
 function updateControlAvailability() {
   const canUseControls = Boolean(popupState) && !isChangingState
   const canEditTethers = canUseControls && popupState.canEditTethers
-  setAttribute(pairButton, "aria-disabled", String(!canUseControls))
-  setAttribute(reviewSuggestionButton, "aria-disabled", String(!canUseControls || !popupState?.reviewOffer))
-  setAttribute(issueSuggestionButton, "aria-disabled", String(!canUseControls || !popupState?.canCheckIssue))
-  setAttribute(cancelButton, "aria-disabled", String(!canUseControls))
-  setAttribute(resumeTabButton, "aria-disabled", String(!canEditTethers))
-  setAttribute(naturalSwitch, "aria-disabled", String(!canUseControls))
-  setAttribute(debugSwitch, "aria-disabled", String(!canUseControls))
-  setAttribute(copyLog, "aria-disabled", String(!canUseControls || !popupState.debugLog))
+  const canPairSuggestion = canEditTethers && canStartPairing()
+  setControlEnabled(pairButton, canUseControls)
+  setControlEnabled(cancelButton, canUseControls)
+  setControlEnabled(resumeTabButton, canEditTethers)
+  setControlEnabled(suggestionsSwitch, canUseControls)
+  setControlEnabled(debugSwitch, canUseControls)
+  setControlEnabled(copyLog, canUseControls && Boolean(popupState.debugLog))
 
-  for (const { resumeButton, unpairButton } of terminalRows.values()) {
-    setAttribute(resumeButton, "aria-disabled", String(!canEditTethers))
-    setAttribute(unpairButton, "aria-disabled", String(!canEditTethers))
+  for (const { button, resumeButton } of terminalRows.values()) {
+    setControlEnabled(button, canEditTethers)
+    setControlEnabled(resumeButton, canEditTethers)
   }
+
+  for (const { button } of suggestionRows.values()) {
+    setControlEnabled(button, canPairSuggestion)
+  }
+}
+
+function canStartPairing() {
+  return popupState?.action === "pair" || popupState?.action === "add"
 }
 
 function setText(element, text) {
@@ -302,142 +278,93 @@ function setAttribute(element, name, value) {
   if (element.getAttribute(name) !== value) element.setAttribute(name, value)
 }
 
-async function changePopupState(operation, feedback, failureMessage, unappliedMessage = failureMessage) {
+function setControlEnabled(button, isEnabled) {
+  setAttribute(button, "aria-disabled", String(!isEnabled))
+}
+
+async function changePopupState(button, operation, feedback, failureMessage) {
+  if (!popupState || !button.isConnected || button.getAttribute("aria-disabled") === "true") return
+
   isChangingState = true
   window.clearTimeout(refreshTimer)
   updateControlAvailability()
   setText(feedback, "")
 
   try {
-    if (await operation() === false) setText(feedback, unappliedMessage)
+    if (await operation(popupState) === false) setText(feedback, failureMessage)
   } catch {
     setText(feedback, failureMessage)
   } finally {
     await currentRefresh
-    await loadPopupState()
+    const nextState = await readPopupState()
     isChangingState = false
-    updateControlAvailability()
+    renderPopupState(nextState)
     scheduleRefresh()
   }
 }
 
-function handleReviewSuggestion() {
-  if (isChangingState || !popupState?.reviewOffer) return
-
-  const { actionToken, reviewOffer } = popupState
+function handlePairingAction(event) {
   return changePopupState(
-    () => backgroundPage.acceptReviewSuggestion(tabId, actionToken, reviewOffer),
+    event.currentTarget,
+    ({ action, actionToken }) => backgroundPage.runPairingAction(tabId, action, actionToken),
     pairingFeedback,
-    "The suggested terminal no longer matches. Try again or pair a tab manually.",
+    "Couldn’t change pairing. Check this tab and try again.",
   )
 }
 
-function handleIssueSuggestion() {
-  if (isChangingState || !popupState?.canCheckIssue) {
-    return
-  }
-
-  if (issueOffer) {
-    const offer = issueOffer
-    issueOffer = null
-    return changePopupState(
-      () => backgroundPage.acceptIssueSuggestion(tabId, offer),
-      pairingFeedback,
-      "The suggested pairing changed. Check again or pair a tab manually.",
-    )
-  }
-
-  const { actionToken } = popupState
+function handleSuggestion(offerId, button) {
   return changePopupState(
-    async () => {
-      issueOffer = await backgroundPage.checkIssueSuggestion(tabId, actionToken)
-      return Boolean(issueOffer)
-    },
-    pairingFeedback,
-    "Couldn’t verify a single paired PR. Reload the issue or pair a tab manually.",
+    button,
+    ({ actionToken }) => backgroundPage.acceptSuggestion(tabId, actionToken, offerId),
+    suggestionsFeedback,
+    "That terminal could not be paired. Choose a current suggestion or pair a tab manually.",
   )
 }
 
-function handlePairingAction() {
-  if (isChangingState || !popupState?.action) return
-
-  const { action, actionToken } = popupState
+function handleRemoveTerminalLink(terminalId, button) {
   return changePopupState(
-    () => backgroundPage.runPairingAction(tabId, action, actionToken),
+    button,
+    ({ actionToken }) => backgroundPage.removeTerminalLink(tabId, terminalId, actionToken),
     pairingFeedback,
-    "Couldn’t change pairing. Try again.",
-    "Pairing status changed. Check this tab and try again.",
+    "Couldn’t confirm unpairing. Check the terminal list and try again if needed.",
   )
 }
 
-function handleRemoveTerminalLink(terminalId) {
-  if (isChangingState || !popupState?.canEditTethers) return
-
-  const { actionToken } = popupState
+function handleResumeTerminal(terminalId, button) {
   return changePopupState(
-    () => backgroundPage.removeTerminalLink(tabId, terminalId, actionToken),
-    pairingFeedback,
-    "Couldn’t unpair the terminal. Try again.",
-    "Couldn’t confirm the change was saved. Check the terminal list.",
-  )
-}
-
-function handleResumeTerminal(terminalId) {
-  if (isChangingState || !popupState?.canEditTethers) return
-
-  const kind = terminalRows.get(terminalId)?.pausedKind
-  if (!kind) return
-
-  const { actionToken } = popupState
-  return changePopupState(
-    () => backgroundPage.setTerminalLinkEnabled(tabId, terminalId, actionToken, {
+    button,
+    ({ actionToken }) => backgroundPage.setTerminalLinkEnabled(tabId, terminalId, actionToken, {
       enabled: true,
-      kind,
+      kind: "manual",
     }),
     pairingFeedback,
-    "Couldn’t resume the pairing. Try again.",
-    "Couldn’t confirm the change was saved. Check the terminal list.",
+    "Couldn’t resume the pairing. Check the terminal list and try again if needed.",
   )
 }
 
 function handleResumeTab() {
-  if (isChangingState || !popupState?.canEditTethers || !popupState.canToggleTether || popupState.tetherEnabled) return
-
-  const { actionToken } = popupState
   return changePopupState(
-    () => backgroundPage.setTetherEnabled(tabId, true, actionToken),
+    resumeTabButton,
+    ({ actionToken }) => backgroundPage.setTetherEnabled(tabId, true, actionToken),
     pairingFeedback,
     "Couldn’t resume this tab. Try again.",
-    "Couldn’t confirm the change was saved. Check this tab’s status.",
   )
 }
 
-function handleNaturalPairingAction() {
-  if (isChangingState || !popupState) return
-
-  const { getMessage } = browser.i18n
-  const isEnabling = !popupState.naturalPairingEnabled
+function handleSuggestionsToggle() {
   return changePopupState(
-    () => {
-      if (!isEnabling) return backgroundPage.setNaturalPairingEnabled(false)
-
-      // Firefox requires the permission request to start in this user gesture.
-      const permissionRequest = browser.permissions.request(backgroundPage.naturalPairingPermission)
-      return backgroundPage.setNaturalPairingEnabled(true, permissionRequest)
-    },
-    naturalFeedback,
-    getMessage("naturalPairingSaveError"),
-    getMessage("naturalPairingPermissionDenied"),
+    suggestionsSwitch,
+    ({ suggestionsEnabled }) => backgroundPage.setSuggestionsEnabled(!suggestionsEnabled),
+    suggestionsFeedback,
+    browser.i18n.getMessage("suggestionsSaveError"),
   )
 }
 
-function handleDebugAction() {
-  if (isChangingState || !popupState) return
-
-  const wasDebugEnabled = popupState.debugEnabled
+function handleDebugToggle() {
   return changePopupState(
-    () => {
-      if (wasDebugEnabled) return backgroundPage.disableDebugLogging()
+    debugSwitch,
+    ({ debugEnabled }) => {
+      if (debugEnabled) return backgroundPage.disableDebugLogging()
 
       return backgroundPage.enableDebugLogging()
     },
@@ -447,7 +374,7 @@ function handleDebugAction() {
 }
 
 async function handleCopyLog() {
-  if (isChangingState || !popupState?.debugLog) return
+  if (copyLog.getAttribute("aria-disabled") === "true") return
 
   try {
     await navigator.clipboard.writeText(popupState.debugLog)

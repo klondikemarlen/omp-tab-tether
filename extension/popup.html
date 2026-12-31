@@ -15,45 +15,40 @@
 
     <main>
       <section class="pairing" aria-labelledby="pairing-heading">
-        <h1 id="pairing-heading">Paired with this tab</h1>
-        <p id="pairing-status" class="hint" role="status" tabindex="-1">Checking this tab…</p>
+        <h1 id="pairing-heading" tabindex="-1">Paired with this tab</h1>
         <ul id="partners" class="terminal-list" aria-labelledby="pairing-heading" hidden></ul>
-        <p id="empty" class="hint" hidden>No tabs paired yet.</p>
-        <p id="restore-hint" class="hint" hidden>Unpairing and resuming are unavailable while Tab Tether checks saved pairings.</p>
+        <p id="empty" class="hint" hidden>No terminals paired.</p>
         <button id="resume-tab" type="button" hidden>Resume this tab</button>
-        <button id="review-suggestion" type="button" hidden>Pair this PR with this terminal?</button>
-        <div id="issue-check" hidden>
-          <p id="issue-hint" class="hint">Look for a paired PR that closes this issue. The check reads this page’s data only in Firefox.</p>
-          <button id="issue-suggestion" type="button" aria-describedby="issue-hint">Check for a linked PR</button>
-        </div>
+      </section>
+
+      <div class="manual-pairing">
+        <p id="pairing-status" class="hint" role="status"></p>
+        <p id="pairing-feedback" class="feedback" role="status"></p>
         <button id="pair" class="primary" type="button" hidden>Pair a tab…</button>
         <div id="picker" hidden>
           <p id="picker-status" role="status"></p>
-          <p id="picker-hint" class="hint">Tern requires the optional Tab Tether plugin. It’s OK if this popup closes.</p>
-          <button id="cancel" type="button" aria-describedby="picker-status picker-hint">Cancel</button>
+          <button id="cancel" type="button" aria-describedby="picker-status">Cancel</button>
         </div>
-        <p id="pairing-feedback" class="feedback" role="status"></p>
-      </section>
+      </div>
 
-      <div id="settings" class="settings">
-        <div id="natural-pairing-panel" class="setting">
+      <div class="settings">
+        <div id="suggestions-panel" class="setting" hidden>
           <details>
-            <summary id="natural-pairing-heading"></summary>
-            <p id="natural-pairing-hint" class="hint"></p>
-            <p id="natural-pairing-privacy" class="hint"></p>
-            <p id="manual-pairing-privacy" class="hint"></p>
+            <summary id="suggestions-heading"></summary>
+            <p id="suggestions-hint" class="hint" hidden></p>
+            <ul id="suggestions" class="terminal-list" aria-labelledby="suggestions-heading" hidden></ul>
           </details>
-          <button id="natural" class="switch" type="button" role="switch" aria-labelledby="natural-pairing-heading" aria-checked="false" aria-disabled="true">
-            <span id="natural-state" aria-hidden="true">Checking…</span>
+          <button id="suggestions-toggle" class="switch" type="button" role="switch" aria-labelledby="suggestions-heading" aria-checked="false" aria-disabled="true">
+            <span id="suggestions-state" aria-hidden="true">Off</span>
             <span class="switch-track" aria-hidden="true"></span>
           </button>
-          <p id="natural-pairing-feedback" class="feedback" role="status"></p>
+          <p id="suggestions-feedback" class="feedback" role="status"></p>
         </div>
 
-        <div id="debug-panel" class="setting">
+        <div id="debug-panel" class="setting" hidden>
           <details>
             <summary id="debug-heading">Debug logging</summary>
-            <p class="hint">Keeps the latest 50 events, including focus changes, in memory while Firefox is running. Uses temporary tab labels, not URLs, titles, paths, raw errors, page or terminal content, or keystrokes. Nothing is sent. Turning logging off clears the log.</p>
+            <p class="hint">Events stay in memory and don’t include URLs or content. Turning logging off clears the log.</p>
             <div id="debug-events" hidden>
               <h2 id="debug-log-heading">Recent events (UTC)</h2>
               <pre id="debug-log" tabindex="0" aria-labelledby="debug-log-heading"></pre>
@@ -61,7 +56,7 @@
             </div>
           </details>
           <button id="debug" class="switch" type="button" role="switch" aria-labelledby="debug-heading" aria-checked="false" aria-disabled="true">
-            <span id="debug-state" aria-hidden="true">Checking…</span>
+            <span id="debug-state" aria-hidden="true">Off</span>
             <span class="switch-track" aria-hidden="true"></span>
           </button>
           <p id="debug-feedback" class="feedback" role="status"></p>
