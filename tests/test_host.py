@@ -1386,7 +1386,7 @@ class LocalEvidenceTests(unittest.TestCase):
         mocks.enter_context(patch("host.tab_tether.write_event", side_effect=self.record_event))
         mocks.enter_context(patch("host.tab_tether.discovery.snapshot_registrations", side_effect=self.snapshot))
         mocks.enter_context(patch("host.tab_tether.discovery.inspect_checkout_matches", side_effect=self.match_local_heads))
-        self.lookup_claims = mocks.enter_context(patch(
+        self.matching_review_claims_mock = mocks.enter_context(patch(
             "host.tab_tether.discovery.matching_review_claims",
             side_effect=self.match_review_claims,
         ))
@@ -1530,9 +1530,7 @@ class LocalEvidenceTests(unittest.TestCase):
     def lookup_suggestions(self, request_id=FIRST):
         self.host.handle_command("suggest-review", request_id, PULL_REQUEST)
         self.finish_worker()
-        kind, response_id, offers = self.events[-1]
-        self.assertEqual((kind, response_id), ("review-offers", request_id))
-        return offers
+        return self.events[-1]
 
     def restore_legacy_pair(self):
         self.accessibility.selection.return_value = FOCUSED
@@ -1569,7 +1567,7 @@ class LocalEvidenceTests(unittest.TestCase):
             self.see_focus()
 
         self.assertFalse(self.host.pairings.bound)
-        self.lookup_claims.assert_not_called()
+        self.matching_review_claims_mock.assert_not_called()
         self.ptyxis.select.assert_not_called()
 
     def test_focus_debug_reports_monitor_failure_instead_of_claiming_focus_is_ready(self):
@@ -1602,7 +1600,7 @@ class LocalEvidenceTests(unittest.TestCase):
         self.assertEqual(self.events[4][3], shell_tab)
         self.assertNotEqual(omp_tab, shell_tab)
         self.assertEqual(self.host.pairings.bound, {})
-        self.lookup_claims.assert_not_called()
+        self.matching_review_claims_mock.assert_not_called()
 
     def test_focus_debug_identifies_an_accessibility_focus_without_a_matching_gtk_notification(self):
         self.observe_passively()
@@ -1638,8 +1636,8 @@ class LocalEvidenceTests(unittest.TestCase):
         self.see_focus()
         self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
 
-        self.assertEqual(self.lookup_suggestions(), [])
-        self.lookup_claims.assert_not_called()
+        self.assertEqual(self.lookup_suggestions(), ("review-offers", FIRST, []))
+        self.matching_review_claims_mock.assert_not_called()
         self.assertFalse(self.host.pairings.bound)
 
     def test_lists_exact_matches_and_chooses_only_the_second_without_switching(self):
@@ -1649,7 +1647,8 @@ class LocalEvidenceTests(unittest.TestCase):
         self.see_focus()
         self.see_focus(OTHER_FOCUSED, PTYXIS_B, instance=OTHER_OMP_INSTANCE, pid=701)
 
-        latest, previous = self.lookup_suggestions()
+        kind, request_id, (latest, previous) = self.lookup_suggestions()
+        self.assertEqual((kind, request_id), ("review-offers", FIRST))
         self.assertRegex(latest["label"], r"^Ptyxis · [0-9a-f]{6} · last focused$")
         self.assertRegex(previous["label"], r"^Ptyxis · [0-9a-f]{6} · previous$")
         self.assertNotEqual(latest["terminalLabel"], previous["terminalLabel"])
@@ -1668,7 +1667,7 @@ class LocalEvidenceTests(unittest.TestCase):
         self.assertEqual(self.host.pairings.bound, {
             TERMINAL: Pairing(SECOND, FRAME, TERMINAL, ReverseTarget(OWNER, PTYXIS_A)),
         })
-        self.lookup_claims.assert_called_with(PULL_REQUEST, (OMP_INSTANCE,))
+        self.matching_review_claims_mock.assert_called_with(PULL_REQUEST, (OMP_INSTANCE,))
         self.ptyxis.select.assert_not_called()
 
     def test_repeat_lookup_keeps_opaque_ids_when_verified_focus_order_changes(self):
@@ -1677,11 +1676,13 @@ class LocalEvidenceTests(unittest.TestCase):
         self.review_claims[(OTHER_OMP_INSTANCE, PULL_REQUEST)] = OTHER_REVISION
         self.see_focus()
         self.see_focus(OTHER_FOCUSED, PTYXIS_B, instance=OTHER_OMP_INSTANCE, pid=701)
-        first_lookup = self.lookup_suggestions()
+        first_kind, first_id, first_lookup = self.lookup_suggestions()
         self.see_focus()
 
-        second_lookup = self.lookup_suggestions(THIRD)
+        second_kind, second_id, second_lookup = self.lookup_suggestions(THIRD)
 
+        self.assertEqual((first_kind, first_id), ("review-offers", FIRST))
+        self.assertEqual((second_kind, second_id), ("review-offers", THIRD))
         self.assertEqual(
             [(offer["id"], offer["terminalLabel"]) for offer in second_lookup],
             [(offer["id"], offer["terminalLabel"]) for offer in reversed(first_lookup)],
@@ -1691,7 +1692,7 @@ class LocalEvidenceTests(unittest.TestCase):
         self.enable_suggestions()
         self.see_focus()
         self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
-        offer, = self.lookup_suggestions()
+        _, _, (offer,) = self.lookup_suggestions()
         self.host.handle_command("suggest-review", THIRD, PULL_REQUEST)
         finish_refresh = self.complete_evidence()
         self.events.clear()
@@ -1707,7 +1708,7 @@ class LocalEvidenceTests(unittest.TestCase):
         self.enable_suggestions()
         self.see_focus()
         self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
-        offer, = self.lookup_suggestions()
+        _, _, (offer,) = self.lookup_suggestions()
         self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = OTHER_REVISION
 
         self.host.handle_command("accept-review", SECOND, offer["id"])
@@ -1720,13 +1721,13 @@ class LocalEvidenceTests(unittest.TestCase):
         self.enable_suggestions()
         self.see_focus()
         self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
-        offer, = self.lookup_suggestions()
+        _, _, (offer,) = self.lookup_suggestions()
         self.host.handle_command("accept-review", SECOND, offer["id"])
         self.finish_worker()
-        self.assertEqual(self.events[-1], ("review-prepared", SECOND))
+        return self.events[-1]
 
     def test_review_commit_rechecks_the_prepared_claim(self):
-        self.prepare_suggestion_for_commit()
+        self.assertEqual(self.prepare_suggestion_for_commit(), ("review-prepared", SECOND))
         self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = OTHER_REVISION
 
         self.host.handle_command("commit-review", SECOND)
@@ -1736,7 +1737,7 @@ class LocalEvidenceTests(unittest.TestCase):
         self.assertFalse(self.host.pairings.bound)
 
     def test_review_commit_refuses_a_removed_terminal_even_if_its_omp_claim_is_live(self):
-        self.prepare_suggestion_for_commit()
+        self.assertEqual(self.prepare_suggestion_for_commit(), ("review-prepared", SECOND))
         self.host.terminal_removed(TERMINAL)
 
         self.host.handle_command("commit-review", SECOND)
@@ -1746,7 +1747,7 @@ class LocalEvidenceTests(unittest.TestCase):
         self.assertFalse(self.host.pairings.bound)
 
     def test_review_commit_rechecks_the_exact_accessibility_endpoint(self):
-        self.prepare_suggestion_for_commit()
+        self.assertEqual(self.prepare_suggestion_for_commit(), ("review-prepared", SECOND))
         self.accessibility.confirms_endpoint.return_value = False
 
         self.host.handle_command("commit-review", SECOND)
@@ -1761,7 +1762,8 @@ class LocalEvidenceTests(unittest.TestCase):
         self.host.pairings.restore(manual)
         self.see_focus()
         self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
-        offer, = self.lookup_suggestions(SECOND)
+        kind, request_id, (offer,) = self.lookup_suggestions(SECOND)
+        self.assertEqual((kind, request_id), ("review-offers", SECOND))
         self.assertEqual(offer["existing"], FIRST)
 
         self.host.handle_command("accept-review", THIRD, offer["id"])
@@ -1781,7 +1783,7 @@ class LocalEvidenceTests(unittest.TestCase):
         self.host.pairings.restore(Pairing(SECOND, FRAME, TERMINAL, ReverseTarget(OWNER, PTYXIS_A)))
         self.see_focus()
         self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
-        offer, = self.lookup_suggestions()
+        _, _, (offer,) = self.lookup_suggestions()
         self.host.handle_command("suggest-review", THIRD, PULL_REQUEST)
         apply_offers = self.complete_evidence()
         self.events.clear()

@@ -2055,10 +2055,12 @@ test("when debug logging is switched off, late focus events are ignored and stan
 const firstOffer = {
   id: "00000000-0000-4000-8000-000000000021",
   label: "Ptyxis · aabbcc · last focused",
+  terminalLabel: "Ptyxis · aabbcc",
 }
 const secondOffer = {
   id: "00000000-0000-4000-8000-000000000022",
   label: "Ptyxis · 112233 · previous",
+  terminalLabel: "Ptyxis · 112233",
 }
 
 function listedSuggestions(state) {
@@ -2087,7 +2089,10 @@ test("when the second suggestion is chosen, only that terminal and the current t
   const popup = await openSuggestedPullRequest(firefox, files.id, [firstOffer, secondOffer])
 
   assert.equal(popup.suggestionsEnabled, true)
-  assert.deepEqual(listedSuggestions(popup), [firstOffer, secondOffer])
+  assert.deepEqual(listedSuggestions(popup), [
+    { id: firstOffer.id, label: "Ptyxis · aabbcc · last focused" },
+    { id: secondOffer.id, label: "Ptyxis · 112233 · previous" },
+  ])
   const [observe, observeReviews, query] = connection.sent
   assert.equal(observe.type, "observe")
   assert.deepEqual(observeReviews, {
@@ -2127,6 +2132,7 @@ test("when the second suggestion is chosen, only that terminal and the current t
     id: pairing.id,
   })
   assert.deepEqual(linkIds(firefox, files.id), [pairing.id])
+  assert.equal(firefox.getPopupState(files.id).links[0].label, "Ptyxis · 112233")
   assert.deepEqual(linkIds(firefox, overview.id), [])
   assert.equal(firefox.focusedWindowId, files.windowId)
   assert.equal(files.active, true)
@@ -2148,7 +2154,9 @@ test("when the suggested terminal is already paired elsewhere, adding it preserv
   const popup = await openSuggestedPullRequest(firefox, overview.id, [
     { ...firstOffer, existing },
   ])
-  assert.deepEqual(listedSuggestions(popup), [firstOffer])
+  assert.deepEqual(listedSuggestions(popup), [
+    { id: firstOffer.id, label: "Ptyxis · aabbcc · last focused" },
+  ])
 
   // Act
   const accepted = firefox.acceptSuggestion(overview.id, popup.actionToken, firstOffer.id)
