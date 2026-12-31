@@ -1520,6 +1520,7 @@ test("when PR commits open in the background, the terminal still brings back the
   connection.receive.emit("reverse-ready", terminal)
   firefox.openTab(commit, opener.id)
   await setImmediate()
+  const commitLinksBeforeSelection = linkIds(firefox, commit.id)
 
   // Act
   firefox.selectTab(unrelated.id)
@@ -1527,6 +1528,7 @@ test("when PR commits open in the background, the terminal still brings back the
   await setImmediate()
 
   // Assert
+  assert.deepEqual(commitLinksBeforeSelection, [terminal])
   assert.deepEqual(firefox.activations, [[opener.id, activateWithoutNavigating]])
 })
 
