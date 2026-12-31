@@ -2932,22 +2932,18 @@ async function openLegacyReview(tabs, { storage, tabValues }) {
   })
 }
 
-async function restoreLegacyReview() {
-  const idle = prTab(1, nonPr)
-  const overview = prTab(2, firstPr)
-  const pausedFiles = prTab(3, `${firstPr}/files`)
-  const commit = prTab(4, `https://github.com/owner/project/commit/${commitSha}`)
-  const tabs = [idle, overview, pausedFiles, commit]
+async function restoreLegacyReview(members, { commitTabId, pausedTabIds } = {}) {
+  const tabs = [prTab(1, nonPr), ...members]
   const { storage, tabValues, terminal } = legacyGroupUpdateFixture({
-    groupTabIds: [overview.id, pausedFiles.id, commit.id],
-    commitTabId: commit.id,
-    pausedTabIds: [pausedFiles.id],
+    groupTabIds: members.map((tab) => tab.id),
+    commitTabId,
+    pausedTabIds,
   })
   const firefox = await openLegacyReview(tabs, { storage, tabValues })
   const [connection] = firefox.connections
   connection.receive.emit("restored", terminal, { reverse: true, reviewGroup: true })
   await setImmediate()
-  return { firefox, connection, terminal, overview, pausedFiles, commit, tabs, tabValues }
+  return { firefox, connection, terminal, tabs, tabValues }
 }
 
 test("when a 0.14 shared link awaits native proof, its marked tab remains unpaired", async () => {
@@ -3001,7 +2997,8 @@ test("when a 0.14 shared link is verified, only matching marked tabs receive dir
 
 test("when a restored tab opens another view of its PR, the new tab inherits no link", async () => {
   // Arrange
-  const { firefox, connection, overview, terminal } = await restoreLegacyReview()
+  const overview = prTab(2, firstPr)
+  const { firefox, connection, terminal } = await restoreLegacyReview([overview])
   const newFiles = prTab(8, `${firstPr}/files`)
 
   // Act
@@ -3018,7 +3015,8 @@ test("when a restored tab opens another view of its PR, the new tab inherits no 
 
 test("when a restored tab navigates within its PR, selecting it still follows the terminal", async () => {
   // Arrange
-  const { firefox, connection, overview, terminal } = await restoreLegacyReview()
+  const overview = prTab(2, firstPr)
+  const { firefox, connection, terminal } = await restoreLegacyReview([overview])
   firefox.navigate(overview.id, `${firstPr}/changes`)
 
   // Act
@@ -3032,24 +3030,38 @@ test("when a restored tab navigates within its PR, selecting it still follows th
 
 test("when an imported tab is unpaired, the other imported links stay intact", async () => {
   // Arrange
-  const { firefox, overview, commit, terminal } = await restoreLegacyReview()
+  const overview = prTab(2, firstPr)
+  const pausedFiles = prTab(3, `${firstPr}/files`)
+  const commit = prTab(4, `https://github.com/owner/project/commit/${commitSha}`)
+  const { firefox, connection, terminal } = await restoreLegacyReview([overview, pausedFiles, commit], {
+    commitTabId: commit.id,
+    pausedTabIds: [pausedFiles.id],
+  })
   firefox.navigate(overview.id, `${firstPr}/changes`)
   firefox.selectTab(overview.id)
   await setImmediate()
 
   // Act
+  const beforeUnpair = connection.sent.length
   const removed = await firefox.unpair(overview.id, terminal)
 
   // Assert
   assert.equal(removed, true)
   assert.deepEqual(linkIds(firefox, overview.id), [])
   assert.deepEqual(linkIds(firefox, commit.id), [terminal])
+  assert.deepEqual(connection.sent.slice(beforeUnpair).filter(({ type }) => type === "forget"), [])
   assert.deepEqual(firefox.requests, [])
 })
 
 test("when another update follows an unpair, only the remaining direct links are saved", async () => {
   // Arrange
-  const { firefox, overview, pausedFiles, commit, terminal } = await restoreLegacyReview()
+  const overview = prTab(2, firstPr)
+  const pausedFiles = prTab(3, `${firstPr}/files`)
+  const commit = prTab(4, `https://github.com/owner/project/commit/${commitSha}`)
+  const { firefox, terminal } = await restoreLegacyReview([overview, pausedFiles, commit], {
+    commitTabId: commit.id,
+    pausedTabIds: [pausedFiles.id],
+  })
   await firefox.unpair(overview.id, terminal)
 
   // Act
@@ -3077,8 +3089,14 @@ async function reopenImportedReview(review) {
 
 test("when a second update restores a paused review tab, the imported link remains paused", async () => {
   // Arrange
-  const review = await restoreLegacyReview()
-  const { firefox, overview, pausedFiles, terminal } = review
+  const overview = prTab(2, firstPr)
+  const pausedFiles = prTab(3, `${firstPr}/files`)
+  const commit = prTab(4, `https://github.com/owner/project/commit/${commitSha}`)
+  const review = await restoreLegacyReview([overview, pausedFiles, commit], {
+    commitTabId: commit.id,
+    pausedTabIds: [pausedFiles.id],
+  })
+  const { firefox, terminal } = review
   await firefox.unpair(overview.id, terminal)
 
   // Act
@@ -3091,8 +3109,14 @@ test("when a second update restores a paused review tab, the imported link remai
 
 test("when a commit tab leaves its review after a second update, the imported link ends", async () => {
   // Arrange
-  const review = await restoreLegacyReview()
-  const { firefox, overview, commit, terminal } = review
+  const overview = prTab(2, firstPr)
+  const pausedFiles = prTab(3, `${firstPr}/files`)
+  const commit = prTab(4, `https://github.com/owner/project/commit/${commitSha}`)
+  const review = await restoreLegacyReview([overview, pausedFiles, commit], {
+    commitTabId: commit.id,
+    pausedTabIds: [pausedFiles.id],
+  })
+  const { firefox, terminal } = review
   await firefox.unpair(overview.id, terminal)
   const updated = await reopenImportedReview(review)
   const beforeNavigation = linkIds(updated, commit.id)
