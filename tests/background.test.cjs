@@ -1449,13 +1449,12 @@ test("when a blank tab finishes an undisclosed page first, loading a PR commit l
   assert.deepEqual(linkIds(firefox, commit.id), [])
 })
 
-test("when several commits open at once from the paired PR, each has its own direct link without a GitHub lookup", async () => {
+test("when several commits open at once from the paired PR, each has its own direct link", async () => {
   // Arrange
   const opener = prTab(1, firstPr)
-  const commits = [
-    prTab(2, `${firstPr}/commits/${firstHeadSha}`),
-    prTab(3, `${firstPr}/commits/${secondHeadSha}`),
-  ]
+  const firstCommit = prTab(2, `${firstPr}/commits/${firstHeadSha}`)
+  const secondCommit = prTab(3, `${firstPr}/commits/${secondHeadSha}`)
+  const commits = [firstCommit, secondCommit]
   const firefox = await openFirefox([opener])
   const terminal = await firefox.pair(opener.id)
   await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
@@ -1468,7 +1467,45 @@ test("when several commits open at once from the paired PR, each has its own dir
 
   // Assert
   assert.deepEqual(commits.map(({ id }) => linkIds(firefox, id)), [[terminal], [terminal]])
+})
+
+test("when selecting an inherited commit, Firefox needs no GitHub lookup", async () => {
+  // Arrange
+  const opener = prTab(1, firstPr)
+  const commit = prTab(2, `${firstPr}/commits/${firstHeadSha}`)
+  const firefox = await openFirefox([opener])
+  const terminal = await firefox.pair(opener.id)
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+
+  // Act
+  firefox.openTab(commit, opener.id)
+  await setImmediate()
+  firefox.selectTab(commit.id)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(linkIds(firefox, commit.id), [terminal])
   assert.deepEqual(firefox.requests, [])
+})
+
+test("when a background commit inherits a link, Firefox sends no terminal selection", async () => {
+  // Arrange
+  const opener = prTab(1, firstPr)
+  const commit = prTab(2, `${firstPr}/commits/${firstHeadSha}`)
+  const firefox = await openFirefox([opener])
+  const terminal = await firefox.pair(opener.id)
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  const [connection] = firefox.connections
+  connection.receive.emit("reverse-ready", terminal)
+  const beforeOpening = connection.sent.length
+
+  // Act
+  firefox.openTab(commit, opener.id)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(linkIds(firefox, commit.id), [terminal])
+  assert.deepEqual(connection.sent.slice(beforeOpening), [])
 })
 
 test("when PR commits open in the background, the terminal still brings back the opener", async () => {
@@ -1481,18 +1518,16 @@ test("when PR commits open in the background, the terminal still brings back the
   await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
   const [connection] = firefox.connections
   connection.receive.emit("reverse-ready", terminal)
-  const beforeOpening = connection.sent.length
-
-  // Act
   firefox.openTab(commit, opener.id)
   await setImmediate()
+
+  // Act
   firefox.selectTab(unrelated.id)
   connection.chooseTerminal(terminal)
   await setImmediate()
 
   // Assert
   assert.deepEqual(firefox.activations, [[opener.id, activateWithoutNavigating]])
-  assert.deepEqual(connection.sent.slice(beforeOpening), [])
 })
 
 test("when an inherited commit link is unpaired, reloading leaves it unpaired and keeps its siblings", async () => {
@@ -1534,15 +1569,27 @@ test("when a commit leaves its PR, only its inherited link is dropped", async ()
   await setImmediate()
 
   // Assert
-  assert.deepEqual({
-    beforeNavigation,
-    opener: linkIds(firefox, opener.id),
-    commit: linkIds(firefox, commit.id),
-  }, {
-    beforeNavigation: [inheritedTerminal, manualTerminal],
-    opener: [inheritedTerminal],
-    commit: [manualTerminal],
-  })
+  assert.deepEqual(beforeNavigation, [inheritedTerminal, manualTerminal])
+  assert.deepEqual(linkIds(firefox, commit.id), [manualTerminal])
+})
+
+test("when an inherited commit leaves its PR, the opener keeps its own link", async () => {
+  // Arrange
+  const opener = prTab(1, firstPr)
+  const commit = prTab(2, `${firstPr}/commits/${firstHeadSha}`)
+  const firefox = await openFirefox([opener])
+  const terminal = await firefox.pair(opener.id)
+  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+  firefox.openTab(commit, opener.id)
+  await setImmediate()
+  const inherited = linkIds(firefox, commit.id)
+
+  // Act
+  firefox.navigate(commit.id, secondPr)
+
+  // Assert
+  assert.deepEqual(inherited, [terminal])
+  assert.deepEqual(linkIds(firefox, opener.id), [terminal])
 })
 
 test("when Natural pairing is off, a commit does not inherit its opener's direct link", async () => {
@@ -1560,51 +1607,53 @@ test("when Natural pairing is off, a commit does not inherit its opener's direct
   assert.deepEqual(linkIds(firefox, commit.id), [])
 })
 
-test("when a PR commit does not come from the exact linked opener on that PR, it stays unpaired", async () => {
-  // Arrange
-  const opener = prTab(1, firstPr)
-  const unpairedOpener = prTab(2, firstPr)
-  const commitUrl = `${firstPr}/commits/${firstHeadSha}`
-  const noOpener = prTab(3, commitUrl)
-  const wrongOpener = prTab(4, commitUrl)
-  const otherPrCommit = prTab(5, `${secondPr}/commits/${firstHeadSha}`)
-  const firefox = await openFirefox([opener, unpairedOpener])
-  await firefox.pair(opener.id)
-  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+for (const { reason, openerId, pullRequest } of [
+  { reason: "without an opener", openerId: undefined, pullRequest: firstPr },
+  { reason: "from an unpaired copy of the same PR", openerId: 2, pullRequest: firstPr },
+  { reason: "from a paired tab on a different PR", openerId: 1, pullRequest: secondPr },
+]) {
+  test(`when a commit opens ${reason}, it stays unpaired`, async () => {
+    // Arrange
+    const paired = prTab(1, firstPr)
+    const unpaired = prTab(2, firstPr)
+    const commit = prTab(3, `${pullRequest}/commits/${firstHeadSha}`)
+    const firefox = await openFirefox([paired, unpaired])
+    await firefox.pair(paired.id)
+    await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
 
-  // Act
-  firefox.openTab(noOpener)
-  firefox.openTab(wrongOpener, unpairedOpener.id)
-  firefox.openTab(otherPrCommit, opener.id)
-  await setImmediate()
+    // Act
+    firefox.openTab(commit, openerId)
+    await setImmediate()
 
-  // Assert
-  assert.deepEqual([noOpener, wrongOpener, otherPrCommit].map(({ id }) => linkIds(firefox, id)), [[], [], []])
-})
+    // Assert
+    assert.deepEqual(linkIds(firefox, commit.id), [])
+  })
+}
 
-test("when a PR commit opens outside its linked opener's Firefox context, it stays unpaired", async () => {
-  // Arrange
-  const opener = prTab(1, firstPr)
-  const commitUrl = `${firstPr}/commits/${firstHeadSha}`
-  const otherWindow = prTab(2, commitUrl, 20)
-  const otherContainer = prTab(3, commitUrl)
-  otherContainer.cookieStoreId = "firefox-container-2"
-  const privateTab = prTab(4, commitUrl, 30)
-  privateTab.cookieStoreId = "firefox-private"
-  privateTab.incognito = true
-  const firefox = await openFirefox([opener])
-  await firefox.pair(opener.id)
-  await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
+for (const { reason, windowId, cookieStoreId, incognito } of [
+  { reason: "another window", windowId: 20, cookieStoreId: "firefox-default", incognito: false },
+  { reason: "another container", windowId: 10, cookieStoreId: "firefox-container-2", incognito: false },
+  { reason: "a private window", windowId: 30, cookieStoreId: "firefox-private", incognito: true },
+]) {
+  test(`when a PR commit opens in ${reason}, it stays unpaired`, async () => {
+    // Arrange
+    const opener = prTab(1, firstPr, 10)
+    opener.cookieStoreId = "firefox-default"
+    const commit = prTab(2, `${firstPr}/commits/${firstHeadSha}`, windowId)
+    commit.cookieStoreId = cookieStoreId
+    commit.incognito = incognito
+    const firefox = await openFirefox([opener])
+    await firefox.pair(opener.id)
+    await firefox.setNaturalPairingEnabled(true, Promise.resolve(true))
 
-  // Act
-  for (const commit of [otherWindow, otherContainer, privateTab]) {
+    // Act
     firefox.openTab(commit, opener.id)
-  }
-  await setImmediate()
+    await setImmediate()
 
-  // Assert
-  assert.deepEqual([otherWindow, otherContainer, privateTab].map(({ id }) => linkIds(firefox, id)), [[], [], []])
-})
+    // Assert
+    assert.deepEqual(linkIds(firefox, commit.id), [])
+  })
+}
 
 test("when a PR commit's opener has two enabled direct links, it stays unpaired", async () => {
   // Arrange
@@ -1663,8 +1712,9 @@ test("when the opener's tab tether is disabled, a new PR commit stays unpaired",
 test("when a commit's opener only has a learned PR link, the commit does not get a direct link", async () => {
   // Arrange
   const opener = prTab(1, firstPr)
+  const unrelatedTab = prTab(2, nonPr)
   const commit = prTab(3, `${firstPr}/commits/${firstHeadSha}`)
-  const firefox = await openFirefox([opener, prTab(2, nonPr)], {
+  const firefox = await openFirefox([opener, unrelatedTab], {
     fetchPullRequest: () => publicPullRequestResponse("owner/project"),
   })
   const terminal = await firefox.learn(opener.id)
@@ -1681,8 +1731,9 @@ test("when a commit's opener only has a learned PR link, the commit does not get
 test("when the user has opted the PR out of natural discovery, a direct link does not carry over to commits", async () => {
   // Arrange
   const opener = prTab(1, firstPr)
+  const unrelatedTab = prTab(2, nonPr)
   const commit = prTab(3, `${firstPr}/commits/${firstHeadSha}`)
-  const firefox = await openFirefox([opener, prTab(2, nonPr)], {
+  const firefox = await openFirefox([opener, unrelatedTab], {
     fetchPullRequest: () => publicPullRequestResponse("owner/project"),
   })
   const learnedTerminal = await firefox.learn(opener.id)
@@ -4504,15 +4555,39 @@ test("when Firefox updates, only a commit still on the paired PR keeps its inher
     reverse: true,
   })
   await setImmediate()
-  const restored = linkIds(updated, commit.id)
-  updated.navigate(commit.id, nonPr)
 
   // Assert
   assert.deepEqual(beforeUpdate, [terminal])
-  assert.deepEqual(restored, [terminal])
+  assert.deepEqual(linkIds(updated, commit.id), [terminal])
   assert.deepEqual(linkIds(updated, replacement.id), [])
+})
+
+test("when a restored commit leaves its PR, Firefox drops the inherited link", async () => {
+  // Arrange
+  const tabValues = new Map()
+  const opener = prTab(1, firstPr)
+  const commit = prTab(2, `${firstPr}/commits/${firstHeadSha}`)
+  const original = await openFirefox([opener], {
+    tabValues,
+  })
+  const terminal = await original.pair(opener.id)
+  await original.setNaturalPairingEnabled(true, Promise.resolve(true))
+  original.openTab(commit, opener.id)
+  await setImmediate()
+  const updated = await reopenFirefoxAfterUpdate(original, [opener, commit], tabValues)
+  const [connection] = updated.connections
+  connection.receive.emit("restored", terminal, {
+    reverse: true,
+  })
+  await setImmediate()
+  const restored = linkIds(updated, commit.id)
+
+  // Act
+  updated.navigate(commit.id, nonPr)
+
+  // Assert
+  assert.deepEqual(restored, [terminal])
   assert.deepEqual(linkIds(updated, commit.id), [])
-  assert.deepEqual(linkIds(updated, opener.id), [terminal])
 })
 
 test("when an update restores verified learned links, Firefox does not fetch PR metadata again", async () => {
