@@ -150,7 +150,9 @@ function renderTerminalRows(terminals, rows, list, createRow, fallbackFocus) {
     setText(row.label, terminal.label)
     setAttribute(row.button, "aria-label", `${row.button.textContent} ${terminal.label}`)
     if (row.resumeButton) {
-      if (!terminal.manual?.isPaused && document.activeElement === row.resumeButton) fallbackFocus.focus()
+      if (!terminal.manual?.isPaused && document.activeElement === row.resumeButton) {
+        fallbackFocus.focus()
+      }
       row.resumeButton.hidden = !terminal.manual?.isPaused
       setAttribute(row.resumeButton, "aria-label", `Resume pairing with ${terminal.label}`)
     }
@@ -159,7 +161,9 @@ function renderTerminalRows(terminals, rows, list, createRow, fallbackFocus) {
   for (const [id, row] of rows) {
     if (liveIds.has(id)) continue
 
-    if (row.item.contains(document.activeElement)) fallbackFocus.focus()
+    if (row.item.contains(document.activeElement)) {
+      fallbackFocus.focus()
+    }
     row.item.remove()
     rows.delete(id)
   }
@@ -214,8 +218,12 @@ function renderSuggestions() {
   renderTerminalRows(offers, suggestionRows, suggestions, createSuggestionRow, suggestionsHeading)
   renderSwitch(suggestionsSwitch, suggestionsState, isEnabled)
   suggestionsHint.hidden = offers.length > 0
-  if (!suggestionsHint.hidden) setText(suggestionsHint, browser.i18n.getMessage(hintMessage))
-  if (isUnavailable && suggestionsPanel.contains(document.activeElement)) pairingHeading.focus()
+  if (!suggestionsHint.hidden) {
+    setText(suggestionsHint, browser.i18n.getMessage(hintMessage))
+  }
+  if (isUnavailable && suggestionsPanel.contains(document.activeElement)) {
+    pairingHeading.focus()
+  }
   suggestionsPanel.hidden = isUnavailable
 }
 

@@ -112,10 +112,20 @@
       this.#tabEdges.get(target).get(terminal.id).terminalSelectionOrder = order
     }
 
-    pairTab(target, order, { id, reverseReady, existing, label }) {
-      const terminal = existing ?? this.#registerTerminal(id, Boolean(reverseReady), label)
+    markReverseReady(terminal) {
+      terminal.reverseReady = true
+    }
+
+    pairTab(target, order, { id, reverseReady, label }) {
+      let terminal = this.findTerminal(id)
+      if (!terminal) {
+        terminal = this.#registerTerminal(id, Boolean(reverseReady), label)
+      } else if (reverseReady) {
+        this.markReverseReady(terminal)
+      }
+
       const links = this.#tabEdges.get(target)
-      if (links.has(terminal.id)) return
+      if (links.has(terminal.id)) return terminal
 
       links.set(terminal.id, {
         terminal,
@@ -126,6 +136,7 @@
       terminal.targets.add(target)
       target.revision += 1
       this.recordDebugEvent("Tab paired with a terminal.")
+      return terminal
     }
 
     setLinkEnabled(target, id, { enabled, kind = "manual" }) {

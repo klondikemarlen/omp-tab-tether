@@ -143,18 +143,13 @@ const reviewSuggestions = new globalThis.ReviewSuggestions({
   adopt(target, id, offer) {
     selectionVersion += 1
     pendingBrowserRestore = null
-    const existing = terminalLinks.findTerminal(offer.existing)
-    if (existing) {
-      existing.reverseReady = true
-    }
-    terminalLinks.pairTab(target, ++selectionOrder, {
-      id,
+    const terminal = terminalLinks.pairTab(target, ++selectionOrder, {
+      id: offer.existing ?? id,
       reverseReady: true,
-      existing,
       label: offer.terminalLabel,
     })
     saveTethers()
-    renderToolbar(target)
+    renderTerminalToolbars(terminal)
   },
 })
 
@@ -877,10 +872,8 @@ function handleHostMessage(message) {
     terminalSelectionTarget = null
     showPairedTab(terminal)
   } else if (type === "reverse-ready") {
-    terminal.reverseReady = true
-    for (const target of terminal.targets) {
-      if (!target.isDetached) renderToolbar(target)
-    }
+    terminalLinks.markReverseReady(terminal)
+    renderTerminalToolbars(terminal)
   } else if (type === "forgotten") {
     terminalLinks.removeTerminal(terminal)
   } else if (type === "natural-forgotten") {
@@ -888,6 +881,14 @@ function handleHostMessage(message) {
     terminalLinks.removeReviewLinks(terminal)
     if (target && !terminalSelectionTarget) {
       retryTerminalSelection(target)
+    }
+  }
+}
+
+function renderTerminalToolbars(terminal) {
+  for (const target of terminal.targets) {
+    if (!target.isDetached) {
+      renderToolbar(target)
     }
   }
 }
@@ -918,9 +919,8 @@ async function finishPairing(request, existing) {
 
   clearPending()
   terminalLinks.pairTab(target, pairingOrder, {
-    id,
+    id: existing?.id ?? id,
     reverseReady: request.reverseReady,
-    existing,
   })
   saveTethers()
   renderAllToolbars()
