@@ -2,13 +2,18 @@
 
 ## Unreleased
 
+## 0.15.0
+
+- Choose every pairing yourself. New PR, commit and issue tabs stay unpaired until you pair them. Normal add-on updates keep verified links on existing tabs.
+- [Suggestions](docs/linux-preview.md#choose-a-suggested-terminal) replaces Natural pairing. Turn it on to choose from matching local Ptyxis terminals, including for private PRs. No GitHub API permission or page reads are needed.
+
 ## 0.14.0
 
 - With Natural pairing on, [open commits from a manually paired PR](docs/linux-preview.md#pair-tabs-in-firefox) in new Firefox tabs. They follow the same terminal without interrupting your review.
 
 ## 0.13.0
 
-- [Check a GitHub issue for a linked PR](docs/linux-preview.md#pair-an-issue-with-its-closing-pr) and pair it with the same terminal without interrupting your review. The check runs in Firefox, including for private repositories.
+- Check a GitHub issue for a linked PR and pair it with the same terminal without interrupting your review. The check runs in Firefox, including for private repositories.
 
 ## 0.12.0
 
@@ -42,7 +47,7 @@
 
 ## 0.7.0
 
-- Natural pairing now uses Tab Tether’s own OMP plugin. Update the helper and Firefox add-on, [install or update the OMP plugin](docs/linux-preview.md#let-matching-tabs-pair-automatically), and start a fresh OMP session. Manual pairing still needs no OMP plugin.
+- Natural pairing now uses Tab Tether’s own OMP plugin. Update the helper and Firefox add-on, install or update the OMP plugin, and start a fresh OMP session. Manual pairing still needs no OMP plugin.
 - Enable debug logging in the Firefox panel to see recent pairing events without copying them out.
 
 ## 0.6.3
@@ -51,7 +56,7 @@
 
 ## 0.6.2
 
-- Start OMP on `main`, then switch the agent to a PR worktree. With the [OMP worktree integration](docs/linux-preview.md#let-matching-tabs-pair-automatically), natural pairing uses that checkout instead of the launch directory. This updates the Linux helper and adds an optional OMP plugin; the Firefox add-on is unchanged.
+- Start OMP on `main`, then switch the agent to a PR worktree. With the OMP worktree integration, natural pairing uses that checkout instead of the launch directory. This updates the Linux helper and adds an optional OMP plugin; the Firefox add-on is unchanged.
 
 ## 0.6.1
 

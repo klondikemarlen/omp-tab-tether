@@ -1,6 +1,6 @@
 # OMP Tab Tether
 
-Keep Firefox and your terminal on the same pull request without moving keyboard focus. Selecting a linked terminal can show its PR in Firefox. When the link supports both directions, selecting the PR can also show its terminal.
+Pair a Firefox tab with a Ptyxis tab or Tern pane. Selecting one can show the other without moving keyboard focus. You choose every pair.
 
 ## Get started with Ptyxis
 
@@ -10,16 +10,15 @@ You need desktop Firefox 142 or later and Ptyxis on the same Linux desktop. GNOM
 2. **Add Tab Tether to Firefox.** Open [OMP Tab Tether on Firefox Add-ons](https://addons.mozilla.org/firefox/addon/omp-tab-tether/). If the listing is unavailable, [load the temporary preview included with the helper](docs/linux-preview.md#pair-tabs-in-firefox). Snap and Flatpak Firefox need [an extra setup step](docs/linux-preview.md#install-the-companion-helper).
 3. **Pair your first terminal.** On a regular Firefox tab, choose **OMP Tab Tether → Pair a tab…**, then select the Ptyxis tab within 30 seconds. Reopen the popup to see your paired terminals.
 
-See the [Linux guide](docs/linux-preview.md) to install from source, link more terminals, or remove a link. In Ptyxis, you can also [set up natural pairing](docs/linux-preview.md#let-matching-tabs-pair-automatically) with Oh My Pi.
+See the [Linux guide](docs/linux-preview.md) to install from source, link more terminals, or remove a link. For GitHub pull requests, you can also [choose from suggested Ptyxis tabs](docs/linux-preview.md#choose-a-suggested-terminal) running Oh My Pi.
 
 ## Why Firefox asks for permissions
 
-Tab Tether uses these permissions to show the pull request or terminal you choose. It sends no data to the developer. Your tab-to-terminal links and local checkout information stay on your computer. Manual pairing makes no GitHub API requests.
+Tab Tether sends no data to the developer. Pairing and suggestions run locally, without GitHub API requests or page reads.
 
-- **`github.com` (required):** Tab Tether recognizes pull request URLs to select the right open tab. See [what stays in Firefox and what the helper receives](docs/linux-preview.md#what-crosses-the-boundary).
-- **`api.github.com` (optional):** If you enable natural pairing, Tab Tether sends GitHub the repository name and PR number without login credentials. The helper compares the public PR’s head repository, branch, and commit with your local checkout. Decline this permission to keep using manual pairing without API requests.
-- **Native messaging:** Firefox talks to the Linux helper to select an already open terminal. Neither component reads terminal output or keystrokes.
-- **Local storage:** Firefox remembers whether you enabled natural pairing. In 0.8.1, links last only until the add-on restarts. For later versions, see [which links survive an update](docs/linux-preview.md#pair-tabs-in-firefox).
+- **`github.com`:** Recognize PR URLs for optional suggestions and verify links from earlier versions. See [what the helper receives](docs/linux-preview.md#what-crosses-the-boundary).
+- **Native messaging:** Talk to the Linux helper to identify and select terminals.
+- **Sessions and storage:** Remember your Suggestions setting and [keep verified pairings during an add-on update](docs/linux-preview.md#pair-tabs-in-firefox).
 
 ## Project links
 
