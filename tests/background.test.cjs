@@ -2078,7 +2078,7 @@ async function openSuggestedPullRequest(firefox, tabId, offers) {
   return firefox.getPopupState(tabId)
 }
 
-test("when the second suggestion is chosen, only that terminal and the current tab are paired", async () => {
+test("when two terminals match the current PR, the popup lists both without pairing either", async () => {
   // Arrange
   const overview = prTab(1, firstPr)
   const files = prTab(2, `${firstPr}/files`)
@@ -2086,8 +2086,10 @@ test("when the second suggestion is chosen, only that terminal and the current t
   await firefox.setSuggestionsEnabled(true)
   const [connection] = firefox.connections
 
+  // Act
   const popup = await openSuggestedPullRequest(firefox, files.id, [firstOffer, secondOffer])
 
+  // Assert
   assert.equal(popup.suggestionsEnabled, true)
   assert.deepEqual(listedSuggestions(popup), [
     { id: firstOffer.id, label: "Ptyxis · aabbcc · last focused" },
@@ -2106,32 +2108,62 @@ test("when the second suggestion is chosen, only that terminal and the current t
   })
   assert.deepEqual(linkIds(firefox, overview.id), [])
   assert.deepEqual(linkIds(firefox, files.id), [])
+})
+
+test("when the second offer is prepared, Firefox requests its commit without linking early", async () => {
+  // Arrange
+  const files = prTab(1, `${firstPr}/files`)
+  const firefox = await openFirefox([files])
+  await firefox.setSuggestionsEnabled(true)
+  const [connection] = firefox.connections
+  const popup = await openSuggestedPullRequest(firefox, files.id, [firstOffer, secondOffer])
+  const beforePair = connection.sent.length
 
   // Act
   const accepted = firefox.acceptSuggestion(files.id, popup.actionToken, secondOffer.id)
   await setImmediate()
-  const pairing = connection.sent.at(-1)
-  assert.deepEqual(pairing, {
-    type: "accept-review",
-    id: pairing.id,
-    offer: secondOffer.id,
-  })
-  connection.receive.emit("review-prepared", pairing.id)
+  const { id } = connection.sent.at(-1)
+  connection.receive.emit("review-prepared", id)
   await setImmediate()
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "commit-review",
-    id: pairing.id,
-  })
-  assert.deepEqual(linkIds(firefox, files.id), [])
-  connection.receive.emit("review-committed", pairing.id)
+  const beforeCommit = linkIds(firefox, files.id)
+  connection.receive.emit("review-committed", id)
+  await accepted
 
   // Assert
-  assert.equal(await accepted, true)
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "finish-review",
-    id: pairing.id,
-  })
-  assert.deepEqual(linkIds(firefox, files.id), [pairing.id])
+  assert.deepEqual(beforeCommit, [])
+  assert.deepEqual(connection.sent.slice(beforePair), [
+    { type: "accept-review", id, offer: secondOffer.id },
+    { type: "commit-review", id },
+    { type: "finish-review", id },
+  ])
+})
+
+async function completeSuggestion(firefox, tabId, popup, offer) {
+  const [connection] = firefox.connections
+  const accepted = firefox.acceptSuggestion(tabId, popup.actionToken, offer.id)
+  await setImmediate()
+  const { id } = connection.sent.at(-1)
+  const details = offer.existing ? { existing: offer.existing } : {}
+  connection.receive.emit("review-prepared", id, details)
+  await setImmediate()
+  connection.receive.emit("review-committed", id, details)
+  return { id, accepted: await accepted }
+}
+
+test("when the second suggestion is accepted, only that terminal and the current tab pair without switching", async () => {
+  // Arrange
+  const overview = prTab(1, firstPr)
+  const files = prTab(2, `${firstPr}/files`)
+  const firefox = await openFirefox([overview, files])
+  await firefox.setSuggestionsEnabled(true)
+  const popup = await openSuggestedPullRequest(firefox, files.id, [firstOffer, secondOffer])
+
+  // Act
+  const { id, accepted } = await completeSuggestion(firefox, files.id, popup, secondOffer)
+
+  // Assert
+  assert.equal(accepted, true)
+  assert.deepEqual(linkIds(firefox, files.id), [id])
   assert.equal(firefox.getPopupState(files.id).links[0].label, "Ptyxis · 112233")
   assert.deepEqual(linkIds(firefox, overview.id), [])
   assert.equal(firefox.focusedWindowId, files.windowId)
@@ -2140,41 +2172,73 @@ test("when the second suggestion is chosen, only that terminal and the current t
   assert.deepEqual(firefox.requests, [])
 })
 
-test("when the suggested terminal is already paired elsewhere, adding it preserves both existing links", async () => {
-  // Arrange
+async function openSharedTerminalSuggestion(sourceOffer) {
   const overview = prTab(1, firstPr)
   const otherTab = prTab(2, nonPr)
   const firefox = await openFirefox([overview, otherTab])
   const original = await firefox.pair(overview.id)
   await firefox.toggleLink(overview.id, original, { enabled: false })
   const existing = await firefox.pair(otherTab.id)
-  const [connection] = firefox.connections
   await firefox.setSuggestionsEnabled(true)
+  const offer = { ...sourceOffer, existing }
+  const popup = await openSuggestedPullRequest(firefox, overview.id, [offer])
+  return { firefox, overview, otherTab, original, existing, popup, offer }
+}
 
-  const popup = await openSuggestedPullRequest(firefox, overview.id, [
-    { ...firstOffer, existing },
-  ])
+test("when a terminal is paired elsewhere, its suggestion shows only the public offer fields", async () => {
+  // Arrange
+  const { firefox, overview } = await openSharedTerminalSuggestion(firstOffer)
+
+  // Act
+  const popup = firefox.getPopupState(overview.id)
+
+  // Assert
   assert.deepEqual(listedSuggestions(popup), [
     { id: firstOffer.id, label: "Ptyxis · aabbcc · last focused" },
   ])
+})
+
+test("when a tab navigates after accepting a shared terminal, its new link and prior pause survive", async () => {
+  // Arrange
+  const { firefox, overview, original, existing, popup, offer } = await openSharedTerminalSuggestion(firstOffer)
+  const { accepted } = await completeSuggestion(firefox, overview.id, popup, offer)
 
   // Act
-  const accepted = firefox.acceptSuggestion(overview.id, popup.actionToken, firstOffer.id)
-  await setImmediate()
-  const { id } = connection.sent.at(-1)
-  connection.receive.emit("review-prepared", id, { existing })
-  await setImmediate()
-  connection.receive.emit("review-committed", id, { existing })
+  firefox.navigate(overview.id, "https://example.org/")
 
   // Assert
-  assert.equal(await accepted, true)
-
-  firefox.navigate(overview.id, "https://example.org/")
+  assert.equal(accepted, true)
   assert.deepEqual(linkIds(firefox, overview.id), [original, existing])
   assert.equal(firefox.getPopupState(overview.id).links[0].manual.isPaused, true)
-  assert.equal(await firefox.unpair(overview.id, existing), true)
+})
+
+test("when a suggested terminal is unpaired here, its link on the other tab survives", async () => {
+  // Arrange
+  const { firefox, overview, otherTab, original, existing, popup, offer } = await openSharedTerminalSuggestion(firstOffer)
+  await completeSuggestion(firefox, overview.id, popup, offer)
+
+  // Act
+  const removed = await firefox.unpair(overview.id, existing)
+
+  // Assert
+  assert.equal(removed, true)
   assert.deepEqual(linkIds(firefox, overview.id), [original])
   assert.deepEqual(linkIds(firefox, otherTab.id), [existing])
+})
+
+test("when a suggestion upgrades a one-way link, the original tab can select that same terminal", async () => {
+  // Arrange
+  const { firefox, overview, otherTab, existing, popup, offer } = await openSharedTerminalSuggestion(firstOffer)
+  await completeSuggestion(firefox, overview.id, popup, offer)
+  const [connection] = firefox.connections
+  const beforeSelection = connection.sent.length
+
+  // Act
+  firefox.selectTab(otherTab.id)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(connection.sent.slice(beforeSelection), [{ type: "select", id: existing }])
 })
 
 test("when another tab showing the same PR becomes active, the old suggestion cannot pair it", async () => {
@@ -2229,12 +2293,12 @@ test("when the terminal claim is withdrawn, accepting its stale offer cannot cre
   const accepted = firefox.acceptSuggestion(1, popup.actionToken, firstOffer.id)
   await setImmediate()
   const request = connection.sent.at(-1)
-  assert.equal(request.type, "accept-review")
 
   // Act
   connection.receive.emit("review-refused", request.id)
 
   // Assert
+  assert.equal(request.type, "accept-review")
   assert.equal(await accepted, false)
   assert.deepEqual(listedSuggestions(firefox.getPopupState(1)), [])
   assert.deepEqual(linkIds(firefox, 1), [])
@@ -2251,15 +2315,13 @@ test("when a prepared suggestion cannot be committed, Firefox does not add a lin
   const { id } = connection.sent.at(-1)
   connection.receive.emit("review-prepared", id)
   await setImmediate()
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "commit-review",
-    id,
-  })
+  const commitRequest = connection.sent.at(-1)
 
   // Act
   connection.receive.emit("review-refused", id)
 
   // Assert
+  assert.deepEqual(commitRequest, { type: "commit-review", id })
   assert.equal(await accepted, false)
   assert.deepEqual(linkIds(firefox, 1), [])
 })
@@ -2300,7 +2362,6 @@ test("when Suggestions are turned off, pending offers disappear but direct links
   firefox.openPopup(1)
   await setImmediate()
   const query = connection.sent.at(-1)
-  assert.equal(query.type, "suggest-review")
 
   // Act
   await firefox.setSuggestionsEnabled(false)
@@ -2311,6 +2372,7 @@ test("when Suggestions are turned off, pending offers disappear but direct links
   await setImmediate()
 
   // Assert
+  assert.equal(query.type, "suggest-review")
   assert.equal(accepted, false)
   assert.equal(state.suggestionsEnabled, false)
   assert.deepEqual(listedSuggestions(state), [])
@@ -2418,11 +2480,21 @@ test("when Firefox restarts, Suggestions keeps its setting without querying rest
   assert.equal(reopened.getPopupState(1).suggestionsEnabled, true)
   const [connection] = reopened.connections
   assert.deepEqual(connection.sent.map(({ type }) => type), ["observe", "observe-reviews"])
-  await reopened.setSuggestionsEnabled(false)
+})
+
+test("when Suggestions are turned off before restart, a restored PR offers no terminals or connection", async () => {
+  // Arrange
+  const storage = {}
+  const firefox = await openFirefox([prTab(1, firstPr)], { storage })
+  await firefox.setSuggestionsEnabled(true)
+  await firefox.setSuggestionsEnabled(false)
+
+  // Act
   const reopenedAfterOptOut = await openFirefox([prTab(1, firstPr)], { storage })
   const popup = reopenedAfterOptOut.openPopup(1)
   await setImmediate()
 
+  // Assert
   assert.equal(popup.suggestionsEnabled, false)
   assert.deepEqual(listedSuggestions(popup), [])
   assert.deepEqual(reopenedAfterOptOut.connections, [])
@@ -2774,8 +2846,7 @@ function legacyGroupUpdateFixture({ groupTabIds, commitTabId, pausedTabIds = [],
   return { storage, tabValues, terminal }
 }
 
-test("when a 0.14 shared link is verified, only matching marked tabs receive direct links", async () => {
-  // Arrange
+async function openLegacyReview() {
   const idle = prTab(1, nonPr)
   const overview = prTab(2, firstPr)
   const pausedFiles = prTab(3, `${firstPr}/files`)
@@ -2797,19 +2868,34 @@ test("when a 0.14 shared link is verified, only matching marked tabs receive dir
     previousVersion: "0.14.0",
   })
   const [connection] = firefox.connections
-  assert.deepEqual(connection.sent, [
-    {
-      type: "restore",
-      id: terminal,
-    },
-  ])
-  assert.deepEqual(linkIds(firefox, overview.id), [])
+  return { firefox, connection, terminal, overview, pausedFiles, commit, changedReview, replaced, unmarked }
+}
+
+async function restoreLegacyReview() {
+  const review = await openLegacyReview()
+  review.connection.receive.emit("restored", review.terminal, { reverse: true, reviewGroup: true })
+  await setImmediate()
+  return review
+}
+
+test("when a 0.14 shared link awaits native proof, its marked tab remains unpaired", async () => {
+  // Arrange
+  const { firefox, connection, overview, terminal } = await openLegacyReview()
 
   // Act
-  connection.receive.emit("restored", terminal, {
-    reverse: true,
-    reviewGroup: true,
-  })
+  const links = linkIds(firefox, overview.id)
+
+  // Assert
+  assert.deepEqual(connection.sent, [{ type: "restore", id: terminal }])
+  assert.deepEqual(links, [])
+})
+
+test("when a 0.14 shared link is verified, only matching marked tabs receive direct links", async () => {
+  // Arrange
+  const { firefox, connection, terminal, overview, pausedFiles, commit, changedReview, replaced, unmarked } = await openLegacyReview()
+
+  // Act
+  connection.receive.emit("restored", terminal, { reverse: true, reviewGroup: true })
   await setImmediate()
 
   // Assert
@@ -2821,27 +2907,66 @@ test("when a 0.14 shared link is verified, only matching marked tabs receive dir
     assert.deepEqual(linkIds(firefox, tab.id), [])
   }
   assert.deepEqual(firefox.activations, [])
+  assert.deepEqual(firefox.requests, [])
+})
 
+test("when a restored tab opens another view of its PR, the new tab inherits no link", async () => {
+  // Arrange
+  const { firefox, connection, overview, terminal } = await restoreLegacyReview()
   const newFiles = prTab(8, `${firstPr}/files`)
+
+  // Act
   firefox.openTab(newFiles, overview.id)
   firefox.selectTab(newFiles.id)
   await setImmediate()
+
+  // Assert
+  assert.deepEqual(linkIds(firefox, overview.id), [terminal])
   assert.deepEqual(linkIds(firefox, newFiles.id), [])
   assert.deepEqual(connection.sent.map(({ type }) => type), ["restore"])
+  assert.deepEqual(firefox.requests, [])
+})
 
+test("when a restored tab navigates within its PR, selecting it still follows the terminal", async () => {
+  // Arrange
+  const { firefox, connection, overview, terminal } = await restoreLegacyReview()
+  firefox.navigate(overview.id, `${firstPr}/changes`)
+
+  // Act
+  firefox.selectTab(overview.id)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(connection.sent.at(-1), { type: "select", id: terminal })
+  assert.deepEqual(firefox.requests, [])
+})
+
+test("when an imported tab is unpaired, the other imported links stay intact", async () => {
+  // Arrange
+  const { firefox, overview, commit, terminal } = await restoreLegacyReview()
   firefox.navigate(overview.id, `${firstPr}/changes`)
   firefox.selectTab(overview.id)
   await setImmediate()
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "select",
-    id: terminal,
-  })
-  assert.equal(await firefox.unpair(overview.id, terminal), true)
+
+  // Act
+  const removed = await firefox.unpair(overview.id, terminal)
+
+  // Assert
+  assert.equal(removed, true)
   assert.deepEqual(linkIds(firefox, overview.id), [])
   assert.deepEqual(linkIds(firefox, commit.id), [terminal])
   assert.deepEqual(firefox.requests, [])
+})
 
+test("when another update follows an unpair, only the remaining direct links are saved", async () => {
+  // Arrange
+  const { firefox, overview, pausedFiles, commit, terminal } = await restoreLegacyReview()
+  await firefox.unpair(overview.id, terminal)
+
+  // Act
   await firefox.requestUpdate(updatedVersion)
+
+  // Assert
   const [handoff] = firefox.reloads
   assert.deepEqual(handoff.liveTethersV1.groups ?? [], [])
   assert.deepEqual(handoff.liveTethersV1.tabs.map(({ tabId, manualLinks }) => [

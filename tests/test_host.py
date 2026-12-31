@@ -1717,43 +1717,49 @@ class LocalEvidenceTests(unittest.TestCase):
         self.assertFalse(self.host.pairings.bound)
         self.assertEqual(self.events[-1], ("review-refused", SECOND))
 
-    def prepare_suggestion_for_commit(self):
+    def offer_for_claim(self, revision):
         self.enable_suggestions()
         self.see_focus()
-        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = revision
         _, _, (offer,) = self.lookup_suggestions()
-        self.host.handle_command("accept-review", SECOND, offer["id"])
-        self.finish_worker()
-        return self.events[-1]
+        self.events.clear()
+        return offer
 
     def test_review_commit_rechecks_the_prepared_claim(self):
-        self.assertEqual(self.prepare_suggestion_for_commit(), ("review-prepared", SECOND))
-        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = OTHER_REVISION
+        offer = self.offer_for_claim(REVISION)
+        replacement = OTHER_REVISION
 
+        self.host.handle_command("accept-review", SECOND, offer["id"])
+        self.finish_worker()
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = replacement
         self.host.handle_command("commit-review", SECOND)
         self.finish_worker()
 
-        self.assertEqual(self.events[-1], ("review-refused", SECOND))
+        self.assertEqual(self.events, [("review-prepared", SECOND), ("review-refused", SECOND)])
         self.assertFalse(self.host.pairings.bound)
 
     def test_review_commit_refuses_a_removed_terminal_even_if_its_omp_claim_is_live(self):
-        self.assertEqual(self.prepare_suggestion_for_commit(), ("review-prepared", SECOND))
-        self.host.terminal_removed(TERMINAL)
+        offer = self.offer_for_claim(REVISION)
 
+        self.host.handle_command("accept-review", SECOND, offer["id"])
+        self.finish_worker()
+        self.host.terminal_removed(TERMINAL)
         self.host.handle_command("commit-review", SECOND)
         self.finish_worker()
 
-        self.assertEqual(self.events[-1], ("review-refused", SECOND))
+        self.assertEqual(self.events, [("review-prepared", SECOND), ("review-refused", SECOND)])
         self.assertFalse(self.host.pairings.bound)
 
     def test_review_commit_rechecks_the_exact_accessibility_endpoint(self):
-        self.assertEqual(self.prepare_suggestion_for_commit(), ("review-prepared", SECOND))
-        self.accessibility.confirms_endpoint.return_value = False
+        offer = self.offer_for_claim(REVISION)
 
+        self.host.handle_command("accept-review", SECOND, offer["id"])
+        self.finish_worker()
+        self.accessibility.confirms_endpoint.return_value = False
         self.host.handle_command("commit-review", SECOND)
         self.finish_worker()
 
-        self.assertEqual(self.events[-1], ("review-refused", SECOND))
+        self.assertEqual(self.events, [("review-prepared", SECOND), ("review-refused", SECOND)])
         self.assertFalse(self.host.pairings.bound)
 
     def test_offer_can_upgrade_a_forward_only_link_and_cancel_restores_original(self):
