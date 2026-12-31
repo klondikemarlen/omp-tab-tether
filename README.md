@@ -10,17 +10,14 @@ You need desktop Firefox 142 or later and Ptyxis on the same Linux desktop. GNOM
 2. **Add Tab Tether to Firefox.** Open [OMP Tab Tether on Firefox Add-ons](https://addons.mozilla.org/firefox/addon/omp-tab-tether/). If the listing is unavailable, [load the temporary preview included with the helper](docs/linux-preview.md#pair-tabs-in-firefox). Snap and Flatpak Firefox need [an extra setup step](docs/linux-preview.md#install-the-companion-helper).
 3. **Pair your first terminal.** On a regular Firefox tab, choose **OMP Tab Tether → Pair a tab…**, then select the Ptyxis tab within 30 seconds. Reopen the popup to see your paired terminals.
 
-See the [Linux guide](docs/linux-preview.md) to install from source, link more terminals, or remove a link. Check the version in Firefox’s Add-ons Manager before setting up optional PR matching:
-
-- **0.14.0:** [Natural pairing](https://github.com/klondikemarlen/omp-tab-tether/blob/03332afd1a8add2acca382b082875f7cf3e80963/docs/linux-preview.md#let-matching-tabs-pair-automatically) can link matching tabs automatically.
-- **0.15.0:** With the matching helper and OMP plugin, [Suggestions](docs/linux-preview.md#choose-a-suggested-terminal) lists local matches. You choose every pair.
+See the [Linux guide](docs/linux-preview.md) to install from source, link more terminals, or remove a link. Check your version in Firefox’s Add-ons Manager. If you use 0.14.0, see the [0.14.0 guide](https://github.com/klondikemarlen/omp-tab-tether/blob/03332afd1a8add2acca382b082875f7cf3e80963/docs/linux-preview.md#let-matching-tabs-pair-automatically) for Natural pairing with Oh My Pi.
 
 ## Why Firefox asks for permissions
 
 Tab Tether sends no data to the developer. Manual pairing makes no GitHub API requests.
 
-- **`github.com`:** Recognize pull request URLs. In 0.14.0, checking a related issue also reads its PR links locally. In 0.15.0, [Suggestions](docs/linux-preview.md#what-crosses-the-boundary) uses the URL without reading the page.
-- **`api.github.com` (optional in 0.14.0):** Natural pairing can send GitHub the repository name and PR number without credentials to check a public PR. Version 0.15.0 removes this permission and lookup.
+- **`github.com`:** Recognize pull request URLs. In 0.14.0, checking a related issue also reads its PR links locally.
+- **`api.github.com` (optional in 0.14.0):** Natural pairing can send GitHub the repository name and PR number without credentials to check a public PR.
 - **Native messaging:** Talk to the Linux helper to identify and select terminals.
 - **Sessions and storage:** Remember your pairing preference and [keep verified pairings during an add-on update](docs/linux-preview.md#pair-tabs-in-firefox).
 
