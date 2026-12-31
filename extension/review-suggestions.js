@@ -173,8 +173,9 @@ class ReviewSuggestions {
       return
     }
 
+    const terminalId = offer.existing ?? id
     this.#integration.adopt(target, {
-      id: offer.existing ?? id,
+      id: terminalId,
       label: offer.terminalLabel,
     })
     request.finish(true)

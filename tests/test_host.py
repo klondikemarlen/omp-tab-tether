@@ -1532,6 +1532,17 @@ class LocalEvidenceTests(unittest.TestCase):
         self.finish_worker()
         return self.events[-1]
 
+    def read_review_reply(self, command, pairing_id, *arguments):
+        stream = io.BytesIO()
+        with (
+            patch("host.tab_tether.write_event", write_event),
+            patch("host.tab_tether.sys.stdout", Mock(buffer=stream)),
+        ):
+            self.host.handle_command(command, pairing_id, *arguments)
+            self.finish_worker()
+
+        return json.loads(stream.getvalue()[HEADER.size:])
+
     def restore_legacy_pair(self):
         self.accessibility.selection.return_value = FOCUSED
         registration = self.publish_focus()
@@ -1663,15 +1674,15 @@ class LocalEvidenceTests(unittest.TestCase):
         _, _, (_, previous) = self.lookup_suggestions()
         self.events.clear()
 
-        self.host.handle_command("accept-review", SECOND, previous["id"])
-        self.finish_worker()
+        prepared = self.read_review_reply("accept-review", SECOND, previous["id"])
         bound_before_commit = bool(self.host.pairings.bound)
-        self.host.handle_command("commit-review", SECOND)
-        self.finish_worker()
+        committed = self.read_review_reply("commit-review", SECOND)
         self.host.handle_command("finish-review", SECOND)
 
+        self.assertEqual(prepared, {"type": "review-prepared", "id": SECOND})
         self.assertFalse(bound_before_commit)
-        self.assertEqual(self.events, [("review-prepared", SECOND), ("review-committed", SECOND)])
+        self.assertEqual(committed, {"type": "review-committed", "id": SECOND})
+        self.assertEqual(self.events, [])
 
         self.assertEqual(self.host.pairings.bound, {
             TERMINAL: Pairing(SECOND, FRAME, TERMINAL, ReverseTarget(OWNER, PTYXIS_A)),
@@ -1717,17 +1728,14 @@ class LocalEvidenceTests(unittest.TestCase):
         self.assertFalse(self.host.pairings.bound)
 
     def test_review_suggestion_refuses_acceptance_after_the_session_context_changes(self):
-        self.enable_suggestions()
-        self.see_focus()
-        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
-        _, _, (offer,) = self.lookup_suggestions()
+        offer = self.offer_for_claim(REVISION)
         self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = OTHER_REVISION
 
         self.host.handle_command("accept-review", SECOND, offer["id"])
         self.finish_worker()
 
+        self.assertEqual(self.events, [("review-refused", SECOND)])
         self.assertFalse(self.host.pairings.bound)
-        self.assertEqual(self.events[-1], ("review-refused", SECOND))
 
     def offer_for_claim(self, revision):
         self.enable_suggestions()
@@ -1781,21 +1789,9 @@ class LocalEvidenceTests(unittest.TestCase):
         self.see_focus()
         self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
         kind, request_id, (offer,) = self.lookup_suggestions(SECOND)
-        stream = io.BytesIO()
 
-        with (
-            patch("host.tab_tether.write_event", write_event),
-            patch("host.tab_tether.sys.stdout", Mock(buffer=stream)),
-        ):
-            self.host.handle_command("accept-review", THIRD, offer["id"])
-            self.finish_worker()
-            prepared = json.loads(stream.getvalue()[HEADER.size:])
-            stream.seek(0)
-            stream.truncate()
-            self.host.handle_command("commit-review", THIRD)
-            self.finish_worker()
-            committed = json.loads(stream.getvalue()[HEADER.size:])
-
+        prepared = self.read_review_reply("accept-review", THIRD, offer["id"])
+        committed = self.read_review_reply("commit-review", THIRD)
         binding = self.host.pairings.binding(FIRST)
         self.host.handle_command("cancel-review", THIRD)
 

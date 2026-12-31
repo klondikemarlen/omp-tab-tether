@@ -2387,12 +2387,14 @@ test("when the tab changes PR before its update event, Firefox cancels a late co
   const { id } = connection.sent.at(-1)
   connection.receive.emit("review-prepared", id)
   await setImmediate()
+  const commitRequest = connection.sent.at(-1)
 
   // Act
   firefox.tabs.get(1).url = secondPr
   connection.receive.emit("review-committed", id)
 
   // Assert
+  assert.deepEqual(commitRequest, { type: "commit-review", id })
   assert.equal(await accepted, false)
   assert.deepEqual(linkIds(firefox, 1), [])
   assert.deepEqual(connection.sent.at(-1), {
