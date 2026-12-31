@@ -1781,19 +1781,30 @@ class LocalEvidenceTests(unittest.TestCase):
         self.see_focus()
         self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
         kind, request_id, (offer,) = self.lookup_suggestions(SECOND)
+        stream = io.BytesIO()
+
+        with (
+            patch("host.tab_tether.write_event", write_event),
+            patch("host.tab_tether.sys.stdout", Mock(buffer=stream)),
+        ):
+            self.host.handle_command("accept-review", THIRD, offer["id"])
+            self.finish_worker()
+            prepared = json.loads(stream.getvalue()[HEADER.size:])
+            stream.seek(0)
+            stream.truncate()
+            self.host.handle_command("commit-review", THIRD)
+            self.finish_worker()
+            committed = json.loads(stream.getvalue()[HEADER.size:])
+
+        binding = self.host.pairings.binding(FIRST)
+        self.host.handle_command("cancel-review", THIRD)
+
         self.assertEqual((kind, request_id), ("review-offers", SECOND))
         self.assertEqual(offer["existing"], FIRST)
-
-        self.host.handle_command("accept-review", THIRD, offer["id"])
-        self.finish_worker()
-        self.host.handle_command("commit-review", THIRD)
-        self.finish_worker()
-
-        self.assertEqual(self.events[-1], ("review-committed", THIRD, FIRST))
-        binding = self.host.pairings.binding(FIRST)
+        self.assertEqual(prepared, {"type": "review-prepared", "id": THIRD, "existing": FIRST})
+        self.assertEqual(committed, {"type": "review-committed", "id": THIRD, "existing": FIRST})
         self.assertEqual(binding.reverse, ReverseTarget(OWNER, PTYXIS_A))
         self.assertFalse(binding.review_group)
-        self.host.handle_command("cancel-review", THIRD)
         self.assertEqual(self.host.pairings.binding(FIRST), manual)
 
     def test_opt_out_revokes_inflight_offers_and_preserves_existing_selection(self):
