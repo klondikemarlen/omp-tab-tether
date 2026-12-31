@@ -10,7 +10,7 @@ import uuid
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from importlib import import_module
 from itertools import islice
 from threading import Lock
@@ -34,10 +34,8 @@ MAX_MESSAGE_BYTES = 4096
 PAIRING_SECONDS = 30
 FOCUS_SETTLE_MS = 200
 ECHO_SECONDS = 1
-FOCUS_CREDIT_SECONDS = 30
 AUTOMATIC_QUERY_SECONDS = 0.25
 AUTOMATIC_BUS_TIMEOUT_MS = 75
-MAX_LEARNING_CANDIDATES = 64
 MAX_SIBLINGS_PER_COMMAND = 64
 GROUP_SELECT_SECONDS = discovery.MAX_MATCH_SECONDS + ECHO_SECONDS
 VERIFY_SELECTION_SECONDS = discovery.MAX_MATCH_SECONDS + AUTOMATIC_QUERY_SECONDS
@@ -141,10 +139,9 @@ class CommandDecoder:
             pairing_id = message["id"]
             if not isinstance(pairing_id, str) or not is_uuid(pairing_id):
                 raise InvalidMessage
-            if kind == "watch" and message.keys() == {"type", "id", "head"}:
-                return kind, pairing_id, decode_head(message["head"])
-            if kind in ("visit", "confirm") and message.keys() == {"type", "id", "head", "visit"}:
-                return kind, pairing_id, decode_head(message["head"]), decode_visit_token(message["visit"])
+            if kind in ("watch", "visit", "confirm"):
+                # Ignore natural-pairing requests from older Firefox builds.
+                return "obsolete", pairing_id
             if kind == "verify-selection" and message.keys() == {"type", "id", "visit"}:
                 return kind, pairing_id, None, decode_visit_token(message["visit"])
             if kind in ("observe-reviews", "commit-review", "finish-review", "cancel-review", "drop-review-group"):
@@ -157,7 +154,8 @@ class CommandDecoder:
                     raise InvalidMessage
                 return kind, pairing_id, pull_request
             if kind == "accept-review" and message.keys() == {"type", "id", "offer"}:
-                if type(message["offer"]) is not str or not is_restorable_id(message["offer"]):
+                offer = message["offer"]
+                if type(offer) is not str or not is_uuid(offer) or not is_restorable_id(offer):
                     raise InvalidMessage
                 return kind, pairing_id, message["offer"]
             if kind in ("select-siblings", "select-group") and message.keys() == {"type", "id", "siblings"}:
@@ -205,7 +203,7 @@ def write_event(
     reverse=None,
     browser_session=None,
     can_recheck_browser_session=False,
-    offer=None,
+    offers=None,
     review_group=False,
     tern=False,
 ):
@@ -215,8 +213,8 @@ def write_event(
     }
     if existing is not None:
         event["existing"] = existing
-    if offer is not None:
-        event["offer"] = offer
+    if offers is not None:
+        event["offers"] = offers
     if review_group:
         event["reviewGroup"] = True
     if tern:
@@ -627,14 +625,6 @@ class Pairings:
         self.emit("natural-forgotten", manual.id)
         return manual
 
-    def permits_automatic(self, pairing_id, selection, reverse, automatic):
-        if self.pending is not None or self.binding(pairing_id) is not None:
-            return False
-        if selection.terminal in self.bound or self.validate_reverse(selection.terminal, reverse) is None:
-            return False
-
-        return not self.conflicts_with_automatic(pairing_id, automatic)
-
     def conflicts_with_automatic(self, pairing_id, automatic):
         return any(
             pair.id != pairing_id
@@ -646,36 +636,25 @@ class Pairings:
             for pair in self.bound.values()
         )
 
-    def bind_automatically(self, pairing_id, selection, reverse, automatic, visit_token):
-        if not self.permits_automatic(pairing_id, selection, reverse, automatic):
-            return False
-
-        self.bound[selection.terminal] = Pairing(pairing_id, selection.frame, selection.terminal, reverse, automatic)
-        self.emit("paired", pairing_id, visit=visit_token)
-        return True
-
-    def can_bind_review_group(self, focus):
+    def can_bind_suggestion(self, focus):
         if self.pending is not None or self.validate_reverse(focus.selection.terminal, focus.reverse) is None:
             return False
 
         existing = self.bound.get(focus.selection.terminal)
         return existing is None or (
-            existing.automatic is None
-            and not existing.review_group
-            and existing.frame == focus.selection.frame
-            and existing.reverse in (None, focus.reverse)
+            existing.frame == focus.selection.frame and existing.reverse in (None, focus.reverse)
         )
 
-    def bind_review_group(self, pairing_id, focus):
-        if self.has_id(pairing_id) or not self.can_bind_review_group(focus):
+    def bind_suggestion(self, pairing_id, focus):
+        if self.has_id(pairing_id) or not self.can_bind_suggestion(focus):
             return None
 
         selection = focus.selection
         existing = self.bound.get(selection.terminal)
         if existing is None:
-            pair = Pairing(pairing_id, selection.frame, selection.terminal, focus.reverse, review_group=True)
+            pair = Pairing(pairing_id, selection.frame, selection.terminal, focus.reverse)
         else:
-            pair = replace(existing, reverse=focus.reverse, review_group=True)
+            pair = replace(existing, reverse=focus.reverse, has_manual_link=True)
         self.bound[selection.terminal] = pair
         return pair
 
@@ -860,7 +839,7 @@ class FocusCapture:
         if abs(withdrawal_time - focus_time) > settle_seconds:
             return None
 
-        return NaturalFocus(selection, ReverseTarget(self.owner, tab_uuid), focus_time)
+        return ObservedFocus(selection, ReverseTarget(self.owner, tab_uuid), focus_time)
 
 
     def close(self):
@@ -1147,8 +1126,7 @@ class AccessibilitySession:
         # frame alone to prove this cannot redirect terminal input.
         return self.active_frame() is None
 
-    def confirms_restored_endpoint(self, pair):
-        frame, terminal = pair.frame, pair.terminal
+    def confirms_endpoint(self, frame, terminal):
         root = (frame[0], ACCESSIBLE_ROOT)
         if self.application_children(root).count(frame) != 1:
             return False
@@ -1294,10 +1272,13 @@ class AccessibilitySession:
 
 
 @dataclass(frozen=True)
-class NaturalFocus:
+class ObservedFocus:
     selection: Selection
     reverse: ReverseTarget
     at: float
+
+    def same_terminal(self, other):
+        return self.selection == other.selection and self.reverse == other.reverse
 
 
 def registration_for_focus(focus, observed_after):
@@ -1331,22 +1312,23 @@ def inspect_heads(heads):
     return discovery.inspect_checkout_matches(discovery.snapshot_registrations(), heads)
 
 
-def same_registration(current, previous):
-    return (
-        current is not None
-        and current.instance == previous.instance
-        and current.pid == previous.pid
-        and current.start_ticks == previous.start_ticks
-    )
-
-
 @dataclass(frozen=True)
 class ReviewOffer:
     id: str
     pull_request: str
-    registration_instance: str
+    registration: discovery.Registration
     revision: str
-    focus: NaturalFocus
+    focus: ObservedFocus
+    existing_id: str | None
+
+    def matches(self, pull_request, registration, revision, focus, existing_id):
+        return (
+            self.pull_request == pull_request
+            and self.registration.same_session(registration)
+            and self.revision == revision
+            and self.focus.same_terminal(focus)
+            and self.existing_id == existing_id
+        )
 
 
 @dataclass
@@ -1356,40 +1338,6 @@ class ReviewAcceptance:
     prepared: bool = False
     before: Pairing | None = None
     binding: Pairing | None = None
-
-
-@dataclass
-class BrowserVisit:
-    pairing_id: str
-    head: discovery.Head
-    token: int
-    credited: bool = False
-    reported_reasons: set[str] = field(default_factory=set, compare=False, repr=False)
-
-
-@dataclass(frozen=True)
-class LearningEvidence:
-    visit: BrowserVisit
-    focus: NaturalFocus
-    registration: discovery.Registration
-
-    def agrees_with(self, other):
-        return (
-            self.visit.pairing_id == other.visit.pairing_id
-            and self.visit.head == other.visit.head
-            and self.focus.selection == other.focus.selection
-            and self.focus.reverse == other.focus.reverse
-            and same_registration(self.registration, other.registration)
-        )
-
-    def overlaps(self, other):
-        return (
-            self.visit.pairing_id == other.visit.pairing_id
-            or self.visit.head == other.visit.head
-            or self.focus.selection.terminal == other.focus.selection.terminal
-            or self.focus.reverse == other.focus.reverse
-            or self.registration.instance == other.registration.instance
-        )
 
 
 @dataclass(frozen=True)
@@ -1410,30 +1358,25 @@ class Motion:
         return (self.pair, *self.siblings)
 
 
-class NaturalPairing:
-    """Own discovery credits and serialize bounded local evidence checks off the GTK thread."""
+class LocalEvidence:
+    """Verify explicitly requested local suggestions and keep legacy motion safe."""
 
-    def __init__(self, pairings, confirms_target, complete_motion, report_focus_debug):
+    def __init__(self, pairings, confirms_target, confirms_suggestion_target, complete_motion, report_focus_debug):
         self.pairings = pairings
         self.confirms_target = confirms_target
+        self.confirms_suggestion_target = confirms_suggestion_target
         self.complete_motion = complete_motion
         self.report_focus_debug = report_focus_debug
-        self.visits = {}
-        self.first_observations = {}
-        self.last_visit_token = 0
-        self.challenge = None
-        self.confirmation_pending = False
-        self.last_focus_at = 0
         self.last_focus_ns = 0
         self.observed_after = None
         self.observation_id = None
         self.focus = None
-        self.registration = None
         self.review_focus = OrderedDict()
-        self.review_offer = None
+        self.review_offers = {}
+        self.review_query = None
         self.review_acceptance = None
+        self.review_validation = None
         self.observe_reviews = False
-        self.discovery_pending = False
         self.focus_arm_pending = False
         self.motion = None
         self.motion_pending = False
@@ -1442,134 +1385,217 @@ class NaturalPairing:
         self.stopped = False
 
     def start_observing(self, observation_id):
-        if self.observed_after is not None and self.observation_id == observation_id:
-            return
-
-        if self.observation_id is not None:
-            self.stop_observing()
-
+        self.stop_observing()
         self.observed_after = time.monotonic_ns()
         self.observation_id = observation_id
-        self.clear_focus()
 
     def stop_observing(self):
         self.observed_after = None
         self.observation_id = None
         self.observe_reviews = False
         self.review_focus.clear()
-        self.review_offer = None
+        self.review_offers.clear()
+        self.review_query = None
         if self.review_acceptance is not None:
             self.cancel_review(self.review_acceptance.id)
         self.focus_arm_pending = False
         self.clear_focus()
-        self.cancel_confirmation()
-        self.visits.clear()
-        self.first_observations.clear()
 
     def stop(self):
         self.stopped = True
         self.worker.shutdown(wait=False, cancel_futures=True)
 
-    def start_visit(self, pairing_id, head, visit_token):
-        if visit_token <= self.last_visit_token:
-            return
-
-        self.last_visit_token = visit_token
-        if self.observed_after is None:
-            return
-        if self.pairings.has_id(pairing_id):
-            self.pairings.emit("learning-status", pairing_id, visit=visit_token, reason="pairing-conflict")
-            return
-        if any(pair.automatic is not None and pair.automatic.head == head for pair in self.pairings.bound.values()):
-            self.pairings.emit("learning-status", pairing_id, visit=visit_token, reason="pairing-conflict")
-            return
-        if pairing_id not in self.visits and len(self.visits) >= MAX_LEARNING_CANDIDATES:
-            self.pairings.emit("learning-status", pairing_id, visit=visit_token, reason="learning-capacity-reached")
-            return
-
-        self.unwatch(pairing_id)
-        first = self.first_observations.get(pairing_id)
-        if first is not None and first.visit.head != head:
-            self.first_observations.pop(pairing_id)
-
-        visit = BrowserVisit(pairing_id, head, visit_token)
-        self.visits[pairing_id] = visit
-        if self.sole_visit(head) is None:
-            self.discard_evidence(lambda evidence: evidence.visit.head == head)
-            self.clear_focus()
-            for candidate in self.visits.values():
-                if candidate.head == head:
-                    self.report_status(candidate, "ambiguous-browser-visit")
-            return
-
-        if self.focus is None:
-            self.report_status(visit, "waiting-for-focus")
+    def arm_focus(self):
         self.focus_arm_pending = True
-        self.discovery_pending = True
         self.advance()
-
-    def report_status(self, visit, reason):
-        if self.stopped or self.visits.get(visit.pairing_id) is not visit or reason in visit.reported_reasons:
-            return
-
-        visit.reported_reasons.add(reason)
-        self.pairings.emit("learning-status", visit.pairing_id, visit=visit.token, reason=reason)
-
-    def report_unique_visit_statuses(self, visits, reason):
-        for visit in visits:
-            if self.sole_visit(visit.head) is visit:
-                self.report_status(visit, reason)
-
-    def finish_focus_arm(self, visits, has_registrations):
-        if not has_registrations and self.focus is None:
-            self.report_unique_visit_statuses(visits, "no-focus-registration")
-
-    def unwatch(self, pairing_id):
-        if self.visits.pop(pairing_id, None) is not None:
-            self.clear_focus()
-        if self.challenge is not None and self.challenge.visit.pairing_id == pairing_id:
-            self.cancel_confirmation()
-
-    def discard_candidate(self, pairing_id):
-        self.unwatch(pairing_id)
-        self.first_observations.pop(pairing_id, None)
-
-    def discard_evidence(self, predicate):
-        for pairing_id, evidence in tuple(self.first_observations.items()):
-            if predicate(evidence):
-                self.first_observations.pop(pairing_id)
-
-        if self.challenge is not None and predicate(self.challenge):
-            self.cancel_confirmation()
-
-    def cancel_confirmation(self):
-        self.challenge = None
-        self.confirmation_pending = False
 
     def clear_focus(self):
         self.focus = None
-        self.registration = None
-        self.discovery_pending = False
 
     def offer_focus(self, focus):
         if (
             self.observed_after is None
             or self.pairings.pending is not None
-            or focus.at <= self.last_focus_at
             or int(focus.at * 1_000_000_000) <= self.observed_after
-            or (not self.observe_reviews and focus.selection.terminal in self.pairings.bound)
         ):
             return
 
-        if self.challenge is not None and (
-            focus.selection != self.challenge.focus.selection or focus.reverse != self.challenge.focus.reverse
-        ):
-            self.cancel_confirmation()
-
         self.focus = focus
-        self.registration = None
-        self.discovery_pending = True
         self.advance()
+
+    def discard_review_focus(self, matches):
+        if self.focus is not None and matches(self.focus):
+            self.clear_focus()
+        for instance, (_, focus) in tuple(self.review_focus.items()):
+            if matches(focus):
+                self.review_focus.pop(instance)
+
+    def remember_focus(self, focus, capture_for_suggestions, result):
+        if self.focus is not focus:
+            return
+
+        self.clear_focus()
+        registration, refusal = result
+        if registration is None:
+            self.report_focus_debug(refusal, focus.reverse, observed_at=focus.at)
+            return
+        if registration.focus_ns <= self.last_focus_ns:
+            self.report_focus_debug("no-fresh-focus-registration", focus.reverse, observed_at=focus.at)
+            return
+
+        self.report_focus_debug("omp-focus-matched", focus.reverse, observed_at=focus.at)
+        self.last_focus_ns = registration.focus_ns
+        if capture_for_suggestions and self.observe_reviews:
+            self.discard_review_focus(
+                lambda previous: previous.selection.terminal == focus.selection.terminal or previous.reverse == focus.reverse
+            )
+            self.review_focus.pop(registration.instance, None)
+            self.review_focus[registration.instance] = registration, focus
+
+    def suggest_review(self, request_id, pull_request):
+        if not self.observe_reviews or self.stopped or self.review_acceptance is not None:
+            self.pairings.emit("review-offers", request_id, offers=[])
+            return
+
+        self.review_query = (request_id, pull_request)
+        self.advance()
+
+    def finish_review_suggestion(self, query, claims):
+        if self.review_query is not query:
+            return
+
+        request_id, pull_request = query
+        self.review_query = None
+        previous_offers = {offer.registration.instance: offer for offer in self.review_offers.values()}
+        self.review_offers.clear()
+        offers = []
+        for instance, (observed, focus) in reversed(self.review_focus.items()):
+            claim = claims.get(instance)
+            if claim is None or not observed.same_session(claim[0]) or not self.pairings.can_bind_suggestion(focus):
+                continue
+
+            registration, revision = claim
+            existing = self.pairings.bound.get(focus.selection.terminal)
+            existing_id = existing.id if existing is not None else None
+            offer = previous_offers.get(instance)
+            if offer is None or not offer.matches(pull_request, registration, revision, focus, existing_id):
+                offer = ReviewOffer(str(uuid.uuid4()), pull_request, registration, revision, focus, existing_id)
+            self.review_offers[offer.id] = offer
+
+            label_code = hashlib.blake2s(focus.reverse.tab_uuid.encode("ascii"), digest_size=3).hexdigest()
+            terminal_label = f"Ptyxis · {label_code}"
+            rank = len(offers) + 1
+            if rank == 1:
+                recency = "last focused"
+            elif rank == 2:
+                recency = "previous"
+            else:
+                recency = f"earlier ({rank})"
+            row = {"id": offer.id, "label": f"{terminal_label} · {recency}", "terminalLabel": terminal_label}
+            if existing_id is not None:
+                row["existing"] = existing_id
+            offers.append(row)
+
+        self.pairings.emit("review-offers", request_id, offers=offers)
+
+    def accept_review(self, pairing_id, offer_id):
+        offer = self.review_offers.get(offer_id)
+        if (
+            offer is None or self.stopped or not self.observe_reviews
+            or self.review_acceptance is not None or self.pairings.has_id(pairing_id)
+        ):
+            self.pairings.emit("review-refused", pairing_id)
+            return
+
+        # A click supersedes a popup refresh. Validate the chosen offer afresh
+        # rather than letting the pending lookup replace it or reject the click.
+        self.review_query = None
+        self.review_offers.clear()
+        acceptance = ReviewAcceptance(pairing_id, offer)
+        self.review_acceptance = acceptance
+        self.review_validation = (acceptance, self.prepare_review)
+        self.advance()
+
+    def current_review_focus(self, offer, claims):
+        claim = claims.get(offer.registration.instance)
+        remembered = self.review_focus.get(offer.registration.instance)
+        if claim is None or remembered is None:
+            return None
+
+        registration, revision = claim
+        observed, focus = remembered
+        existing = self.pairings.bound.get(focus.selection.terminal)
+        existing_id = existing.id if existing is not None else None
+        if (
+            observed.same_session(registration)
+            and offer.matches(offer.pull_request, registration, revision, focus, existing_id)
+            and self.pairings.can_bind_suggestion(focus)
+            and self.confirms_suggestion_target(focus)
+        ):
+            return focus
+
+        return None
+
+    def prepare_review(self, acceptance, claims):
+        focus = self.current_review_focus(acceptance.offer, claims)
+        if focus is None:
+            self.refuse_review(acceptance.id)
+            return
+
+        acceptance.before = self.pairings.bound.get(focus.selection.terminal)
+        acceptance.prepared = True
+        self.pairings.emit("review-prepared", acceptance.id, existing=acceptance.offer.existing_id)
+
+    def commit_review(self, pairing_id):
+        acceptance = self.review_acceptance
+        if acceptance is None or acceptance.id != pairing_id or not acceptance.prepared:
+            return
+
+        acceptance.prepared = False
+        self.review_validation = (acceptance, self.commit_verified_review)
+        self.advance()
+
+    def commit_verified_review(self, acceptance, claims):
+        focus = self.current_review_focus(acceptance.offer, claims)
+        if focus is not None and self.pairings.bound.get(focus.selection.terminal) is acceptance.before:
+            binding = self.pairings.bind_suggestion(acceptance.id, focus)
+            if binding is not None:
+                # Keep rollback evidence until Firefox adopts the binding.
+                acceptance.binding = binding
+                self.pairings.emit("review-committed", acceptance.id, existing=acceptance.offer.existing_id)
+                return
+
+        self.refuse_review(acceptance.id)
+
+    def finish_review(self, pairing_id):
+        acceptance = self.review_acceptance
+        if acceptance is None or acceptance.id != pairing_id or acceptance.binding is None:
+            return None
+
+        self.review_acceptance = None
+        binding = acceptance.binding
+        if self.pairings.binding(binding.id) is binding:
+            return binding
+        return None
+
+    def cancel_review(self, pairing_id):
+        acceptance = self.review_acceptance
+        if acceptance is None or acceptance.id != pairing_id:
+            return
+
+        self.review_acceptance = None
+        self.review_validation = None
+        binding = acceptance.binding
+        if binding is None or self.pairings.bound.get(binding.terminal) is not binding:
+            return
+        if acceptance.before is None:
+            self.pairings.forget(binding.id)
+        else:
+            self.pairings.bound[binding.terminal] = acceptance.before
+
+    def refuse_review(self, pairing_id):
+        self.cancel_review(pairing_id)
+        self.pairings.emit("review-refused", pairing_id)
 
     def request_motion(self, pair, direction, *, siblings=None, verification_token=None):
         deadline = None
@@ -1592,12 +1618,6 @@ class NaturalPairing:
     def advance(self):
         if self.busy or self.stopped:
             return
-        if self.challenge is not None and not self.challenge_is_current(self.challenge):
-            self.report_unique_visit_statuses((self.challenge.visit,), "focus-expired")
-            self.cancel_confirmation()
-            if self.stopped:
-                return
-
         if self.motion_pending and self.motion.is_expired():
             self.cancel_motion()
         if self.motion_pending:
@@ -1606,381 +1626,67 @@ class NaturalPairing:
             heads = tuple({pair.automatic.head for pair in motion.candidates() if pair.automatic is not None})
             self.submit(matching_heads, (heads,), lambda matches: self.finish_motion(motion, matches))
             return
-        if self.confirmation_pending:
-            self.confirmation_pending = False
-            evidence = self.challenge
-            self.submit(inspect_heads, ((evidence.visit.head,),), lambda matches: self.finish_confirmation(evidence, matches))
+        if self.review_validation is not None:
+            acceptance, apply = self.review_validation
+            self.review_validation = None
+            offer = acceptance.offer
+            self.submit(
+                discovery.matching_review_claims,
+                (offer.pull_request, (offer.registration.instance,)),
+                lambda claims: self.apply_review_validation(acceptance, apply, claims),
+                on_stale=lambda: self.apply_review_validation(acceptance, apply, {}),
+            )
             return
         if self.focus_arm_pending:
             self.focus_arm_pending = False
-            if self.visits:
-                arm_visits = tuple(self.unbound_unique_visits().values())
-                self.submit(
-                    discovery.arm_focus_reporting,
-                    (),
-                    lambda has_registrations: self.finish_focus_arm(arm_visits, has_registrations),
-                )
-                return
-        if not self.discovery_pending or self.focus is None:
+            self.submit(discovery.arm_focus_reporting, (), lambda _result: None)
             return
-
-        self.discovery_pending = False
-        focus = self.focus
-        visits = self.unbound_unique_visits()
-        if time.monotonic() - focus.at >= FOCUS_CREDIT_SECONDS:
-            self.clear_focus()
-            self.report_unique_visit_statuses(visits.values(), "focus-expired")
-            return
-        if self.registration is None:
+        if self.focus is not None:
+            focus = self.focus
+            capture_for_suggestions = self.observe_reviews
             self.submit(
                 registration_for_focus,
                 (focus, self.observed_after),
-                lambda result: self.remember_focus(focus, visits, result),
+                lambda result: self.remember_focus(focus, capture_for_suggestions, result),
+                on_stale=lambda: self.discard_pending_focus(focus),
             )
             return
+        if self.review_query is not None:
+            query = self.review_query
+            if not self.review_focus:
+                self.finish_review_suggestion(query, {})
+                return
+            self.submit(
+                discovery.matching_review_claims,
+                (query[1], tuple(reversed(self.review_focus))),
+                lambda claims: self.finish_review_suggestion(query, claims),
+                on_stale=lambda: self.finish_review_suggestion(query, {}),
+            )
 
-        if visits and focus.selection.terminal not in self.pairings.bound:
-            self.submit(inspect_heads, (tuple(visits),), lambda matches: self.finish_discovery(focus, visits, matches))
+    def discard_pending_focus(self, focus):
+        if self.focus is focus:
+            self.clear_focus()
 
-    def submit(self, work, args, apply=None):
+    def apply_review_validation(self, acceptance, apply, claims):
+        if self.review_acceptance is acceptance:
+            apply(acceptance, claims)
+
+    def submit(self, work, args, apply, *, on_stale=None):
         self.busy = True
         future = self.worker.submit(work, *args)
-        future.add_done_callback(lambda done: GLib.idle_add(self.finish, apply, done, time.monotonic()))
+        future.add_done_callback(lambda done: GLib.idle_add(self.finish, apply, on_stale, done, time.monotonic()))
 
-    def finish(self, apply, future, finished_at):
+    def finish(self, apply, on_stale, future, finished_at):
         self.busy = False
         if not self.stopped:
             if time.monotonic() - finished_at < ECHO_SECONDS:
-                result = future.result()
-                if apply is not None:
-                    apply(result)
+                apply(future.result())
+            elif on_stale is not None:
+                on_stale()
 
             self.advance()
 
         return GLib.SOURCE_REMOVE
-
-    def remember_focus(self, focus, visits, result):
-        if self.focus is not focus:
-            return
-        registration, refusal = result
-        if registration is None:
-            self.report_focus_debug(refusal, focus.reverse, observed_at=focus.at)
-            self.clear_focus()
-            self.report_unique_visit_statuses(visits.values(), refusal)
-            return
-        if registration.focus_ns <= self.last_focus_ns:
-            self.report_focus_debug("no-fresh-focus-registration", focus.reverse, observed_at=focus.at)
-            self.clear_focus()
-            self.report_unique_visit_statuses(visits.values(), "no-fresh-focus-registration")
-            return
-
-        self.report_focus_debug("omp-focus-matched", focus.reverse, observed_at=focus.at)
-        self.last_focus_at = focus.at
-        self.last_focus_ns = registration.focus_ns
-
-        self.registration = registration
-        self.discovery_pending = True
-        if self.observe_reviews:
-            self.discard_review_focus(
-                lambda previous: previous.selection.terminal == focus.selection.terminal or previous.reverse == focus.reverse
-            )
-            self.review_focus[registration.instance] = focus
-            if len(self.review_focus) > MAX_LEARNING_CANDIDATES:
-                self.review_focus.popitem(last=False)
-
-    def suggest_review(self, request_id, pull_request):
-        if not self.observe_reviews or self.busy or self.stopped or not self.review_focus:
-            self.pairings.emit("review-offer", request_id)
-            return
-
-        self.submit(
-            discovery.unique_review_claim, (pull_request,),
-            lambda claim: self.finish_review_suggestion(request_id, pull_request, claim),
-        )
-
-    def finish_review_suggestion(self, request_id, pull_request, claim):
-        match = self.review_match(claim)
-        if match is None:
-            self.review_offer = None
-            self.pairings.emit("review-offer", request_id)
-            return
-
-        registration, revision, focus = match
-        offer = self.review_offer
-        if not (
-            offer is not None
-            and offer.pull_request == pull_request
-            and offer.registration_instance == registration.instance
-            and offer.revision == revision
-            and offer.focus == focus
-        ):
-            offer = ReviewOffer(str(uuid.uuid4()), pull_request, registration.instance, revision, focus)
-            self.review_offer = offer
-        self.pairings.emit("review-offer", request_id, offer=offer.id)
-
-    def accept_review(self, pairing_id, offer_id):
-        offer = self.review_offer
-        if (
-            offer is None or offer.id != offer_id or self.stopped or self.busy
-            or self.review_acceptance is not None
-        ):
-            self.pairings.emit("review-refused", pairing_id)
-            return
-
-        self.review_offer = None
-        acceptance = ReviewAcceptance(pairing_id, offer)
-        self.review_acceptance = acceptance
-        self.submit(
-            discovery.unique_review_claim, (offer.pull_request,),
-            lambda claim: self.prepare_review(acceptance, claim),
-        )
-
-    def prepare_review(self, acceptance, claim):
-        if self.review_acceptance is not acceptance:
-            return
-
-        offer = acceptance.offer
-        match = self.review_match(claim)
-        if match is not None:
-            registration, revision, focus = match
-            if (
-                registration.instance == offer.registration_instance
-                and revision == offer.revision
-                and focus == offer.focus
-            ):
-                acceptance.before = self.pairings.bound.get(focus.selection.terminal)
-                acceptance.prepared = True
-                existing = acceptance.before
-                self.pairings.emit("review-prepared", acceptance.id, existing=existing.id if existing else None)
-                return
-
-        self.review_acceptance = None
-        self.pairings.emit("review-refused", acceptance.id)
-
-    def commit_review(self, pairing_id):
-        acceptance = self.review_acceptance
-        if acceptance is None or acceptance.id != pairing_id or not acceptance.prepared:
-            return
-        if acceptance.binding is not None:
-            return
-
-        offer = acceptance.offer
-        focus = offer.focus
-        terminal = focus.selection.terminal
-        if (
-            self.review_focus.get(offer.registration_instance) == focus
-            and self.pairings.bound.get(terminal) is acceptance.before
-            and self.confirms_target(focus.reverse.owner, terminal)
-        ):
-            binding = self.pairings.bind_review_group(pairing_id, focus)
-            if binding is not None:
-                # Keep rollback evidence until Firefox adopts the confirmed binding.
-                acceptance.binding = binding
-                existing = acceptance.before
-                self.pairings.emit("review-committed", pairing_id, existing=existing.id if existing else None)
-                return
-
-        self.review_acceptance = None
-        self.pairings.emit("review-refused", pairing_id)
-
-    def finish_review(self, pairing_id):
-        acceptance = self.review_acceptance
-        if acceptance is None or acceptance.id != pairing_id or acceptance.binding is None:
-            return None
-
-        self.review_acceptance = None
-        binding = acceptance.binding
-        if self.pairings.binding(binding.id) is binding:
-            return binding
-        return None
-
-    def cancel_review(self, pairing_id):
-        acceptance = self.review_acceptance
-        if acceptance is None or acceptance.id != pairing_id:
-            return
-
-        self.review_acceptance = None
-        binding = acceptance.binding
-        if binding is None or self.pairings.bound.get(binding.terminal) is not binding:
-            return
-        if acceptance.before is None:
-            self.pairings.forget(binding.id)
-        else:
-            self.pairings.bound[binding.terminal] = acceptance.before
-
-    def discard_review_focus(self, matches):
-        for instance, focus in tuple(self.review_focus.items()):
-            if matches(focus):
-                self.review_focus.pop(instance)
-
-    def review_match(self, claim):
-        if not self.observe_reviews or claim is None:
-            return None
-
-        registration, revision = claim
-        focus = self.review_focus.get(registration.instance)
-        if focus is None or not self.pairings.can_bind_review_group(focus):
-            return None
-        if not self.confirms_target(focus.reverse.owner, focus.selection.terminal):
-            return None
-
-        return registration, revision, focus
-
-    def unbound_unique_visits(self):
-        visits = {}
-        for visit in self.visits.values():
-            if visit.head in visits:
-                visits[visit.head] = None
-            else:
-                visits[visit.head] = visit
-
-        return {head: visit for head, visit in visits.items() if visit is not None}
-
-    def sole_visit(self, head):
-        visit = None
-        for candidate in self.visits.values():
-            if candidate.head != head:
-                continue
-            if visit is not None:
-                return None
-
-            visit = candidate
-
-        return visit
-
-    def finish_discovery(self, focus, visits, matches):
-        if self.focus is not focus:
-            return
-        if time.monotonic() - focus.at >= FOCUS_CREDIT_SECONDS:
-            self.report_unique_visit_statuses(visits.values(), "focus-expired")
-            return
-
-        registration = self.registration
-        self.clear_focus()
-        matching_visits = []
-        for head, visit in visits.items():
-            matching_registration = matches.registrations.get(head)
-            if matching_registration == registration:
-                matching_visits.append(visit)
-                continue
-            if self.sole_visit(head) is not visit:
-                continue
-
-            if matching_registration is None:
-                self.report_status(visit, matches.no_match_reason(head))
-            elif same_registration(matching_registration, registration):
-                self.report_status(visit, "focus-registration-changed")
-            else:
-                self.report_status(visit, "focused-session-not-matching")
-
-        if len(matching_visits) != 1:
-            self.report_unique_visit_statuses(matching_visits, "ambiguous-browser-visit")
-            return
-
-        (visit,) = matching_visits
-        if self.sole_visit(visit.head) is not visit:
-            return
-
-        automatic = AutomaticBinding(visit.head, registration)
-        if not self.pairings.permits_automatic(visit.pairing_id, focus.selection, focus.reverse, automatic):
-            self.report_status(visit, "pairing-conflict")
-            return
-        if not self.confirms_target(focus.reverse.owner, focus.selection.terminal):
-            self.report_status(visit, "terminal-unconfirmed")
-            return
-
-        self.record_evidence(LearningEvidence(visit, focus, registration))
-
-    def record_evidence(self, evidence):
-        visit = evidence.visit
-        conflicts = False
-        for pairing_id, previous in tuple(self.first_observations.items()):
-            if previous.overlaps(evidence) and not previous.agrees_with(evidence):
-                self.first_observations.pop(pairing_id)
-                conflicts = True
-
-        if self.challenge is not None and self.challenge.overlaps(evidence):
-            if not self.challenge.agrees_with(evidence):
-                self.discard_candidate(self.challenge.visit.pairing_id)
-                conflicts = True
-        if conflicts:
-            visit.credited = True
-            self.report_status(visit, "evidence-conflict")
-            return
-
-        first = self.first_observations.get(visit.pairing_id)
-        if visit.credited:
-            if first is not None and first.visit is visit:
-                self.report_status(visit, "waiting-for-next-visit")
-            return
-
-        visit.credited = True
-
-        if first is None:
-            if len(self.first_observations) < MAX_LEARNING_CANDIDATES:
-                self.first_observations[visit.pairing_id] = evidence
-                self.report_status(visit, "first-visit-credited")
-            else:
-                self.report_status(visit, "learning-capacity-reached")
-            return
-        if evidence.registration.sequence <= first.registration.sequence:
-            self.report_status(visit, "no-fresh-focus-registration")
-            return
-        if self.challenge is not None:
-            self.report_status(visit, "confirmation-busy")
-            return
-
-        self.challenge = evidence
-        self.pairings.emit("confirm", visit.pairing_id, visit=visit.token, head=visit.head)
-
-    def confirm(self, pairing_id, head, visit_token):
-        evidence = self.challenge
-        if evidence is None:
-            return
-        visit = evidence.visit
-        if (visit.pairing_id, visit.head, visit.token) != (pairing_id, head, visit_token):
-            return
-        if not self.challenge_is_current(evidence):
-            self.report_unique_visit_statuses((visit,), "focus-expired")
-            return
-
-        self.confirmation_pending = True
-        self.advance()
-
-    def challenge_is_current(self, evidence):
-        return (
-            self.sole_visit(evidence.visit.head) is evidence.visit
-            and time.monotonic() - evidence.focus.at < FOCUS_CREDIT_SECONDS
-        )
-
-    def finish_confirmation(self, evidence, matches):
-        if self.challenge is not evidence:
-            return
-
-        self.cancel_confirmation()
-        visit = evidence.visit
-        if not self.challenge_is_current(evidence):
-            self.report_unique_visit_statuses((visit,), "focus-expired")
-            return
-
-        self.first_observations.pop(visit.pairing_id, None)
-        registration = matches.registrations.get(visit.head)
-        if not same_registration(registration, evidence.registration):
-            if registration is None:
-                self.report_status(visit, matches.no_match_reason(visit.head))
-            else:
-                self.report_status(visit, "matching-session-changed")
-            return
-
-        focus = evidence.focus
-        if not self.confirms_target(focus.reverse.owner, focus.selection.terminal):
-            self.report_status(visit, "terminal-unconfirmed")
-            return
-
-        automatic = AutomaticBinding(visit.head, registration)
-        if not self.pairings.bind_automatically(visit.pairing_id, focus.selection, focus.reverse, automatic, visit.token):
-            self.report_status(visit, "pairing-conflict")
-        self.visits.pop(visit.pairing_id, None)
 
     def finish_motion(self, motion, matches):
         if self.motion is not motion:
@@ -1996,7 +1702,7 @@ class NaturalPairing:
         eligible_siblings = []
         for pair in candidates:
             automatic = pair.automatic
-            if automatic is not None and not same_registration(matches.get(automatic.head), automatic.registration):
+            if automatic is not None and not automatic.registration.same_session(matches.get(automatic.head)):
                 if pair.has_manual_link and self.confirms_target(pair.reverse.owner, pair.terminal):
                     manual = self.pairings.discard_automatic_provenance(pair)
                     if motion.direction == "browser" and motion.verification_token is None:
@@ -2049,8 +1755,9 @@ class NativeHost:
         self.automatic_echo_until = 0
         self.focus_debug_id = None
         self.focus_debug_since = 0
-        self.natural = NaturalPairing(
-            self.pairings, self.confirms_target, self.complete_motion, self.report_focus_debug,
+        self.evidence = LocalEvidence(
+            self.pairings, self.confirms_target, self.confirms_suggestion_target,
+            self.complete_motion, self.report_focus_debug,
         )
         self.accessibility = AccessibilitySession(self)
         self.ptyxis = PtyxisSession(self.accessibility.session_bus, self.owner_lost, self.owner_available)
@@ -2061,11 +1768,11 @@ class NativeHost:
     def stop(self):
         self.close_capture()
         self.close_passive_capture()
-        self.natural.stop()
+        self.evidence.stop()
         self.loop.quit()
 
     def clear_terminal_selection(self):
-        self.natural.cancel_motion()
+        self.evidence.cancel_motion()
         self.emit("selection-cleared", GROUP_SELECT_CAPABILITY_ID)
 
     def emit(self, kind, pairing_id, **fields):
@@ -2077,17 +1784,10 @@ class NativeHost:
         if kind == "forgotten":
             self.pairing_store.forget(pairing_id)
             self.discard_staged_link(pairing_id)
-            self.natural.discard_candidate(pairing_id)
         if kind in ("paired", "paired-existing", "natural-forgotten", "review-group-dropped"):
             pair = self.pairings.binding(fields.get("existing") or pairing_id)
-            # Only Ptyxis links have checkout evidence or survive a host restart.
+            # Only Ptyxis links survive a host restart.
             if pair is not None:
-                if kind == "paired-existing" or (kind == "paired" and not fields):
-                    self.natural.discard_evidence(
-                        lambda evidence: (
-                            evidence.focus.selection.terminal == pair.terminal or evidence.focus.reverse == pair.reverse
-                        )
-                    )
                 self.remember_pairing(pair)
 
         try:
@@ -2103,7 +1803,7 @@ class NativeHost:
         self.emit("group-select-ready", GROUP_SELECT_CAPABILITY_ID)
         self.emit("arm-shared-ready", GROUP_SELECT_CAPABILITY_ID)
         self.emit("focus-debug-ready", GROUP_SELECT_CAPABILITY_ID)
-        self.emit("review-suggestions-ready", GROUP_SELECT_CAPABILITY_ID)
+        self.emit("suggestions-ready", GROUP_SELECT_CAPABILITY_ID)
         self.report_browser_session()
         self.loop.run()
 
@@ -2127,7 +1827,10 @@ class NativeHost:
         self.stop()
         return GLib.SOURCE_REMOVE
 
-    def handle_command(self, kind, pairing_id, head=None, visit_token=None, siblings=()):
+    def handle_command(self, kind, pairing_id, argument=None, visit_token=None, siblings=()):
+        if kind == "obsolete":
+            return
+
         if kind == "check-browser-session":
             self.report_browser_session()
             return
@@ -2137,38 +1840,46 @@ class NativeHost:
             return
 
         if kind == "observe-reviews":
-            if pairing_id == self.natural.observation_id:
-                self.natural.observe_reviews = True
+            if pairing_id == self.evidence.observation_id and not self.evidence.observe_reviews:
+                self.discard_passive_focus()
+                self.evidence.observe_reviews = True
+                self.evidence.arm_focus()
             return
         if kind == "suggest-review":
-            self.natural.suggest_review(pairing_id, head)
+            self.evidence.suggest_review(pairing_id, argument)
             return
         if kind == "accept-review":
-            self.natural.accept_review(pairing_id, head)
+            if pairing_id in self.tern.links:
+                self.emit("review-refused", pairing_id)
+            else:
+                self.evidence.accept_review(pairing_id, argument)
             return
         if kind == "commit-review":
-            self.natural.commit_review(pairing_id)
+            self.evidence.commit_review(pairing_id)
             return
         if kind == "finish-review":
-            pair = self.natural.finish_review(pairing_id)
+            pair = self.evidence.finish_review(pairing_id)
             if pair is not None:
                 self.remember_pairing(pair)
             return
         if kind == "cancel-review":
-            self.natural.cancel_review(pairing_id)
+            self.evidence.cancel_review(pairing_id)
             return
         if kind == "drop-review-group":
             self.pairings.drop_review_group(pairing_id)
             return
 
-        if kind == "focus-debug" and self.natural.observation_id is not None:
-            self.focus_debug_id = pairing_id
-            self.focus_debug_since = time.monotonic()
-            if self.passive_capture is not None:
-                self.report_focus_debug("monitor-ready")
-            else:
-                self.passive_retry_at = 0
-                self.schedule_passive_start()
+        if kind == "focus-debug":
+            if self.evidence.observation_id is not None:
+                self.focus_debug_id = pairing_id
+                self.focus_debug_since = time.monotonic()
+                if self.passive_capture is not None:
+                    self.report_focus_debug("monitor-ready")
+                else:
+                    self.passive_retry_at = 0
+                    self.schedule_passive_start()
+                if not self.evidence.observe_reviews:
+                    self.evidence.arm_focus()
             return
         if kind == "focus-debug-off":
             if self.focus_debug_id == pairing_id:
@@ -2177,7 +1888,7 @@ class NativeHost:
 
         self.pairings.expire()
         if kind == "select-siblings":
-            self.natural.cancel_motion(direction="terminal")
+            self.evidence.cancel_motion(direction="terminal")
             self.stage_group_siblings(pairing_id, siblings)
             return
 
@@ -2185,16 +1896,6 @@ class NativeHost:
         self.staged_group = None
         if kind == "observe":
             self.start_observing(pairing_id)
-            self.emit("learning-ready", pairing_id)
-            return
-        if kind == "watch":
-            # Older clients cannot distinguish two visits to one live browser tab.
-            return
-        if kind == "visit":
-            self.natural.start_visit(pairing_id, head, visit_token)
-            return
-        if kind == "confirm":
-            self.natural.confirm(pairing_id, head, visit_token)
             return
         if kind == "unwatch":
             self.unwatch(pairing_id)
@@ -2205,18 +1906,17 @@ class NativeHost:
                 return
             if not self.pairings.has_id(pairing_id):
                 self.pairing_store.forget(pairing_id)
-            self.natural.discard_candidate(pairing_id)
             self.pairings.forget(pairing_id)
             return
         if kind == "select":
-            self.natural.cancel_motion()
+            self.evidence.cancel_motion()
             if pairing_id in self.tern.links:
                 self.tern.select(pairing_id, ())
             else:
                 self.select_terminal(pairing_id)
             return
         if kind == "select-group":
-            self.natural.cancel_motion()
+            self.evidence.cancel_motion()
             if staged_group is not None and staged_group[0] == pairing_id:
                 _, sibling_ids = staged_group
                 sibling_ids.update(siblings)
@@ -2229,7 +1929,7 @@ class NativeHost:
                 self.select_group(pairing_id, sibling_ids)
             return
         if kind == "cancel-select":
-            self.natural.cancel_motion(direction="terminal")
+            self.evidence.cancel_motion(direction="terminal")
             return
         if kind == "verify-selection":
             if pairing_id in self.tern.links:
@@ -2240,9 +1940,7 @@ class NativeHost:
         if pairing_id in self.tern.links or self.pairings.has_id(pairing_id):
             return
 
-        self.natural.discard_candidate(pairing_id)
-        self.natural.cancel_confirmation()
-        self.natural.cancel_motion()
+        self.evidence.cancel_motion()
         self.discard_passive_focus()
         self.close_capture()
         self.active_frames.clear()
@@ -2311,7 +2009,7 @@ class NativeHost:
             GLib.idle_add(self.check_restoration_heads)
 
     def check_restoration_heads(self, retry_size=None):
-        if self.natural.stopped:
+        if self.evidence.stopped:
             return GLib.SOURCE_REMOVE
 
         batch_size = len(self.restore_queue)
@@ -2322,7 +2020,7 @@ class NativeHost:
             evidence.pair.automatic.head
             for evidence, _record in islice(self.restore_queue.values(), batch_size)
         }
-        future = self.natural.worker.submit(inspect_heads, heads)
+        future = self.evidence.worker.submit(inspect_heads, heads)
         future.add_done_callback(
             lambda result: GLib.idle_add(
                 self.finish_restoration_batch, result, batch_size, retry_size is not None, time.monotonic()
@@ -2331,11 +2029,11 @@ class NativeHost:
         return GLib.SOURCE_REMOVE
 
     def finish_restoration_batch(self, result, batch_size, is_retry, finished_at):
-        if self.natural.stopped:
+        if self.evidence.stopped:
             return GLib.SOURCE_REMOVE
 
         inspection = result.result()
-        incomplete = inspection.inspection_failure == "incomplete-checkout-inspection"
+        incomplete = inspection.incomplete
 
         for remaining in range(batch_size, 0, -1):
             if incomplete or time.monotonic() - finished_at >= ECHO_SECONDS:
@@ -2354,7 +2052,7 @@ class NativeHost:
 
             _, (evidence, record) = self.restore_queue.popitem(last=False)
             self.finish_restoration(evidence, record, inspection.registrations)
-            if self.natural.stopped:
+            if self.evidence.stopped:
                 return GLib.SOURCE_REMOVE
 
         if self.restore_queue:
@@ -2377,7 +2075,7 @@ class NativeHost:
         if pair.automatic is not None:
             head = pair.automatic.head
             registration = matches.get(head)
-            if same_registration(registration, pair.automatic.registration):
+            if pair.automatic.registration.same_session(registration):
                 pair = replace(pair, automatic=AutomaticBinding(head, registration))
             elif pair.has_manual_link:
                 pair = replace(pair, automatic=None)
@@ -2406,7 +2104,7 @@ class NativeHost:
             with self.accessibility.limit_automatic_queries():
                 return (
                     self.accessibility.confirms_owner(evidence.owner, pair.terminal, timeout_ms=AUTOMATIC_BUS_TIMEOUT_MS)
-                    and self.accessibility.confirms_restored_endpoint(pair)
+                    and self.accessibility.confirms_endpoint(pair.frame, pair.terminal)
                     and self.ptyxis.verified_owner(timeout_ms=AUTOMATIC_BUS_TIMEOUT_MS) == evidence.owner
                 )
         except (GLib.Error, UncertainTree):
@@ -2424,24 +2122,23 @@ class NativeHost:
 
 
     def unwatch(self, pairing_id):
-        self.natural.unwatch(pairing_id)
-        if pairing_id == self.natural.observation_id:
+        if pairing_id == self.evidence.observation_id:
             self.focus_debug_id = None
-            self.natural.stop_observing()
+            self.evidence.stop_observing()
             self.close_passive_capture()
 
 
     def start_observing(self, observation_id):
-        if self.natural.observed_after is None or observation_id != self.natural.observation_id:
+        if self.evidence.observed_after is None or observation_id != self.evidence.observation_id:
             self.discard_passive_focus()
-            self.natural.start_observing(observation_id)
+            self.evidence.start_observing(observation_id)
             self.passive_retry_at = 0
 
         self.schedule_passive_start()
 
     def schedule_passive_start(self):
         if (
-            self.natural.observed_after is not None
+            self.evidence.observed_after is not None
             and self.passive_start is None
             and self.passive_capture is None
             and time.monotonic() >= self.passive_retry_at
@@ -2452,7 +2149,7 @@ class NativeHost:
         self.passive_start = None
         self.passive_retry_at = time.monotonic() + ECHO_SECONDS
         try:
-            self.passive_capture = self.ptyxis.capture_focus(self.natural.observation_id, passive=True)
+            self.passive_capture = self.ptyxis.capture_focus(self.evidence.observation_id, passive=True)
         except GLib.Error:
             # A missing owner or monitoring capability does not inhibit explicit pairing.
             self.passive_capture = None
@@ -2484,7 +2181,7 @@ class NativeHost:
             self.passive_capture = None
 
     def discard_passive_focus(self):
-        self.natural.clear_focus()
+        self.evidence.clear_focus()
         if self.passive_capture is not None:
             self.passive_capture.discard()
 
@@ -2523,9 +2220,8 @@ class NativeHost:
             self.discard_passive_focus()
             self.close_passive_capture()
 
-        self.natural.discard_evidence(lambda evidence: evidence.focus.reverse.owner.name == owner_name)
         self.pairings.remove_owner(owner_name)
-        self.natural.discard_review_focus(lambda focus: focus.reverse.owner.name == owner_name)
+        self.evidence.discard_review_focus(lambda focus: focus.reverse.owner.name == owner_name)
 
     def reverse_for(self, selection):
         capture = self.capture
@@ -2562,6 +2258,17 @@ class NativeHost:
         except GLib.Error:
             return False
 
+    def confirms_suggestion_target(self, focus):
+        selection = focus.selection
+        try:
+            with self.accessibility.limit_automatic_queries():
+                return (
+                    self.confirms_target(focus.reverse.owner, selection.terminal)
+                    and self.accessibility.confirms_endpoint(selection.frame, selection.terminal)
+                )
+        except (GLib.Error, UncertainTree):
+            return False
+
     def complete_motion(self, pair, direction, *, siblings=None, verification_token=None):
         if siblings is not None:
             self.complete_group_selection(pair, siblings)
@@ -2589,7 +2296,7 @@ class NativeHost:
         if pair is None or self.pairings.pending is not None:
             return
         if pair.automatic is not None:
-            self.natural.request_motion(pair, "browser", verification_token=verification_token)
+            self.evidence.request_motion(pair, "browser", verification_token=verification_token)
             return
 
         self.acknowledge_selection(pair, verification_token)
@@ -2654,7 +2361,7 @@ class NativeHost:
         if sibling_ids:
             siblings = tuple(pair for pair in self.pairings.bound.values() if pair.id in sibling_ids)
         if preferred.automatic is not None or any(pair.automatic is not None for pair in siblings):
-            self.natural.request_motion(preferred, "terminal", siblings=siblings)
+            self.evidence.request_motion(preferred, "terminal", siblings=siblings)
             return
 
         self.complete_group_selection(preferred, siblings)
@@ -2672,7 +2379,7 @@ class NativeHost:
             return
 
         if pair.automatic is not None:
-            self.natural.request_motion(pair, "terminal")
+            self.evidence.request_motion(pair, "terminal")
             return
 
         try:
@@ -2750,7 +2457,7 @@ class NativeHost:
             self.schedule_passive_start()
             return
         if enabled:
-            self.natural.clear_focus()
+            self.evidence.clear_focus()
 
         capture.record_focus(reference, enabled)
 
@@ -2772,14 +2479,7 @@ class NativeHost:
         if self.passive_capture is not None:
             self.passive_capture.record_focus(reference, False)
 
-        focus = self.natural.focus
-        if focus is not None and reference in (focus.selection.frame, focus.selection.terminal):
-            self.natural.clear_focus()
-
-        self.natural.discard_evidence(
-            lambda evidence: reference in (evidence.focus.selection.frame, evidence.focus.selection.terminal)
-        )
-        self.natural.discard_review_focus(
+        self.evidence.discard_review_focus(
             lambda candidate: reference in (candidate.selection.frame, candidate.selection.terminal)
         )
         self.pairings.remove_accessible(reference)
@@ -2797,8 +2497,7 @@ class NativeHost:
             self.discard_passive_focus()
             self.close_passive_capture()
 
-        self.natural.discard_evidence(lambda evidence: evidence.focus.selection.terminal[0] == bus_name)
-        self.natural.discard_review_focus(lambda focus: focus.selection.terminal[0] == bus_name)
+        self.evidence.discard_review_focus(lambda focus: focus.selection.terminal[0] == bus_name)
         self.pairings.remove_application(bus_name)
         self.active_frames.clear()
         self.focused_terminals.clear()
@@ -2815,7 +2514,7 @@ class NativeHost:
 
         try:
             if has_passive_focus and self.pairings.pending is None and time.monotonic() >= self.automatic_echo_until:
-                self.capture_natural_focus(capture)
+                self.capture_passive_focus(capture)
             if not has_pairings:
                 return GLib.SOURCE_REMOVE
 
@@ -2828,11 +2527,11 @@ class NativeHost:
                 previous_terminal = self.pairings.last_terminal
                 selected = self.pairings.observe(selection, self.active_frames, self.focused_terminals, self.reverse_for)
                 if selection is not None and selection.terminal != previous_terminal:
-                    self.natural.cancel_motion()
+                    self.evidence.cancel_motion()
                     if selection.terminal not in self.pairings.bound:
                         self.emit("selection-cleared", GROUP_SELECT_CAPABILITY_ID)
                 if selected is not None:
-                    self.natural.request_motion(selected, "browser")
+                    self.evidence.request_motion(selected, "browser")
         except (GLib.Error, UncertainTree):
             # A disappearing or changing object is not evidence of a selection.
             pass
@@ -2844,8 +2543,10 @@ class NativeHost:
 
         return GLib.SOURCE_REMOVE
 
-    def capture_natural_focus(self, capture):
+    def capture_passive_focus(self, capture):
         if capture.focus_overflow or capture.bus.is_closed():
+            return
+        if self.focus_debug_id is None and not self.evidence.observe_reviews:
             return
 
         try:
@@ -2854,13 +2555,8 @@ class NativeHost:
             if selection is None:
                 self.report_focus_debug("terminal-unconfirmed")
                 return
-            is_bound = selection.terminal in self.pairings.bound
-            if is_bound and self.focus_debug_id is None and not self.natural.observe_reviews:
-                return
             if not self.confirms_target(capture.owner, selection.terminal):
                 self.report_focus_debug("terminal-unconfirmed")
-                visits = self.natural.unbound_unique_visits()
-                self.natural.report_unique_visit_statuses(visits.values(), "terminal-unconfirmed")
                 return
 
             focus = capture.take_passive_focus(selection)
@@ -2871,12 +2567,11 @@ class NativeHost:
         if focus is None:
             self.report_focus_debug("tab-id-unconfirmed")
         elif not capture.bus.is_closed():
-            if is_bound:
+            if selection.terminal in self.pairings.bound:
                 self.report_focus_debug("already-linked", focus.reverse)
             else:
                 self.report_focus_debug("tab-verified", focus.reverse)
-            if not is_bound or self.natural.observe_reviews:
-                self.natural.offer_focus(focus)
+            self.evidence.offer_focus(focus)
 
 
 def main():

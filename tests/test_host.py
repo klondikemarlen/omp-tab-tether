@@ -19,7 +19,6 @@ from host.tern_panes import TernPanes
 
 from host.tab_tether import (
     ACCESSIBLE_ROOT,
-    FOCUS_CREDIT_SECONDS,
     FOCUS_TAB_ACTION,
     GROUP_SELECT_CAPABILITY_ID,
     GROUP_SELECT_SECONDS,
@@ -37,8 +36,8 @@ from host.tab_tether import (
     CommandDecoder,
     FocusCapture,
     InvalidMessage,
-    NaturalFocus,
     NativeHost,
+    ObservedFocus,
     Pairing,
     Pairings,
     PtyxisOwner,
@@ -55,9 +54,7 @@ FIRST = "00000000-0000-4000-8000-000000000001"
 SECOND = "00000000-0000-4000-8000-000000000002"
 THIRD = "00000000-0000-4000-8000-000000000004"
 OBSERVATION = "00000000-0000-4000-8000-000000000003"
-FIRST_VISIT = 1
-SECOND_VISIT = 2
-THIRD_VISIT = 3
+PULL_REQUEST = "author/project#42"
 PTYXIS_A = "10000000-0000-4000-8000-000000000001"
 PTYXIS_B = "10000000-0000-4000-8000-000000000002"
 OWNER = PtyxisOwner(":1.21", 412)
@@ -69,6 +66,9 @@ FOCUSED = Selection(FRAME, TERMINAL, True)
 OTHER_FOCUSED = Selection(FRAME, OTHER_TERMINAL, True)
 HEAD = ("head-owner/head-repo", "feature/example", "a" * 40)
 OMP_INSTANCE = "a" * 32
+OTHER_OMP_INSTANCE = "b" * 32
+REVISION = "82bde679-eda9-4452-93e6-62eaa70805e8"
+OTHER_REVISION = "82bde679-eda9-4452-93e6-62eaa70805e9"
 
 
 def native_frame(kind, pairing_id, **fields):
@@ -175,56 +175,21 @@ class FramingTests(unittest.TestCase):
         with self.assertRaises(InvalidMessage):
             list(CommandDecoder().feed(native_frame("arm", "not-an-id")))
 
-    def test_learning_commands_identify_the_exact_head_and_visit(self):
-        repository, branch, sha = HEAD
-        head = {
-            "repository": repository.upper(),
-            "branch": branch,
-            "sha": sha,
-        }
-        frame = (
-            native_frame("visit", FIRST, head=head, visit=FIRST_VISIT)
-            + native_frame("confirm", FIRST, head=head, visit=FIRST_VISIT)
-        )
+    def test_lookup_requires_an_exact_pull_request_id(self):
+        frame = native_frame("suggest-review", FIRST, pullRequest=PULL_REQUEST)
+        self.assertEqual(list(CommandDecoder().feed(frame)), [("suggest-review", FIRST, PULL_REQUEST)])
 
-        self.assertEqual(list(CommandDecoder().feed(frame)), [
-            ("visit", FIRST, HEAD, FIRST_VISIT),
-            ("confirm", FIRST, HEAD, FIRST_VISIT),
+        for identifier in ("author/project#0", "author/project#9007199254740992", "https://github.com/author/project/pull/42"):
+            with self.subTest(identifier=identifier), self.assertRaises(InvalidMessage):
+                list(CommandDecoder().feed(native_frame("suggest-review", FIRST, pullRequest=identifier)))
+
+    def test_accept_only_decodes_a_canonical_random_offer_id(self):
+        self.assertEqual(list(CommandDecoder().feed(native_frame("accept-review", FIRST, offer=SECOND))), [
+            ("accept-review", FIRST, SECOND),
         ])
-
-    def test_visit_requires_a_full_sha(self):
-        repository, branch, sha = HEAD
-        frame = native_frame("visit", FIRST, visit=FIRST_VISIT, head={
-            "repository": repository,
-            "branch": branch,
-            "sha": sha[:7],
-        })
-
-        with self.assertRaises(InvalidMessage):
-            list(CommandDecoder().feed(frame))
-
-    def test_visit_requires_a_positive_safe_json_integer(self):
-        repository, branch, sha = HEAD
-        head = {
-            "repository": repository,
-            "branch": branch,
-            "sha": sha,
-        }
-
-        for visit in (False, True, -1, 0, 1.0, 2**53, "1"):
-            with self.subTest(visit=visit), self.assertRaises(InvalidMessage):
-                list(CommandDecoder().feed(native_frame("visit", FIRST, visit=visit, head=head)))
-
-    def test_visit_accepts_the_largest_safe_json_integer(self):
-        repository, branch, sha = HEAD
-        visit = 2**53 - 1
-        frame = native_frame("visit", FIRST, visit=visit, head={
-            "repository": repository,
-            "branch": branch,
-            "sha": sha,
-        })
-
-        self.assertEqual(list(CommandDecoder().feed(frame)), [("visit", FIRST, HEAD, visit)])
+        for offer in ("{" + SECOND + "}", GROUP_SELECT_CAPABILITY_ID, None, "not-an-id"):
+            with self.subTest(offer=offer), self.assertRaises(InvalidMessage):
+                list(CommandDecoder().feed(native_frame("accept-review", FIRST, offer=offer)))
 
     def test_observe_and_unwatch_use_the_existing_opaque_id(self):
         frame = native_frame("observe", OBSERVATION) + native_frame("unwatch", FIRST)
@@ -257,33 +222,15 @@ class FramingTests(unittest.TestCase):
             "existing": FIRST,
         })
 
-    def test_automatic_confirmation_events_include_the_visit_and_head(self):
-        repository, branch, sha = HEAD
+    def test_empty_lookup_replies_with_an_empty_offer_list(self):
         stream = io.BytesIO()
 
-        write_event(stream, "confirm", FIRST, visit=SECOND_VISIT, head=HEAD)
+        write_event(stream, "review-offers", FIRST, offers=[])
 
         self.assertEqual(json.loads(stream.getvalue()[HEADER.size:]), {
-            "type": "confirm",
+            "type": "review-offers",
             "id": FIRST,
-            "visit": SECOND_VISIT,
-            "head": {
-                "repository": repository,
-                "branch": branch,
-                "sha": sha,
-            },
-        })
-
-    def test_learning_status_frame_contains_only_visit_correlation_and_reason(self):
-        stream = io.BytesIO()
-
-        write_event(stream, "learning-status", FIRST, visit=FIRST_VISIT, reason="no-matching-checkout")
-
-        self.assertEqual(json.loads(stream.getvalue()[HEADER.size:]), {
-            "type": "learning-status",
-            "id": FIRST,
-            "visit": FIRST_VISIT,
-            "reason": "no-matching-checkout",
+            "offers": [],
         })
 
     def test_restored_event_contains_only_pairing_id_and_verified_capabilities(self):
@@ -615,7 +562,7 @@ class ReverseSelectionTests(unittest.TestCase):
         self.host.pairing_store = PairingStore(None)
         self.host.capture = None
         self.host.passive_capture = None
-        self.host.natural = Mock()
+        self.host.evidence = Mock()
         self.host.accessibility = Mock(spec=AccessibilitySession)
         self.host.accessibility.confirms_owner.return_value = True
         self.host.accessibility.can_select_tab.return_value = True
@@ -861,7 +808,7 @@ class ReverseSelectionTests(unittest.TestCase):
 
 class FocusRegistrationTests(unittest.TestCase):
     def test_focus_requires_a_registration_newer_than_observation_start(self):
-        focus = NaturalFocus(FOCUSED, ReverseTarget(OWNER, PTYXIS_A), 10)
+        focus = ObservedFocus(FOCUSED, ReverseTarget(OWNER, PTYXIS_A), 10)
         registration = Registration(OMP_INSTANCE, 700, "421", 10_000_000_000, 1)
         with patch("host.tab_tether.discovery.snapshot_registrations", return_value={
             registration.instance: registration,
@@ -870,7 +817,7 @@ class FocusRegistrationTests(unittest.TestCase):
             self.assertEqual(registration_for_focus(focus, 9_999_999_999), (registration, None))
 
     def test_overlapping_focus_evidence_is_refused_even_when_one_session_is_closer(self):
-        focus = NaturalFocus(FOCUSED, ReverseTarget(OWNER, PTYXIS_A), 10)
+        focus = ObservedFocus(FOCUSED, ReverseTarget(OWNER, PTYXIS_A), 10)
         matching = Registration(OMP_INSTANCE, 700, "421", 10_000_000_000, 1)
         overlapping = Registration("b" * 32, 701, "422", 10_100_000_000, 1)
         with patch("host.tab_tether.discovery.snapshot_registrations", return_value={
@@ -1004,7 +951,7 @@ class RestorationTests(unittest.TestCase):
         self.accessibility.restoration_scope.return_value = "desktop-a"
         self.accessibility.limit_automatic_queries.side_effect = nullcontext
         self.accessibility.confirms_owner.return_value = True
-        self.accessibility.confirms_restored_endpoint.return_value = True
+        self.accessibility.confirms_endpoint.return_value = True
         self.ptyxis = self.enterContext(patch("host.tab_tether.PtyxisSession")).return_value
         self.ptyxis.verified_owner.return_value = OWNER
         self.mock_write_event = self.enterContext(patch("host.tab_tether.write_event"))
@@ -1068,14 +1015,14 @@ class RestorationTests(unittest.TestCase):
         host = self.connect()
         reverse = ReverseTarget(OWNER, PTYXIS_A)
         automatic = AutomaticBinding(HEAD, self.registration)
-        host.pairings.bind_automatically(FIRST, FOCUSED, reverse, automatic, FIRST_VISIT)
+        host.remember_pairing(Pairing(FIRST, FRAME, TERMINAL, reverse, automatic))
 
         host.stop()
         self.mock_write_event.reset_mock()
 
     def request_automatic_restore(self, host):
         future = Future()
-        with patch.object(host.natural.worker, "submit", return_value=future) as submit:
+        with patch.object(host.evidence.worker, "submit", return_value=future) as submit:
             host.handle_command("restore", FIRST)
             self.finish_idle()
 
@@ -1100,6 +1047,19 @@ class RestorationTests(unittest.TestCase):
 
         host.pairings.observe(FOCUSED, set(), {TERMINAL})
         self.assertEqual(self.mock_write_event.call_args.args[1:], ("selected", FIRST))
+
+    def test_host_restores_legacy_group_proof_without_requiring_omp(self):
+        original = self.connect()
+        reverse = ReverseTarget(OWNER, PTYXIS_A)
+        original.remember_pairing(Pairing(FIRST, FRAME, TERMINAL, reverse, review_group=True))
+        host = self.connect()
+
+        host.handle_command("restore", FIRST)
+
+        self.assertEqual(self.mock_write_event.call_args.args[1:], ("restored", FIRST))
+        self.assertEqual(self.mock_write_event.call_args.kwargs, {"head": None, "reverse": True, "review_group": True})
+        self.mock_inspect_heads.assert_not_called()
+        self.ptyxis.select.assert_not_called()
 
     def test_fresh_host_restores_forward_only_pair_without_inventing_reverse(self):
         self.save_manual_pair(reverse=False)
@@ -1168,7 +1128,7 @@ class RestorationTests(unittest.TestCase):
 
         future = Future()
         with patch("host.tab_tether.matching_heads", return_value={}):
-            with patch.object(host.natural.worker, "submit", return_value=future) as submit:
+            with patch.object(host.evidence.worker, "submit", return_value=future) as submit:
                 host.handle_command("select", FIRST)
 
         work, heads = submit.call_args.args
@@ -1181,9 +1141,7 @@ class RestorationTests(unittest.TestCase):
         original = self.connect()
         reverse = ReverseTarget(OWNER, PTYXIS_A)
         automatic = AutomaticBinding(HEAD, self.registration)
-        original.pairings.bind_automatically(FIRST, FOCUSED, reverse, automatic, FIRST_VISIT)
-        original.pairings.arm(SECOND, float("inf"), None, share_existing=True)
-        original.pairings.observe(FOCUSED, {FRAME}, {TERMINAL}, lambda _selection: reverse)
+        original.remember_pairing(Pairing(FIRST, FRAME, TERMINAL, reverse, automatic, has_manual_link=True))
         original.stop()
         self.mock_write_event.reset_mock()
 
@@ -1209,7 +1167,7 @@ class RestorationTests(unittest.TestCase):
         delayed_check = Future()
         fresh_check = Future()
 
-        with patch.object(host.natural.worker, "submit", side_effect=(delayed_check, fresh_check)):
+        with patch.object(host.evidence.worker, "submit", side_effect=(delayed_check, fresh_check)):
             host.handle_command("restore", FIRST)
             self.finish_idle()
             delayed_check.set_result(self.live_inspection)
@@ -1231,7 +1189,7 @@ class RestorationTests(unittest.TestCase):
         delayed_check = Future()
         delayed_retry = Future()
 
-        with patch.object(host.natural.worker, "submit", side_effect=(delayed_check, delayed_retry)):
+        with patch.object(host.evidence.worker, "submit", side_effect=(delayed_check, delayed_retry)):
             host.handle_command("restore", FIRST)
             self.finish_idle()
             for proof in (delayed_check, delayed_retry):
@@ -1253,11 +1211,11 @@ class RestorationTests(unittest.TestCase):
     def test_incomplete_checkout_inspection_does_not_expire_a_learned_link(self):
         self.save_automatic_pair()
         host = self.connect()
-        incomplete = CheckoutMatches({}, inspection_failure="incomplete-checkout-inspection")
+        incomplete = CheckoutMatches({}, incomplete=True)
         first = Future()
         retry = Future()
 
-        with patch.object(host.natural.worker, "submit", side_effect=(first, retry)):
+        with patch.object(host.evidence.worker, "submit", side_effect=(first, retry)):
             host.handle_command("restore", FIRST)
             self.finish_idle()
             first.set_result(incomplete)
@@ -1286,7 +1244,7 @@ class RestorationTests(unittest.TestCase):
 
     def test_terminal_unverifiable_after_native_host_restart_expires_pair(self):
         self.save_manual_pair()
-        self.accessibility.confirms_restored_endpoint.return_value = False
+        self.accessibility.confirms_endpoint.return_value = False
         host = self.connect()
 
         host.handle_command("restore", FIRST)
@@ -1309,10 +1267,9 @@ class RestorationTests(unittest.TestCase):
             instance = f"{index + 1:032x}"
             pid = 918 + index
             registration = replace(self.registration, instance=instance, pid=pid)
-            selection = Selection(FRAME, terminal, True)
             reverse = ReverseTarget(OWNER, tab_uuid)
             automatic = AutomaticBinding(head, registration)
-            original.pairings.bind_automatically(pairing_id, selection, reverse, automatic, index + 1)
+            original.remember_pairing(Pairing(pairing_id, FRAME, terminal, reverse, automatic))
             pairing_ids.append(pairing_id)
             live_terminals.add(terminal)
             live_heads[head] = registration
@@ -1333,7 +1290,7 @@ class RestorationTests(unittest.TestCase):
         self.mock_write_event.reset_mock()
         closed_id = pairing_ids[-1]
         live_terminals.remove((BUS, "/terminal128"))
-        self.accessibility.confirms_restored_endpoint.side_effect = lambda pair: pair.terminal in live_terminals
+        self.accessibility.confirms_endpoint.side_effect = lambda _frame, terminal: terminal in live_terminals
         self.mock_inspect_heads.return_value = CheckoutMatches(live_heads)
         host = self.connect()
         future = Future()
@@ -1342,7 +1299,7 @@ class RestorationTests(unittest.TestCase):
         oldest_head = (HEAD[0], HEAD[1], "0" * 39 + "1")
 
         # Ask for the oldest last, after both the former storage and queue limits.
-        with patch.object(host.natural.worker, "submit", return_value=future) as submit:
+        with patch.object(host.evidence.worker, "submit", return_value=future) as submit:
             for pairing_id in (*newer_ids, oldest_id):
                 host.handle_command("restore", pairing_id)
 
@@ -1367,7 +1324,7 @@ class RestorationTests(unittest.TestCase):
         self.save_automatic_pair()
         record = self.runtime / STORE_DIRECTORY / f"{FIRST}.json"
         self.assertTrue(record.is_file())
-        self.accessibility.confirms_restored_endpoint.return_value = False
+        self.accessibility.confirms_endpoint.return_value = False
         host = self.connect()
 
         with patch("host.tab_tether.time.monotonic", return_value=10):
@@ -1411,16 +1368,14 @@ class RestorationTests(unittest.TestCase):
         self.assertEqual(self.mock_write_event.call_args.args[1:], ("expired", FIRST))
 
 
-class NaturalPairingTests(unittest.TestCase):
+class LocalEvidenceTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.0
         self.events = []
-        self.learning_statuses = []
         self.jobs = []
         self.registrations = {}
-        self.live_heads = {
-            HEAD: OMP_INSTANCE,
-        }
+        self.live_heads = {HEAD: OMP_INSTANCE}
+        self.review_claims = {}
         self.focus_sequence = 0
         mocks = self.enterContext(ExitStack())
         mocks.enter_context(patch("host.tab_tether.time.monotonic", side_effect=lambda: self.now))
@@ -1431,15 +1386,17 @@ class NaturalPairingTests(unittest.TestCase):
         mocks.enter_context(patch("host.tab_tether.write_event", side_effect=self.record_event))
         mocks.enter_context(patch("host.tab_tether.discovery.snapshot_registrations", side_effect=self.snapshot))
         mocks.enter_context(patch("host.tab_tether.discovery.inspect_checkout_matches", side_effect=self.match_local_heads))
-        self.arm_focus_reporting_mock = mocks.enter_context(patch(
-            "host.tab_tether.discovery.arm_focus_reporting",
-            side_effect=lambda: bool(self.registrations),
+        self.lookup_claims = mocks.enter_context(patch(
+            "host.tab_tether.discovery.matching_review_claims",
+            side_effect=self.match_review_claims,
         ))
+        mocks.enter_context(patch("host.tab_tether.discovery.arm_focus_reporting"))
         self.accessibility = mocks.enter_context(patch("host.tab_tether.AccessibilitySession")).return_value
         self.accessibility.confirms_owner.return_value = True
         self.accessibility.can_select_tab.return_value = True
         self.accessibility.restoration_scope.return_value = None
         self.accessibility.focused_selection.side_effect = self.focused_selection
+        self.accessibility.confirms_endpoint.return_value = True
         self.accessibility.limit_automatic_queries.side_effect = nullcontext
         self.ptyxis = mocks.enter_context(patch("host.tab_tether.PtyxisSession")).return_value
         self.ptyxis.verified_owner.return_value = OWNER
@@ -1449,7 +1406,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.ptyxis.capture_focus.return_value = self.capture
         self.host = NativeHost()
         self.host.pairings.clock = lambda: self.now
-        self.host.natural.worker.submit = self.submit
+        self.host.evidence.worker.submit = self.submit
         self.addCleanup(self.host.stop)
 
     def now_ns(self):
@@ -1457,16 +1414,12 @@ class NaturalPairingTests(unittest.TestCase):
 
     def record_event(
         self, _stream, kind, pairing_id, *, visit=None, head=None, existing=None, reason=None,
-        tab=None, browser_session=None, can_recheck_browser_session=False, offer=None, review_group=False,
+        tab=None, browser_session=None, can_recheck_browser_session=False, offers=None,
     ):
-        if kind == "learning-status":
-            self.learning_statuses.append((pairing_id, visit, reason))
-        elif kind == "focus-debug":
+        if kind == "focus-debug":
             self.events.append((kind, pairing_id, reason, tab))
-        elif offer is not None:
-            self.events.append((kind, pairing_id, offer))
-        elif review_group:
-            self.events.append((kind, pairing_id, {"reverse": True, "reviewGroup": True}))
+        elif offers is not None:
+            self.events.append((kind, pairing_id, offers))
         elif existing is not None:
             self.events.append((kind, pairing_id, existing))
         elif head is not None:
@@ -1489,6 +1442,14 @@ class NaturalPairingTests(unittest.TestCase):
             for head, instance in self.live_heads.items()
             if head in requested_heads and instance in registrations
         })
+
+    def match_review_claims(self, pull_request, instances):
+        return {
+            instance: (self.registrations[instance], revision)
+            for instance in instances
+            if instance in self.registrations
+            and (revision := self.review_claims.get((instance, pull_request))) is not None
+        }
 
     def submit(self, work, *args):
         future = Future()
@@ -1537,9 +1498,9 @@ class NaturalPairingTests(unittest.TestCase):
         self.host.state_changed(selection.terminal, "focused", True)
         self.capture.filter_message(None, withdrawal(tab_uuid, sender=sender), True)
 
-    def publish_focus(self):
+    def publish_focus(self, instance=OMP_INSTANCE, pid=700):
         self.focus_sequence += 1
-        registration = Registration(OMP_INSTANCE, 700, "421", self.now_ns(), self.focus_sequence)
+        registration = Registration(instance, pid, "421", self.now_ns(), self.focus_sequence)
         self.registrations[registration.instance] = registration
         return registration
 
@@ -1554,33 +1515,31 @@ class NaturalPairingTests(unittest.TestCase):
         self.host.start_passive_capture()
         self.now += 1
 
-    def visit(self, visit_token=FIRST_VISIT, pairing_id=FIRST, head=HEAD):
-        self.host.handle_command("visit", pairing_id, head, visit_token)
-
-    def confirm(self, visit_token=SECOND_VISIT):
-        self.host.handle_command("confirm", FIRST, HEAD, visit_token)
+    def enable_suggestions(self):
+        self.observe_passively()
+        self.host.handle_command("observe-reviews", OBSERVATION)
         self.finish_worker()
 
-    def see_focus(self, selection=FOCUSED, tab_uuid=PTYXIS_A):
+    def see_focus(self, selection=FOCUSED, tab_uuid=PTYXIS_A, *, instance=OMP_INSTANCE, pid=700):
         self.now += 1
-        registration = self.publish_focus()
+        registration = self.publish_focus(instance, pid)
         self.show_terminal(selection, tab_uuid)
         self.settle_terminal()
         return registration
 
-    def start_second_visit(self):
-        self.observe_passively()
-        self.visit()
-        registration = self.see_focus()
-        self.host.handle_command("unwatch", FIRST)
-        self.visit(SECOND_VISIT)
-        return registration
+    def lookup_suggestions(self, request_id=FIRST):
+        self.host.handle_command("suggest-review", request_id, PULL_REQUEST)
+        self.finish_worker()
+        kind, response_id, offers = self.events[-1]
+        self.assertEqual((kind, response_id), ("review-offers", request_id))
+        return offers
 
-    def learn_pair(self):
-        self.start_second_visit()
-        registration = self.see_focus()
-        self.confirm()
-        self.events.clear()
+    def restore_legacy_pair(self):
+        self.accessibility.selection.return_value = FOCUSED
+        registration = self.publish_focus()
+        reverse = ReverseTarget(OWNER, PTYXIS_A)
+        automatic = AutomaticBinding(HEAD, registration)
+        self.host.pairings.restore(Pairing(FIRST, FRAME, TERMINAL, reverse, automatic))
         return registration
 
     def arm_shared(self, pairing_id):
@@ -1600,99 +1559,18 @@ class NaturalPairingTests(unittest.TestCase):
         self.now += 0.2
         self.host.observe()
 
-    def test_observe_advertises_learning_protocol(self):
-        self.host.handle_command("observe", OBSERVATION)
+    def test_legacy_discovery_messages_cannot_start_a_binding(self):
+        self.enable_suggestions()
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
+        for kind in ("watch", "visit", "confirm"):
+            frame = native_frame(kind, FIRST, head=HEAD, visit=1)
+            for command in CommandDecoder().feed(frame):
+                self.host.handle_command(*command)
+            self.see_focus()
 
-        self.assertEqual(self.events, [("learning-ready", OBSERVATION)])
-
-    def test_eligible_public_visits_rearm_focus_without_crediting_an_observation(self):
-        self.observe_passively()
-        self.visit()
-        self.finish_worker()
-        self.visit()  # Replayed visit must not request another rearm.
-        self.finish_worker()
-        self.arm_focus_reporting_mock.assert_called_once_with()
-
-        self.host.handle_command("unwatch", FIRST)
-        self.visit(SECOND_VISIT)
-        self.finish_worker()
-
-        self.assertEqual(self.arm_focus_reporting_mock.call_count, 2)
-        self.assertEqual(self.events, [])
-
-    def test_missing_focus_registration_is_reported_without_polling(self):
-        self.observe_passively()
-        self.visit()
-
-        self.finish_worker()
-
-        self.assertEqual(self.learning_statuses, [
-            (FIRST, FIRST_VISIT, "waiting-for-focus"),
-            (FIRST, FIRST_VISIT, "no-focus-registration"),
-        ])
-        self.arm_focus_reporting_mock.assert_called_once_with()
-
-    def test_an_arm_result_cannot_report_for_a_replaced_visit(self):
-        self.observe_passively()
-        self.visit()
-        apply_arm = self.complete_evidence()
-        self.visit(SECOND_VISIT)
-        self.learning_statuses.clear()
-
-        apply_arm()
-
-        self.assertEqual(self.learning_statuses, [])
-
-    def test_focus_from_another_registered_session_does_not_count_as_a_checkout_miss(self):
-        self.observe_passively()
-        self.visit()
-        other = Registration("b" * 32, 701, "422", 0, 0)
-        self.registrations[other.instance] = other
-        self.live_heads[HEAD] = other.instance
-
-        self.see_focus()
-
-        self.assertEqual(self.learning_statuses, [
-            (FIRST, FIRST_VISIT, "waiting-for-focus"),
-            (FIRST, FIRST_VISIT, "focused-session-not-matching"),
-        ])
-
-    def test_a_moved_focus_registration_is_not_reported_as_another_session(self):
-        self.observe_passively()
-        self.visit()
-        self.finish_worker()
-        self.now += 1
-        self.publish_focus()
-        self.show_terminal()
-        self.now += 0.2
-        self.host.observe()
-        apply_focus = self.complete_evidence()
-        apply_focus()
-        self.publish_focus()
-
-        self.finish_worker()
-
-        self.assertEqual(self.learning_statuses[-1], (FIRST, FIRST_VISIT, "focus-registration-changed"))
-
-    def test_a_refusal_from_old_discovery_cannot_report_for_the_replacement_visit(self):
-        self.observe_passively()
-        self.visit()
-        self.finish_worker()
-        self.live_heads.clear()
-        self.now += 1
-        self.publish_focus()
-        self.show_terminal()
-        self.now += 0.2
-        self.host.observe()
-        apply_focus = self.complete_evidence()
-        apply_focus()
-        apply_match = self.complete_evidence()
-        self.visit(SECOND_VISIT)
-        self.learning_statuses.clear()
-
-        apply_match()
-
-        self.assertEqual(self.learning_statuses, [])
+        self.assertFalse(self.host.pairings.bound)
+        self.lookup_claims.assert_not_called()
+        self.ptyxis.select.assert_not_called()
 
     def test_focus_debug_reports_monitor_failure_instead_of_claiming_focus_is_ready(self):
         self.ptyxis.capture_focus.return_value = None
@@ -1724,7 +1602,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events[4][3], shell_tab)
         self.assertNotEqual(omp_tab, shell_tab)
         self.assertEqual(self.host.pairings.bound, {})
-        self.assertEqual(self.learning_statuses, [])
+        self.lookup_claims.assert_not_called()
 
     def test_focus_debug_identifies_an_accessibility_focus_without_a_matching_gtk_notification(self):
         self.observe_passively()
@@ -1739,6 +1617,7 @@ class NaturalPairingTests(unittest.TestCase):
     def test_focus_debug_does_not_report_a_previous_logs_pending_omp_result(self):
         self.observe_passively()
         self.host.handle_command("focus-debug", SECOND)
+        self.finish_worker()
         self.publish_focus()
         self.show_terminal()
         self.now += 0.2
@@ -1753,82 +1632,168 @@ class NaturalPairingTests(unittest.TestCase):
             (SECOND, "monitor-ready"), (SECOND, "tab-verified"), (THIRD, "monitor-ready"),
         ])
 
-    def test_review_suggestion_binds_only_after_an_explicit_acceptance_without_switching_tabs(self):
+    def test_suggestions_are_off_without_opt_in_even_with_debug_enabled(self):
         self.observe_passively()
-        self.host.handle_command("observe-reviews", OBSERVATION)
-        registration = self.see_focus()
-        with patch("host.tab_tether.discovery.unique_review_claim", return_value=(registration, "current")):
-            self.host.handle_command("suggest-review", FIRST, "author/project#42")
-            self.finish_worker()
-            (_, _, offer), = self.events
-            self.assertIsNone(self.host.pairings.binding(SECOND))
+        self.host.handle_command("focus-debug", SECOND)
+        self.see_focus()
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
 
-            self.host.handle_command("accept-review", SECOND, offer)
-            self.finish_worker()
-            self.assertIsNone(self.host.pairings.binding(SECOND))
-            self.host.handle_command("commit-review", SECOND)
-            self.assertEqual(self.events[-1], ("review-committed", SECOND))
-            self.assertTrue(self.host.pairings.binding(SECOND).review_group)
-            self.host.handle_command("finish-review", SECOND)
+        self.assertEqual(self.lookup_suggestions(), [])
+        self.lookup_claims.assert_not_called()
+        self.assertFalse(self.host.pairings.bound)
 
-        self.assertTrue(self.host.pairings.binding(SECOND).review_group)
+    def test_lists_exact_matches_and_chooses_only_the_second_without_switching(self):
+        self.enable_suggestions()
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
+        self.review_claims[(OTHER_OMP_INSTANCE, PULL_REQUEST)] = OTHER_REVISION
+        self.see_focus()
+        self.see_focus(OTHER_FOCUSED, PTYXIS_B, instance=OTHER_OMP_INSTANCE, pid=701)
+
+        latest, previous = self.lookup_suggestions()
+        self.assertRegex(latest["label"], r"^Ptyxis · [0-9a-f]{6} · last focused$")
+        self.assertRegex(previous["label"], r"^Ptyxis · [0-9a-f]{6} · previous$")
+        self.assertNotEqual(latest["terminalLabel"], previous["terminalLabel"])
+        self.assertFalse(self.host.pairings.bound)
+
+        self.host.handle_command("accept-review", SECOND, previous["id"])
+        self.finish_worker()
+        self.assertEqual(self.events[-1], ("review-prepared", SECOND))
+        self.assertFalse(self.host.pairings.bound)
+
+        self.host.handle_command("commit-review", SECOND)
+        self.finish_worker()
+        self.assertEqual(self.events[-1], ("review-committed", SECOND))
+        self.host.handle_command("finish-review", SECOND)
+
+        self.assertEqual(self.host.pairings.bound, {
+            TERMINAL: Pairing(SECOND, FRAME, TERMINAL, ReverseTarget(OWNER, PTYXIS_A)),
+        })
+        self.lookup_claims.assert_called_with(PULL_REQUEST, (OMP_INSTANCE,))
         self.ptyxis.select.assert_not_called()
 
+    def test_repeat_lookup_keeps_opaque_ids_when_verified_focus_order_changes(self):
+        self.enable_suggestions()
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
+        self.review_claims[(OTHER_OMP_INSTANCE, PULL_REQUEST)] = OTHER_REVISION
+        self.see_focus()
+        self.see_focus(OTHER_FOCUSED, PTYXIS_B, instance=OTHER_OMP_INSTANCE, pid=701)
+        first_lookup = self.lookup_suggestions()
+        self.see_focus()
+
+        second_lookup = self.lookup_suggestions(THIRD)
+
+        self.assertEqual(
+            [(offer["id"], offer["terminalLabel"]) for offer in second_lookup],
+            [(offer["id"], offer["terminalLabel"]) for offer in reversed(first_lookup)],
+        )
+
+    def test_pair_during_a_popup_refresh_still_validates_the_chosen_offer(self):
+        self.enable_suggestions()
+        self.see_focus()
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
+        offer, = self.lookup_suggestions()
+        self.host.handle_command("suggest-review", THIRD, PULL_REQUEST)
+        finish_refresh = self.complete_evidence()
+        self.events.clear()
+
+        self.host.handle_command("accept-review", SECOND, offer["id"])
+        finish_refresh()
+        self.finish_worker()
+
+        self.assertEqual(self.events, [("review-prepared", SECOND)])
+        self.assertFalse(self.host.pairings.bound)
+
     def test_review_suggestion_refuses_acceptance_after_the_session_context_changes(self):
-        self.observe_passively()
-        self.host.handle_command("observe-reviews", OBSERVATION)
-        registration = self.see_focus()
-        with patch("host.tab_tether.discovery.unique_review_claim", return_value=(registration, "old")) as claim:
-            self.host.handle_command("suggest-review", FIRST, "author/project#42")
-            self.finish_worker()
-            (_, _, offer), = self.events
+        self.enable_suggestions()
+        self.see_focus()
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
+        offer, = self.lookup_suggestions()
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = OTHER_REVISION
 
-            claim.return_value = (registration, "new")
-            self.host.handle_command("accept-review", SECOND, offer)
-            self.finish_worker()
+        self.host.handle_command("accept-review", SECOND, offer["id"])
+        self.finish_worker()
 
-        self.assertIsNone(self.host.pairings.binding(SECOND))
+        self.assertFalse(self.host.pairings.bound)
         self.assertEqual(self.events[-1], ("review-refused", SECOND))
 
-    def test_review_commit_is_refused_if_the_prepared_terminal_disappears(self):
-        self.observe_passively()
-        self.host.handle_command("observe-reviews", OBSERVATION)
-        registration = self.see_focus()
-        with patch("host.tab_tether.discovery.unique_review_claim", return_value=(registration, "current")):
-            self.host.handle_command("suggest-review", FIRST, "author/project#42")
-            self.finish_worker()
-            (_, _, offer), = self.events
-            self.host.handle_command("accept-review", SECOND, offer)
-            self.finish_worker()
+    def prepare_suggestion_for_commit(self):
+        self.enable_suggestions()
+        self.see_focus()
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
+        offer, = self.lookup_suggestions()
+        self.host.handle_command("accept-review", SECOND, offer["id"])
+        self.finish_worker()
         self.assertEqual(self.events[-1], ("review-prepared", SECOND))
 
-        self.host.terminal_removed(TERMINAL)
+    def test_review_commit_rechecks_the_prepared_claim(self):
+        self.prepare_suggestion_for_commit()
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = OTHER_REVISION
+
         self.host.handle_command("commit-review", SECOND)
+        self.finish_worker()
 
         self.assertEqual(self.events[-1], ("review-refused", SECOND))
-        self.assertIsNone(self.host.pairings.binding(SECOND))
+        self.assertFalse(self.host.pairings.bound)
 
-    def test_cancelled_review_acceptance_keeps_the_previous_forward_only_manual_tether(self):
-        self.observe_passively()
-        self.host.handle_command("observe-reviews", OBSERVATION)
+    def test_review_commit_refuses_a_removed_terminal_even_if_its_omp_claim_is_live(self):
+        self.prepare_suggestion_for_commit()
+        self.host.terminal_removed(TERMINAL)
+
+        self.host.handle_command("commit-review", SECOND)
+        self.finish_worker()
+
+        self.assertEqual(self.events[-1], ("review-refused", SECOND))
+        self.assertFalse(self.host.pairings.bound)
+
+    def test_review_commit_rechecks_the_exact_accessibility_endpoint(self):
+        self.prepare_suggestion_for_commit()
+        self.accessibility.confirms_endpoint.return_value = False
+
+        self.host.handle_command("commit-review", SECOND)
+        self.finish_worker()
+
+        self.assertEqual(self.events[-1], ("review-refused", SECOND))
+        self.assertFalse(self.host.pairings.bound)
+
+    def test_offer_can_upgrade_a_forward_only_link_and_cancel_restores_original(self):
+        self.enable_suggestions()
         manual = Pairing(FIRST, FRAME, TERMINAL, None)
-        self.host.pairings.bound[TERMINAL] = manual
-        registration = self.see_focus()
-        with patch("host.tab_tether.discovery.unique_review_claim", return_value=(registration, "current")):
-            self.host.handle_command("suggest-review", SECOND, "author/project#42")
-            self.finish_worker()
-            kind, request_id, offer = self.events[-1]
-            self.assertEqual((kind, request_id), ("review-offer", SECOND))
-            self.host.handle_command("accept-review", THIRD, offer)
-            self.finish_worker()
-            self.host.handle_command("commit-review", THIRD)
-            self.assertEqual(self.events[-1], ("review-committed", THIRD, FIRST))
-            self.assertTrue(self.host.pairings.binding(FIRST).review_group)
-            self.assertEqual(self.host.pairings.binding(FIRST).reverse, ReverseTarget(OWNER, PTYXIS_A))
+        self.host.pairings.restore(manual)
+        self.see_focus()
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
+        offer, = self.lookup_suggestions(SECOND)
+        self.assertEqual(offer["existing"], FIRST)
 
+        self.host.handle_command("accept-review", THIRD, offer["id"])
+        self.finish_worker()
+        self.host.handle_command("commit-review", THIRD)
+        self.finish_worker()
+
+        self.assertEqual(self.events[-1], ("review-committed", THIRD, FIRST))
+        binding = self.host.pairings.binding(FIRST)
+        self.assertEqual(binding.reverse, ReverseTarget(OWNER, PTYXIS_A))
+        self.assertFalse(binding.review_group)
         self.host.handle_command("cancel-review", THIRD)
-
         self.assertEqual(self.host.pairings.binding(FIRST), manual)
+
+    def test_opt_out_revokes_inflight_offers_and_preserves_existing_selection(self):
+        self.enable_suggestions()
+        self.host.pairings.restore(Pairing(SECOND, FRAME, TERMINAL, ReverseTarget(OWNER, PTYXIS_A)))
+        self.see_focus()
+        self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
+        offer, = self.lookup_suggestions()
+        self.host.handle_command("suggest-review", THIRD, PULL_REQUEST)
+        apply_offers = self.complete_evidence()
+        self.events.clear()
+
+        self.host.handle_command("unwatch", OBSERVATION)
+        apply_offers()
+        self.host.handle_command("accept-review", FIRST, offer["id"])
+        self.host.handle_command("select", SECOND)
+        self.finish_worker()
+
+        self.assertEqual(self.events, [("review-refused", FIRST)])
+        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
 
     def test_startup_advertises_supported_commands_without_observing_or_selecting(self):
         self.host.loop = Mock()
@@ -1842,10 +1807,10 @@ class NaturalPairingTests(unittest.TestCase):
             ("group-select-ready", GROUP_SELECT_CAPABILITY_ID),
             ("arm-shared-ready", GROUP_SELECT_CAPABILITY_ID),
             ("focus-debug-ready", GROUP_SELECT_CAPABILITY_ID),
-            ("review-suggestions-ready", GROUP_SELECT_CAPABILITY_ID),
+            ("suggestions-ready", GROUP_SELECT_CAPABILITY_ID),
             ("restore-ready", GROUP_SELECT_CAPABILITY_ID, {"canRecheckBrowserSession": True}),
         ])
-        self.assertIsNone(self.host.natural.observed_after)
+        self.assertIsNone(self.host.evidence.observed_after)
         self.ptyxis.capture_focus.assert_not_called()
         self.ptyxis.select.assert_not_called()
 
@@ -1863,7 +1828,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events, [
             ("restore-ready", GROUP_SELECT_CAPABILITY_ID, {"browserSession": "firefox-session"}),
         ])
-        self.assertIsNone(self.host.natural.observed_after)
+        self.assertIsNone(self.host.evidence.observed_after)
         self.ptyxis.capture_focus.assert_not_called()
         self.ptyxis.select.assert_not_called()
 
@@ -1925,7 +1890,7 @@ class NaturalPairingTests(unittest.TestCase):
         ])
 
     def test_explicit_capture_preserves_learned_validation_and_keeps_the_id_when_the_head_changes(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         explicit_capture = self.arm_shared(SECOND)
         self.capture_shared_selection(explicit_capture)
         self.host.handle_command("select-group", FIRST)
@@ -1949,7 +1914,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events[-1], ("forgotten", FIRST))
 
     def test_stale_learned_proof_does_not_verify_a_browser_restore_on_a_shared_terminal(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         explicit_capture = self.arm_shared(SECOND)
         self.capture_shared_selection(explicit_capture)
         self.accessibility.role.return_value = Atspi.Role.TERMINAL
@@ -1966,365 +1931,8 @@ class NaturalPairingTests(unittest.TestCase):
             ("selection-verified", FIRST, 18),
         ])
 
-    def test_natural_discovery_cannot_replace_an_explicit_binding_with_matching_evidence(self):
-        self.capture_shared_selection(self.arm_shared(FIRST))
-        self.observe_passively()
-        self.visit(FIRST_VISIT, SECOND)
-        self.see_focus()
-        self.host.handle_command("unwatch", SECOND)
-        self.visit(SECOND_VISIT, SECOND)
-        self.see_focus()
-        self.host.handle_command("confirm", SECOND, HEAD, SECOND_VISIT)
-        self.finish_worker()
-
-        self.host.handle_command("select", SECOND)
-        self.ptyxis.select.assert_not_called()
-        self.host.handle_command("select", FIRST)
-        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
-        self.assertEqual(self.events, [])
-
-    def test_legacy_watch_can_never_establish_automatic_pair(self):
-        self.observe_passively()
-        self.host.handle_command("watch", FIRST, HEAD)
-        self.see_focus()
-
-        self.assertEqual(self.events, [])
-        self.assertEqual(self.learning_statuses, [])
-        self.ptyxis.select.assert_not_called()
-
-    def test_first_visit_does_not_pair_or_move_either_endpoint(self):
-        self.observe_passively()
-        self.visit()
-        self.see_focus()
-        self.host.handle_command("select", FIRST)
-        self.finish_worker()
-
-        self.assertEqual(self.events, [])
-        self.ptyxis.select.assert_not_called()
-
-    def test_two_independent_visits_over_time_pair_only_after_head_confirmation(self):
-        self.start_second_visit()
-        self.now += FOCUS_CREDIT_SECONDS + 1
-        self.see_focus()
-
-        self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD)])
-        self.confirm()
-        self.assertEqual(self.events[-1], ("paired", FIRST, SECOND_VISIT))
-        self.ptyxis.select.assert_not_called()
-
-    def test_terminal_focus_can_precede_second_visit_without_scanning_unrelated_widgets(self):
-        self.observe_passively()
-        self.visit()
-        self.see_focus()
-        self.host.handle_command("unwatch", FIRST)
-        self.accessibility.selection.side_effect = UncertainTree
-        self.now += FOCUS_CREDIT_SECONDS + 1
-        self.see_focus()
-        self.host.state_changed(TERMINAL, "focused", False)
-
-        self.visit(SECOND_VISIT)
-        self.finish_worker()
-        self.confirm()
-
-        self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD), ("paired", FIRST, SECOND_VISIT)])
-        self.assertNotIn((FIRST, SECOND_VISIT, "waiting-for-focus"), self.learning_statuses)
-
-    def test_repeated_terminal_focus_in_one_browser_visit_does_not_pair(self):
-        self.observe_passively()
-        self.visit()
-        self.see_focus()
-        self.see_focus()
-        self.see_focus()
-
-        self.assertEqual(self.events, [])
-        self.assertEqual(self.learning_statuses, [
-            (FIRST, FIRST_VISIT, "waiting-for-focus"),
-            (FIRST, FIRST_VISIT, "first-visit-credited"),
-            (FIRST, FIRST_VISIT, "waiting-for-next-visit"),
-        ])
-
-    def test_replayed_browser_visit_cannot_reinforce_first_observation(self):
-        self.observe_passively()
-        self.visit()
-        self.see_focus()
-        self.host.handle_command("unwatch", FIRST)
-        self.visit()
-        self.see_focus()
-
-        self.assertEqual(self.events, [])
-
-    def test_lower_unseen_visit_cannot_reinforce_first_observation(self):
-        self.observe_passively()
-        self.visit(THIRD_VISIT)
-        self.see_focus()
-        self.host.handle_command("unwatch", FIRST)
-        self.visit(SECOND_VISIT)
-        self.see_focus()
-
-        self.assertEqual(self.events, [])
-
-    def test_learning_continues_after_more_than_16384_visits(self):
-        self.observe_passively()
-        for visit in range(1, 16385):
-            self.visit(visit)
-            self.host.handle_command("unwatch", FIRST)
-
-        self.visit(16385)
-        self.see_focus()
-        self.host.handle_command("unwatch", FIRST)
-        self.visit(16386)
-        self.see_focus()
-        self.confirm(16386)
-
-        self.assertEqual(self.events, [("confirm", FIRST, 16386, HEAD), ("paired", FIRST, 16386)])
-
-    def test_same_registration_timestamp_cannot_credit_a_new_visit(self):
-        self.observe_passively()
-        self.visit()
-        self.show_terminal()
-        self.now += 0.05
-        registration = self.publish_focus()
-        self.now += 0.15
-        self.host.observe()
-        self.finish_worker()
-        self.host.handle_command("unwatch", FIRST)
-        self.visit(SECOND_VISIT)
-        self.registrations[registration.instance] = replace(registration, sequence=2)
-        self.show_terminal()
-        self.settle_terminal()
-
-        self.assertEqual(self.events, [])
-
-    def test_same_registration_sequence_cannot_credit_a_new_visit(self):
-        registration = self.start_second_visit()
-        self.now += 1
-        self.registrations[registration.instance] = replace(registration, focus_ns=self.now_ns())
-        self.show_terminal()
-        self.settle_terminal()
-
-        self.assertEqual(self.events, [])
-
-    def test_overlapping_terminal_focus_does_not_attach_the_wrong_tab(self):
-        self.start_second_visit()
-        self.show_terminal()
-        self.host.state_changed(TERMINAL, "focused", False)
-        self.now += 0.05
-        self.publish_focus()
-        self.show_terminal(OTHER_FOCUSED, PTYXIS_B)
-        self.settle_terminal()
-
-        self.assertEqual(self.events, [])
-        self.ptyxis.select.assert_not_called()
-
-    def test_overlapping_omp_focus_cannot_credit_a_stock_terminal_focus(self):
-        self.start_second_visit()
-        self.now += 1
-        registration = self.publish_focus()
-        other_registration = replace(registration, instance="b" * 32, pid=701)
-        self.registrations[other_registration.instance] = other_registration
-        self.show_terminal()
-        self.settle_terminal()
-
-        self.assertEqual(self.events, [])
-        self.assertEqual(self.learning_statuses[-1], (FIRST, SECOND_VISIT, "ambiguous-focus-registration"))
-
-    def test_no_producer_means_no_automatic_pair_despite_stock_terminal_focus(self):
-        self.start_second_visit()
-        self.now += 1
-        self.registrations.clear()
-        self.show_terminal()
-        self.settle_terminal()
-
-        self.assertEqual(self.events, [])
-        self.assertEqual(self.learning_statuses[-1], (FIRST, SECOND_VISIT, "no-focus-registration"))
-
-    def test_foreign_notification_cannot_credit_genuine_omp_focus(self):
-        self.start_second_visit()
-        self.now += 1
-        self.publish_focus()
-        self.show_terminal(sender=":1.22")
-        self.settle_terminal()
-
-        self.assertEqual(self.events, [])
-
-    def test_a_focus_timestamp_before_opt_in_cannot_pair(self):
-        self.publish_focus()
-        self.now += 0.02
-        self.host.handle_command("observe", OBSERVATION)
-        self.events.clear()
-        self.host.start_passive_capture()
-        self.visit()
-        self.show_terminal()
-        self.settle_terminal()
-        self.now += 1
-        self.host.handle_command("unwatch", FIRST)
-        self.visit(SECOND_VISIT)
-        self.see_focus()
-
-        self.assertEqual(self.events, [])
-
-    def test_unmatched_focus_credit_expires_before_a_browser_watch(self):
-        self.observe_passively()
-        self.visit()
-        self.see_focus()
-        self.host.handle_command("unwatch", FIRST)
-        self.see_focus()
-        self.now += FOCUS_CREDIT_SECONDS
-        self.visit(SECOND_VISIT)
-        self.finish_worker()
-
-        self.assertEqual(self.events, [])
-        self.assertEqual(self.learning_statuses[-1], (FIRST, SECOND_VISIT, "focus-expired"))
-
-    def test_overlapping_visits_to_same_head_veto_pending_learning(self):
-        self.start_second_visit()
-        self.visit(THIRD_VISIT, SECOND)
-        self.see_focus()
-
-        self.assertEqual(self.events, [])
-        self.assertEqual(self.learning_statuses[-2:], [
-            (FIRST, SECOND_VISIT, "ambiguous-browser-visit"),
-            (SECOND, THIRD_VISIT, "ambiguous-browser-visit"),
-        ])
-
-    def test_competing_firefox_candidate_does_not_inherit_or_reinforce_evidence(self):
-        self.observe_passively()
-        self.visit()
-        self.see_focus()
-        self.host.handle_command("unwatch", FIRST)
-        self.visit(SECOND_VISIT, SECOND)
-        self.see_focus()
-        self.host.handle_command("unwatch", SECOND)
-        self.visit(THIRD_VISIT)
-        self.see_focus()
-
-        self.assertEqual(self.events, [])
-
-    def test_candidate_cannot_reuse_credit_from_a_different_ptyxis_tab_uuid(self):
-        self.start_second_visit()
-        self.see_focus(FOCUSED, PTYXIS_B)
-
-        self.assertEqual(self.events, [])
-        self.assertEqual(self.learning_statuses[-1], (FIRST, SECOND_VISIT, "evidence-conflict"))
-
-    def test_rotated_process_epoch_cannot_supply_a_second_matching_visit(self):
-        registration = self.start_second_visit()
-        self.now += 1
-        rotated = replace(registration, start_ticks="422", focus_ns=self.now_ns(), sequence=2)
-        self.registrations[registration.instance] = rotated
-        self.show_terminal()
-        self.settle_terminal()
-
-        self.assertEqual(self.events, [])
-
-    def test_unwatch_while_matching_cannot_be_reversed_by_the_worker(self):
-        self.start_second_visit()
-        self.finish_worker()
-        self.now += 1
-        self.publish_focus()
-        self.show_terminal()
-        self.now += 0.2
-        self.host.observe()
-        apply_focus = self.complete_evidence()
-        apply_focus()
-        apply_match = self.complete_evidence()
-        self.learning_statuses.clear()
-
-        self.host.handle_command("unwatch", FIRST)
-        apply_match()
-
-        self.assertEqual(self.events, [])
-        self.assertEqual(self.learning_statuses, [])
-
-    def test_stale_firefox_confirmation_does_not_complete_current_visit(self):
-        self.start_second_visit()
-        self.see_focus()
-
-        self.confirm(FIRST_VISIT)
-
-        self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD)])
-
-    def test_unwatch_revokes_in_flight_confirmation(self):
-        self.start_second_visit()
-        self.see_focus()
-        self.host.handle_command("confirm", FIRST, HEAD, SECOND_VISIT)
-        apply_confirmation = self.complete_evidence()
-
-        self.host.handle_command("unwatch", FIRST)
-        apply_confirmation()
-
-        self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD)])
-
-    def test_another_terminal_focus_cancels_outstanding_confirmation(self):
-        self.start_second_visit()
-        self.see_focus()
-        self.host.handle_command("confirm", FIRST, HEAD, SECOND_VISIT)
-        apply_confirmation = self.complete_evidence()
-        self.now += 1
-        self.publish_focus()
-        self.show_terminal(OTHER_FOCUSED, PTYXIS_B)
-        self.now += 0.2
-        self.host.observe()
-
-        apply_confirmation()
-        self.finish_worker()
-
-        self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD)])
-
-    def test_revalidating_changed_local_head_vetoes_binding(self):
-        self.start_second_visit()
-        self.see_focus()
-        self.live_heads.clear()
-
-        self.confirm()
-
-        self.assertEqual(self.events, [("confirm", FIRST, SECOND_VISIT, HEAD)])
-        self.assertEqual(self.learning_statuses[-1], (FIRST, SECOND_VISIT, "no-matching-checkout"))
-
-    def test_opt_out_discards_provisional_evidence(self):
-        self.observe_passively()
-        self.visit()
-        self.see_focus()
-        self.host.handle_command("unwatch", OBSERVATION)
-        self.capture.bus = Mock(spec=Gio.DBusConnection)
-        self.capture.bus.is_closed.return_value = False
-        self.observe_passively()
-
-        self.visit(SECOND_VISIT)
-        self.see_focus()
-
-        self.assertEqual(self.events, [])
-
-    def test_forget_discards_provisional_evidence(self):
-        self.observe_passively()
-        self.visit()
-        self.see_focus()
-        self.host.handle_command("forget", FIRST)
-
-        self.visit(SECOND_VISIT)
-        self.see_focus()
-
-        self.assertEqual(self.events, [])
-
-    def test_new_host_does_not_inherit_a_provisional_observation(self):
-        self.observe_passively()
-        self.visit()
-        self.see_focus()
-        self.host.stop()
-        self.host = NativeHost()
-        self.host.natural.worker.submit = self.submit
-        self.addCleanup(self.host.stop)
-        self.capture.bus = Mock(spec=Gio.DBusConnection)
-        self.capture.bus.is_closed.return_value = False
-        self.observe_passively()
-
-        self.visit(SECOND_VISIT)
-        self.see_focus()
-
-        self.assertEqual(self.events, [])
-
     def test_new_omp_focus_sequence_keeps_the_same_live_bidirectional_pair(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.host.state_changed(TERMINAL, "focused", False)
         self.see_focus()
 
@@ -2335,7 +1943,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
 
     def test_reverse_activation_echo_cannot_report_terminal_focus_back_to_firefox(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.host.state_changed(TERMINAL, "focused", False)
         self.host.handle_command("select", FIRST)
         self.finish_worker()
@@ -2347,7 +1955,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
 
     def test_head_change_forgets_auto_pair_before_a_terminal_focus_report(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.live_heads.clear()
         self.host.state_changed(TERMINAL, "focused", False)
         self.see_focus()
@@ -2355,7 +1963,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events, [("forgotten", FIRST)])
 
     def test_rotated_omp_registration_cannot_reuse_the_old_automatic_pair(self):
-        registration = self.learn_pair()
+        registration = self.restore_legacy_pair()
         self.registrations.clear()
         new_registration = replace(registration, instance="b" * 32)
         self.registrations[new_registration.instance] = new_registration
@@ -2368,7 +1976,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.ptyxis.select.assert_not_called()
 
     def test_new_ptyxis_owner_cannot_receive_an_automatic_selection(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.ptyxis.verified_owner.return_value = PtyxisOwner(":1.22", 413)
 
         self.host.handle_command("select", FIRST)
@@ -2377,30 +1985,6 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events, [("forgotten", FIRST)])
         self.ptyxis.select.assert_not_called()
 
-    def test_pending_duplicate_tab_cannot_disrupt_or_steal_established_pair(self):
-        self.learn_pair()
-        self.visit(THIRD_VISIT, SECOND)
-        self.host.state_changed(TERMINAL, "focused", False)
-        self.see_focus()
-
-        self.host.handle_command("select", SECOND)
-        self.host.handle_command("select", FIRST)
-        self.finish_worker()
-
-        self.assertEqual(self.events, [("selected", FIRST)])
-        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
-
-    def test_unwatch_and_opt_out_retain_established_pair(self):
-        self.learn_pair()
-        self.host.handle_command("unwatch", FIRST)
-        self.host.handle_command("unwatch", OBSERVATION)
-
-        self.host.handle_command("select", FIRST)
-        self.finish_worker()
-
-        self.assertEqual(self.events, [])
-        self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
-
     def bind_explicit_sibling(self):
         self.host.pairings.arm(SECOND, self.host.pairings.clock() + 30, None)
         reverse = ReverseTarget(OWNER, PTYXIS_B)
@@ -2408,7 +1992,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.events.clear()
 
     def test_group_revalidates_automatic_preference_before_switching(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.bind_explicit_sibling()
         self.accessibility.can_select_group.return_value = True
         self.host.handle_command("select-group", FIRST, siblings=[SECOND])
@@ -2419,7 +2003,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
 
     def test_invalid_automatic_sibling_cannot_block_a_preferred_explicit_link(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.bind_explicit_sibling()
         self.live_heads.clear()
         self.accessibility.can_select_group.side_effect = lambda _preferred, siblings: not siblings
@@ -2431,7 +2015,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_B))
 
     def test_invalid_automatic_preference_cannot_activate_any_link(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.bind_explicit_sibling()
         self.live_heads.clear()
 
@@ -2442,7 +2026,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.ptyxis.select.assert_not_called()
 
     def test_browser_cancellation_vetoes_a_queued_group_even_after_matching(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.host.handle_command("select-group", FIRST)
         apply_match = self.complete_evidence()
 
@@ -2452,7 +2036,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.ptyxis.select.assert_not_called()
 
     def test_group_result_that_overruns_its_deadline_cannot_move_ptyxis(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.host.handle_command("select-group", FIRST)
         self.now += GROUP_SELECT_SECONDS
 
@@ -2461,7 +2045,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.ptyxis.select.assert_not_called()
 
     def test_verify_selection_revalidates_a_live_automatic_binding_before_replying(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.accessibility.role.return_value = Atspi.Role.TERMINAL
         self.accessibility.focused_terminal_frame.return_value = FRAME
 
@@ -2472,7 +2056,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events, [("selection-verified", FIRST, 17)])
 
     def test_verify_selection_does_not_confirm_an_automatic_binding_whose_checkout_no_longer_matches(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.accessibility.role.return_value = Atspi.Role.TERMINAL
         self.accessibility.focused_terminal_frame.return_value = FRAME
         self.live_heads.clear()
@@ -2483,7 +2067,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events, [("forgotten", FIRST)])
 
     def test_verify_selection_cannot_revive_a_binding_forgotten_while_its_checkout_was_verified(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.accessibility.role.return_value = Atspi.Role.TERMINAL
         self.accessibility.focused_terminal_frame.return_value = FRAME
         self.host.handle_command("verify-selection", FIRST, visit_token=17)
@@ -2495,7 +2079,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events, [("forgotten", FIRST)])
 
     def test_manual_unlinked_selection_clears_older_browser_switches_once(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.show_terminal(OTHER_FOCUSED, PTYXIS_B)
 
         self.settle_terminal()
@@ -2504,7 +2088,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events, [("selection-cleared", GROUP_SELECT_CAPABILITY_ID)])
 
     def test_manual_sibling_selection_is_reported_inside_group_echo_window(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.bind_explicit_sibling()
         self.host.handle_command("select-group", SECOND, siblings=[FIRST])
         self.finish_worker()
@@ -2517,7 +2101,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_B))
 
     def test_group_echo_does_not_hide_a_manual_return_to_the_same_window(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.host.handle_command("select-group", FIRST)
         self.finish_worker()
         self.host.pairings.observe(None, set(), set())
@@ -2529,7 +2113,7 @@ class NaturalPairingTests(unittest.TestCase):
         self.assertEqual(self.events, [("selected", FIRST)])
 
     def test_forget_removes_only_requested_pair(self):
-        self.learn_pair()
+        self.restore_legacy_pair()
         self.host.pairings.arm(SECOND, self.host.pairings.clock() + 30, None)
         reverse = ReverseTarget(OWNER, PTYXIS_B)
         self.host.pairings.observe(OTHER_FOCUSED, {FRAME}, {OTHER_TERMINAL}, lambda _: reverse)
@@ -2597,7 +2181,7 @@ class TreeTests(unittest.TestCase):
             },
         )
 
-        self.assertTrue(tree.confirms_restored_endpoint(Pairing(FIRST, FRAME, TERMINAL, None)))
+        self.assertTrue(tree.confirms_endpoint(FRAME, TERMINAL))
 
     def test_restore_rejects_frame_duplicated_in_accessibility_tree(self):
         frame_states = showing()
@@ -2617,7 +2201,7 @@ class TreeTests(unittest.TestCase):
             },
         )
 
-        self.assertFalse(tree.confirms_restored_endpoint(Pairing(FIRST, FRAME, TERMINAL, None)))
+        self.assertFalse(tree.confirms_endpoint(FRAME, TERMINAL))
 
     def test_focused_terminal_is_verified_in_its_showing_frame_without_scanning_siblings(self):
         panel = (BUS, "/panel")
