@@ -35,7 +35,9 @@ Manual links belong to the individual Firefox tab. To follow a PR across all its
 
 With Firefox add-on 0.14.0 or later, you can also pair the PR’s **Commits** tab manually with one terminal. Turn on **Natural pairing**, then open individual commits in new tabs from that list. Firefox must identify the opening tab and the same PR in the same window and container. A standalone `…/commit/<sha>` URL or a pasted link won’t copy the pairing.
 
-Opening several commits in the background leaves your current view in place. Each new link can be paused or removed separately and ends when its tab leaves the PR. If the original link is paused or there’s more than one terminal, use **Pair a tab…** instead.
+Opening several commits in the background leaves your current view in place. Each new link can be paused or removed separately and ends when its tab leaves the PR.
+
+If the PR already has a shared pairing, new commits follow that pairing instead of copying the **Commits** tab’s manual link. To add a separate link, choose **Pair a tab…** on the new commit. Use the same option if you previously removed the shared pairing, paused the original link, or paired the opening tab with more than one terminal.
 
 Starting with 0.9.0 of both the add-on and helper, leave your paired Firefox and Ptyxis tabs open during a normal Firefox add-on update. The running add-on passes its links to the new version without opening, reloading, or selecting a tab. Both ends must still be verifiable. For a learned link, the same OMP session must still match the repository, branch, and commit recorded at pairing time; recovery does not query GitHub for newer commits.
 

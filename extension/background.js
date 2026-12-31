@@ -740,7 +740,9 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
     inheritCommitLink(target, opening.source, tab.url).finally(() => {
       const { selection } = target.commitCheck
       target.commitCheck = null
-      if (selection) followNewTabSelection(target, selection)
+      if (selection) {
+        followNewTabSelection(target, selection)
+      }
     })
   } else if (newTabSelection) {
     followNewTabSelection(target, newTabSelection)
