@@ -2376,6 +2376,31 @@ test("when a prepared suggestion cannot be committed, Firefox does not add a lin
   assert.deepEqual(linkIds(firefox, 1), [])
 })
 
+test("when the tab changes PR before preparation finishes, Firefox cancels without requesting a commit", async () => {
+  // Arrange
+  const firefox = await openFirefox([prTab(1, firstPr)])
+  await firefox.setSuggestionsEnabled(true)
+  const [connection] = firefox.connections
+  const popup = await openSuggestedPullRequest(firefox, 1, [firstOffer])
+  const beforePair = connection.sent.length
+  const accepted = firefox.acceptSuggestion(1, popup.actionToken, firstOffer.id)
+  await setImmediate()
+  const { id } = connection.sent.at(-1)
+
+  // Act
+  firefox.tabs.get(1).url = secondPr
+  connection.receive.emit("review-prepared", id)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(connection.sent.slice(beforePair), [
+    { type: "accept-review", id, offer: firstOffer.id },
+    { type: "cancel-review", id },
+  ])
+  assert.equal(await accepted, false)
+  assert.deepEqual(linkIds(firefox, 1), [])
+})
+
 test("when the tab changes PR before its update event, Firefox cancels a late committed suggestion", async () => {
   // Arrange
   const firefox = await openFirefox([prTab(1, firstPr)])
@@ -2898,7 +2923,49 @@ function legacyGroupUpdateFixture({ groupTabIds, commitTabId, pausedTabIds = [],
   return { storage, tabValues, terminal }
 }
 
-async function openLegacyReview() {
+async function openLegacyReview(tabs, { storage, tabValues }) {
+  return openFirefox(tabs, {
+    storage,
+    tabValues,
+    installReason: "update",
+    previousVersion: "0.14.0",
+  })
+}
+
+async function restoreLegacyReview() {
+  const idle = prTab(1, nonPr)
+  const overview = prTab(2, firstPr)
+  const pausedFiles = prTab(3, `${firstPr}/files`)
+  const commit = prTab(4, `https://github.com/owner/project/commit/${commitSha}`)
+  const tabs = [idle, overview, pausedFiles, commit]
+  const { storage, tabValues, terminal } = legacyGroupUpdateFixture({
+    groupTabIds: [overview.id, pausedFiles.id, commit.id],
+    commitTabId: commit.id,
+    pausedTabIds: [pausedFiles.id],
+  })
+  const firefox = await openLegacyReview(tabs, { storage, tabValues })
+  const [connection] = firefox.connections
+  connection.receive.emit("restored", terminal, { reverse: true, reviewGroup: true })
+  await setImmediate()
+  return { firefox, connection, terminal, overview, pausedFiles, commit, tabs, tabValues }
+}
+
+test("when a 0.14 shared link awaits native proof, its marked tab remains unpaired", async () => {
+  // Arrange
+  const overview = prTab(2, firstPr)
+  const saved = legacyGroupUpdateFixture({ groupTabIds: [overview.id] })
+
+  // Act
+  const firefox = await openLegacyReview([prTab(1, nonPr), overview], saved)
+  const [connection] = firefox.connections
+
+  // Assert
+  assert.deepEqual(connection.sent, [{ type: "restore", id: saved.terminal }])
+  assert.deepEqual(linkIds(firefox, overview.id), [])
+})
+
+test("when a 0.14 shared link is verified, only matching marked tabs receive direct links", async () => {
+  // Arrange
   const idle = prTab(1, nonPr)
   const overview = prTab(2, firstPr)
   const pausedFiles = prTab(3, `${firstPr}/files`)
@@ -2913,38 +2980,8 @@ async function openLegacyReview() {
     pausedTabIds: [pausedFiles.id],
   })
   tabValues.delete(replaced.id)
-  const firefox = await openFirefox(tabs, {
-    storage,
-    tabValues,
-    installReason: "update",
-    previousVersion: "0.14.0",
-  })
+  const firefox = await openLegacyReview(tabs, { storage, tabValues })
   const [connection] = firefox.connections
-  return { firefox, connection, terminal, overview, pausedFiles, commit, changedReview, replaced, unmarked, tabs, tabValues }
-}
-
-async function restoreLegacyReview() {
-  const review = await openLegacyReview()
-  review.connection.receive.emit("restored", review.terminal, { reverse: true, reviewGroup: true })
-  await setImmediate()
-  return review
-}
-
-test("when a 0.14 shared link awaits native proof, its marked tab remains unpaired", async () => {
-  // Arrange
-  const { firefox, connection, overview, terminal } = await openLegacyReview()
-
-  // Act
-  const links = linkIds(firefox, overview.id)
-
-  // Assert
-  assert.deepEqual(connection.sent, [{ type: "restore", id: terminal }])
-  assert.deepEqual(links, [])
-})
-
-test("when a 0.14 shared link is verified, only matching marked tabs receive direct links", async () => {
-  // Arrange
-  const { firefox, connection, terminal, overview, pausedFiles, commit, changedReview, replaced, unmarked } = await openLegacyReview()
 
   // Act
   connection.receive.emit("restored", terminal, { reverse: true, reviewGroup: true })
@@ -3074,16 +3111,11 @@ test("when a tab leaves the imported review, its old shared link stops following
   const idle = prTab(1, nonPr)
   const overview = prTab(2, firstPr)
   const { storage, tabValues, terminal } = legacyGroupUpdateFixture({ groupTabIds: [overview.id] })
-  const firefox = await openFirefox([idle, overview], {
-    storage,
-    tabValues,
-    installReason: "update",
-    previousVersion: "0.14.0",
-  })
+  const firefox = await openLegacyReview([idle, overview], { storage, tabValues })
   const [connection] = firefox.connections
   connection.receive.emit("restored", terminal, { reverse: true, reviewGroup: true })
   await setImmediate()
-  assert.deepEqual(linkIds(firefox, overview.id), [terminal])
+  const beforeNavigation = linkIds(firefox, overview.id)
 
   // Act
   firefox.navigate(overview.id, "https://example.org/")
@@ -3091,6 +3123,7 @@ test("when a tab leaves the imported review, its old shared link stops following
   await setImmediate()
 
   // Assert
+  assert.deepEqual(beforeNavigation, [terminal])
   assert.deepEqual(linkIds(firefox, overview.id), [])
   assert.deepEqual(connection.sent.at(-1), { type: "forget", id: terminal })
 })
@@ -3103,12 +3136,7 @@ test("when the helper proves only a direct terminal, the old shared group is not
     groupTabIds: [overview.id, files.id],
     directTabIds: [overview.id],
   })
-  const firefox = await openFirefox([prTab(1, nonPr), overview, files], {
-    storage,
-    tabValues,
-    installReason: "update",
-    previousVersion: "0.14.0",
-  })
+  const firefox = await openLegacyReview([prTab(1, nonPr), overview, files], { storage, tabValues })
   const [connection] = firefox.connections
 
   // Act
