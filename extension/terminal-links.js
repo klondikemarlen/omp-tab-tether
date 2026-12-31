@@ -46,6 +46,23 @@
       return Boolean(target && this.#tabEdges.get(target).manualLinks.size)
     }
 
+    singleActiveTerminal(target) {
+      const { manualLinks } = this.#tabEdges.get(target)
+      if (manualLinks.size !== 1) return null
+
+      const [link] = manualLinks.values()
+      if (link.isPaused) return null
+
+      return link.terminal
+    }
+
+    hasInheritedLink(target) {
+      for (const link of this.#tabEdges.get(target).manualLinks.values()) {
+        if (link.reviewKey) return true
+      }
+      return false
+    }
+
     hasNaturalLinks(group) {
       return Boolean(group?.links.size)
     }
@@ -64,6 +81,7 @@
       const { manualLinks, pausedNaturalLinks } = this.#tabEdges.get(target)
       const manualLinkRecords = Array.from(manualLinks.values(), (link) => ({
         id: link.terminal.id,
+        reviewKey: link.reviewKey,
         isPaused: link.isPaused,
         firefoxSelectionOrder: link.firefoxSelectionOrder,
         terminalSelectionOrder: link.terminalSelectionOrder,
@@ -91,13 +109,18 @@
     restoreTabLinks(target, record, provenTerminals) {
       const { manualLinks } = this.#tabEdges.get(target)
       let order = 0
-      for (const { id, isPaused, firefoxSelectionOrder, terminalSelectionOrder } of record.manualLinks) {
+      for (const { id, reviewKey, isPaused, firefoxSelectionOrder, terminalSelectionOrder } of record.manualLinks) {
+        if (reviewKey && this.#getPullRequestView(target.tabId)?.group.key !== reviewKey) {
+          continue
+        }
+
         const evidence = provenTerminals.get(id)
         if (!evidence) continue
 
         const terminal = this.findTerminal(id) ?? this.#registerTerminal(id, evidence.reverse)
         manualLinks.set(id, {
           terminal,
+          reviewKey,
           isPaused,
           firefoxSelectionOrder,
           terminalSelectionOrder,
@@ -220,13 +243,14 @@
       this.#tabEdges.get(target).manualLinks.get(terminal.id).terminalSelectionOrder = order
     }
 
-    pairManualTab(target, order, { id, reverseReady, existing }) {
+    pairManualTab(target, order, { id, reverseReady, existing, reviewKey }) {
       const terminal = existing ?? this.#registerTerminal(id, Boolean(reverseReady))
       const { manualLinks } = this.#tabEdges.get(target)
       if (manualLinks.has(terminal.id)) return
 
       manualLinks.set(terminal.id, {
         terminal,
+        reviewKey,
         isPaused: false,
         firefoxSelectionOrder: order,
         terminalSelectionOrder: order,
@@ -305,7 +329,15 @@
     }
 
     leavePullRequestView({ manualTab, group }) {
-      this.#tabEdges.get(manualTab).pausedNaturalLinks.clear()
+      const { manualLinks, pausedNaturalLinks } = this.#tabEdges.get(manualTab)
+      pausedNaturalLinks.clear()
+      for (const link of manualLinks.values()) {
+        if (link.reviewKey === group.key) {
+          this.#removeLinks(link.terminal, {
+            target: manualTab,
+          })
+        }
+      }
       if (!group.links.size) return
 
       this.cancelTerminalSelection(manualTab)

@@ -31,7 +31,13 @@ Check the add-on version in `about:addons` and the helper version with `dpkg-que
 4. Reopen the popup on the same Firefox tab to see its paired terminals. To add another terminal, choose **Pair a tab…** again. To pair another Firefox tab with the same terminal, start from that Firefox tab.
 5. Choose **Unpair** beside a terminal to stop following it. If the row says other views of the PR are affected, this also removes the shared PR pairing. Other tabs’ individual manual pairings stay intact.
 
-Manual links belong to the individual Firefox tab. To follow a PR automatically across its overview, diff and commit views, use natural pairing below. Open commits from the PR’s **Commits** tab: a standalone `…/commit/<sha>` URL alone cannot tell Tab Tether which PR you meant.
+Manual links belong to the individual Firefox tab. To follow a PR across all its recognized views, use [natural pairing](#let-matching-tabs-pair-automatically) below.
+
+With Firefox add-on 0.14.0 or later, you can also pair the PR’s **Commits** tab manually with one terminal. Turn on **Natural pairing**, then open individual commits in new tabs from that list. Firefox must identify the opening tab and the same PR in the same window and container. A standalone `…/commit/<sha>` URL or a pasted link won’t copy the pairing.
+
+Opening several commits in the background leaves your current view in place. Each new link can be paused or removed separately and ends when its tab leaves the PR.
+
+If the PR already has a shared pairing, new commits follow that pairing instead of copying the **Commits** tab’s manual link. To add a separate link, choose **Pair a tab…** on the new commit. Use the same option if you previously removed the shared pairing, paused the original link, or paired the opening tab with more than one terminal.
 
 Starting with 0.9.0 of both the add-on and helper, leave your paired Firefox and Ptyxis tabs open during a normal Firefox add-on update. The running add-on passes its links to the new version without opening, reloading, or selecting a tab. Both ends must still be verifiable. For a learned link, the same OMP session must still match the repository, branch, and commit recorded at pairing time; recovery does not query GitHub for newer commits.
 
@@ -105,7 +111,7 @@ For Tern, **Pair with Firefox** starts a local bridge for that window. It exchan
 
 With natural pairing enabled, the suggestion check sends just the repository and PR number to the local helper. It does not pass the handoff, a URL, or credentials. If no suggestion applies, Firefox may send the identifier to GitHub in an anonymous request, even for a private PR. If GitHub returns a public head, the helper compares it with the local checkout. Neither check matches by window title or by which terminal last received a keystroke.
 
-To survive an add-on update, Firefox saves linked tab markers and preferences in your profile. The helper keeps one file per terminal binding in your private Linux runtime directory (`$XDG_RUNTIME_DIR/omp-tab-tether-pairings-v1`). A learned binding includes the public PR’s head repository, branch, and commit at pairing time so the helper can check the session’s local checkout. Manual links need no PR information. Neither side saves page contents or terminal text. This is for updates while the apps stay open, not a backup across browser restarts or desktop logins.
+To survive an add-on update, Firefox saves linked tab markers and preferences in your profile. For a commit tab that inherited a link, Firefox also saves the repository, PR number and container locally so it can check the review still matches. The helper keeps one file per terminal binding in your private Linux runtime directory (`$XDG_RUNTIME_DIR/omp-tab-tether-pairings-v1`). A learned binding includes the public PR’s head repository, branch, and commit at pairing time so the helper can check the session’s local checkout. Manual links need no PR information. Neither side saves page contents or terminal text. This is for updates while the apps stay open, not a backup across browser restarts or desktop logins.
 
 ## Update or remove
 

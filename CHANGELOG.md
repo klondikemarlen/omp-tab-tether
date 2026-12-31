@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.14.0
+
+- With Natural pairing on, [open commits from a manually paired PR](docs/linux-preview.md#pair-tabs-in-firefox) in new Firefox tabs. They follow the same terminal without interrupting your review.
+
 ## 0.13.0
 
 - [Check a GitHub issue for a linked PR](docs/linux-preview.md#pair-an-issue-with-its-closing-pr) and pair it with the same terminal without interrupting your review. The check runs in Firefox, including for private repositories.
