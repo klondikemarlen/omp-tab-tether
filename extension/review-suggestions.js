@@ -173,7 +173,10 @@ class ReviewSuggestions {
       return
     }
 
-    this.#integration.adopt(target, id, offer)
+    this.#integration.adopt(target, {
+      id: offer.existing ?? id,
+      label: offer.terminalLabel,
+    })
     request.finish(true)
   }
 

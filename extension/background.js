@@ -140,13 +140,13 @@ const reviewSuggestions = new globalThis.ReviewSuggestions({
   canReuse(target, id) {
     return terminalLinks.findTerminal(id) && !terminalLinks.hasLink(target, id)
   },
-  adopt(target, id, offer) {
+  adopt(target, { id, label }) {
     selectionVersion += 1
     pendingBrowserRestore = null
     const terminal = terminalLinks.pairTab(target, ++selectionOrder, {
-      id: offer.existing ?? id,
+      id,
       reverseReady: true,
-      label: offer.terminalLabel,
+      label,
     })
     saveTethers()
     renderTerminalToolbars(terminal)
