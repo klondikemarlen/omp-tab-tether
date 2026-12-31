@@ -3,6 +3,7 @@
 const {
   github,
   pullRequestFromUrl,
+  isPullRequestCommit,
   issueFromUrl,
   standaloneCommitFromUrl,
   firefoxContext,
@@ -420,14 +421,18 @@ function observeCreatedTab(tab) {
   managedTetherUpdate.noteTabChange(tab.id, "ended")
   if (tab.incognito) return
 
-  if (!tab.discarded && isBlankNewTab(tab.url)) {
-    newTabLoads.set(tab.id, {
-      windowId: tab.windowId,
-      context: firefoxContext(tab),
-    })
-  }
-
   const opener = eligibleTabs.get(tab.openerTabId)
+  if (!tab.discarded) {
+    const context = firefoxContext(tab)
+    const source = commitLinkSource(tab, opener, context)
+    if (source || isBlankNewTab(tab.url)) {
+      newTabLoads.set(tab.id, {
+        windowId: tab.windowId,
+        context,
+        source,
+      })
+    }
+  }
   const commit = standaloneCommitFromUrl(tab.url)
   if (
     commit &&
@@ -437,7 +442,7 @@ function observeCreatedTab(tab) {
     opener.group.context === firefoxContext(tab) &&
     commit.repository === opener.pullRequest.split("#")[0]
   ) {
-    // Never retain a blank tab's opener as proof for a later navigation.
+    // A standalone SHA needs immediate attribution; it carries no PR identity.
     const opening = {
       commit,
       pullRequest: opener.pullRequest,
@@ -450,12 +455,89 @@ function observeCreatedTab(tab) {
   observeTab(tab)
 }
 
+function commitLinkSource(tab, opener, context) {
+  if (
+    !opener ||
+    opener.windowId !== tab.windowId ||
+    opener.group.context !== context ||
+    !canDiscoverTarget(opener) ||
+    !managedTetherUpdate.canEditTethers ||
+    !terminalLinks.singleActiveTerminal(opener.manualTab)
+  ) {
+    return null
+  }
+
+  const actionToken = popupActionToken(opener.manualTab)
+  return {
+    tabId: opener.tabId,
+    actionToken,
+    observationId,
+  }
+}
+
+async function inheritCommitLink(view, source, url) {
+  const { manualTab, group, windowId } = view
+  const actionToken = popupActionToken(manualTab)
+  let tabs
+  try {
+    // Firefox can deliver navigation and close events after the first URL.
+    tabs = await browser.tabs.query({
+      windowId,
+      url: `${github}/*`,
+    })
+  } catch {
+    return
+  }
+
+  const opener = eligibleTabs.get(source.tabId)
+  if (
+    opener?.group !== group ||
+    source.observationId !== observationId ||
+    !managedTetherUpdate.canEditTethers ||
+    !canDiscoverTarget(view) ||
+    !isLiveTarget(opener) ||
+    !isPopupActionTarget(opener.manualTab, source.actionToken) ||
+    !isPopupActionTarget(manualTab, actionToken) ||
+    terminalLinks.hasManualLinks(manualTab)
+  ) {
+    return
+  }
+
+  const parent = tabs.find((tab) => tab.id === source.tabId)
+  const child = tabs.find((tab) => tab.id === view.tabId)
+  if (
+    !parent ||
+    parent.discarded ||
+    !child ||
+    child.discarded ||
+    child.openerTabId !== source.tabId ||
+    child.url !== url ||
+    !tabMatchesTarget(parent, opener) ||
+    !tabMatchesTarget(child, view)
+  ) {
+    return
+  }
+
+  const terminal = terminalLinks.singleActiveTerminal(opener.manualTab)
+  if (!terminal) return
+
+  // A background opening is not a manual choice of this view.
+  terminalLinks.pairManualTab(manualTab, 0, {
+    existing: terminal,
+    reviewKey: group.key,
+  })
+  saveTethers()
+  renderToolbar(manualTab)
+}
+
 function observeUpdatedTab(tabId, changes, tab) {
   managedTetherUpdate.noteTabChange(tabId, "updated")
   if (tab.incognito) return
 
   // Firefox still exposes completion when it cannot disclose the loaded URL.
-  if (changes.status === "complete" && !tab.url) forgetNewTab(tabId)
+  if (changes.status === "complete" && isBlankNewTab(tab.url)) {
+    forgetNewTab(tabId)
+  }
   observeTab(tab)
 }
 
@@ -597,6 +679,7 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
   observeCommitOpening(tab)
   const pullRequest = resolvePullRequest(tab)
   const context = firefoxContext(tab)
+  const opening = newTabLoads.get(tab.id)
   const newTabSelection = takeNewTabSelection(tab, context)
   if (target && (target.pullRequest !== pullRequest || target.group.context !== context)) {
     stopTrackingTab(target)
@@ -643,7 +726,25 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
   }
 
   renderToolbar(target.manualTab)
-  if (newTabSelection) followNewTabSelection(target, newTabSelection)
+  if (
+    opening?.source &&
+    opening.windowId === tab.windowId &&
+    opening.context === context &&
+    opening.source.tabId === tab.openerTabId &&
+    eligibleTabs.get(tab.openerTabId)?.group === target.group &&
+    isPullRequestCommit(tab.url)
+  ) {
+    target.commitCheck = {
+      selection: newTabSelection,
+    }
+    inheritCommitLink(target, opening.source, tab.url).finally(() => {
+      const { selection } = target.commitCheck
+      target.commitCheck = null
+      if (selection) followNewTabSelection(target, selection)
+    })
+  } else if (newTabSelection) {
+    followNewTabSelection(target, newTabSelection)
+  }
 }
 
 function detachTab(tabId) {
@@ -1114,6 +1215,7 @@ function canDiscoverTarget(target) {
     eligibleTabs.get(target.tabId) === target &&
     isLiveTarget(target) &&
     !target.group.blocksDiscovery &&
+    !terminalLinks.hasInheritedLink(target.manualTab) &&
     !terminalLinks.hasNaturalLinks(target.group) &&
     !pending
 }
@@ -1698,7 +1800,12 @@ async function finishLearnedPair(visit) {
 
 function tabMatchesTarget(tab, target) {
   if (tab.incognito || tab.windowId !== target.windowId) return false
-  if (!target.group) return true
+  if (!target.group) {
+    if (!terminalLinks.hasInheritedLink(target)) return true
+
+    const view = eligibleTabs.get(tab.id)
+    return Boolean(view && tabMatchesTarget(tab, view))
+  }
 
   return firefoxContext(tab) === target.group.context &&
     resolvePullRequest(tab) === target.pullRequest
@@ -1780,6 +1887,13 @@ function followManualFirefoxView(tab, view = eligibleTabs.get(tab.id)) {
   if (!isLiveTarget(target) || !tabMatchesTarget(tab, target)) return
 
   const naturalView = matchingPullRequestView(tab, view)
+  if (naturalView?.commitCheck) {
+    naturalView.commitCheck.selection = {
+      windowId: tab.windowId,
+      version: activationVersion,
+    }
+    return
+  }
   const naturalGroup = naturalView?.group ?? null
 
   const order = ++manualSequence
