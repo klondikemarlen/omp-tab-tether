@@ -1259,11 +1259,13 @@ test("when a paired PR opens a standalone commit, its popup leaves the commit un
   // Act
   firefox.openTab(commit, overview.id)
   firefox.selectTab(commit.id)
+  await setImmediate()
   firefox.openPopup(commit.id)
   await setImmediate()
 
   // Assert
   assert.deepEqual(linkIds(firefox, overview.id), [terminal])
+  assert.equal(commit.active, true)
   assert.deepEqual(linkIds(firefox, commit.id), [])
   assert.deepEqual(connection.sent.slice(beforeVisit), [])
   assert.deepEqual(firefox.requests, [])
@@ -1470,10 +1472,9 @@ test("when Tern selects a paired tab, Firefox shows it without taking focus", as
 
 test("when the user returns to Firefox during lookup, a verified Tern selection does not switch tabs", { timeout: 2000 }, async () => {
   // Arrange
-  const firefox = await openFirefox([
-    prTab(1, firstPr),
-    prTab(2, secondPr),
-  ])
+  const pairedTab = prTab(1, firstPr)
+  const otherTab = prTab(2, secondPr)
+  const firefox = await openFirefox([pairedTab, otherTab])
   const terminal = await firefox.pair(1)
   const [connection] = firefox.connections
   connection.receive.emit("group-select-ready", groupSelectionCapability)
@@ -1502,10 +1503,9 @@ test("when the user returns to Firefox during lookup, a verified Tern selection 
 
 test("when foreground proof expires, the active tab stays put", async () => {
   // Arrange
-  const firefox = await openFirefox([
-    prTab(1, firstPr),
-    prTab(2, secondPr),
-  ])
+  const pairedTab = prTab(1, firstPr)
+  const otherTab = prTab(2, secondPr)
+  const firefox = await openFirefox([pairedTab, otherTab])
   const terminal = await firefox.pair(1)
   const [connection] = firefox.connections
   connection.receive.emit("group-select-ready", groupSelectionCapability)
@@ -1614,10 +1614,9 @@ test("when a private PR tab is selected, a terminal cannot restore a regular tab
 
 test("when a private window is inaccessible, the remembered regular window cannot be retargeted", async () => {
   // Arrange
-  const firefox = await openFirefox([
-    prTab(1, firstPr),
-    prTab(2, secondPr),
-  ])
+  const pairedTab = prTab(1, firstPr)
+  const otherTab = prTab(2, secondPr)
+  const firefox = await openFirefox([pairedTab, otherTab])
   const terminal = await firefox.pair(1)
   const [connection] = firefox.connections
   connection.receive.emit("group-select-ready", groupSelectionCapability)
@@ -1650,10 +1649,9 @@ test("when a private window is inaccessible, the remembered regular window canno
 
 test("when a private window takes focus during restoration, Firefox cancels the switch", async () => {
   // Arrange
-  const firefox = await openFirefox([
-    prTab(1, firstPr),
-    prTab(2, secondPr),
-  ])
+  const pairedTab = prTab(1, firstPr)
+  const otherTab = prTab(2, secondPr)
+  const firefox = await openFirefox([pairedTab, otherTab])
   const terminal = await firefox.pair(1)
   const [connection] = firefox.connections
   connection.receive.emit("group-select-ready", groupSelectionCapability)
@@ -1770,10 +1768,9 @@ test("when a preferred view is paused, restoring a fallback preserves that prefe
 
 test("when an unlinked terminal is selected during restoration, Firefox cancels the switch", async () => {
   // Arrange
-  const firefox = await openFirefox([
-    prTab(1, firstPr),
-    prTab(2, nonPr),
-  ])
+  const pairedTab = prTab(1, firstPr)
+  const otherTab = prTab(2, nonPr)
+  const firefox = await openFirefox([pairedTab, otherTab])
   const terminal = await firefox.pair(1)
   const [connection] = firefox.connections
   connection.receive.emit("group-select-ready", groupSelectionCapability)
@@ -1793,15 +1790,11 @@ test("when an unlinked terminal is selected during restoration, Firefox cancels 
 
 test("when the Firefox container changes during restoration, Firefox cancels the switch", async () => {
   // Arrange
-  const differentContainer = {
-    ...prTab(3, nonPr),
-    cookieStoreId: "firefox-container-1",
-  }
-  const firefox = await openFirefox([
-    prTab(1, firstPr),
-    prTab(2, nonPr),
-    differentContainer,
-  ])
+  const differentContainer = prTab(3, nonPr)
+  differentContainer.cookieStoreId = "firefox-container-1"
+  const pairedTab = prTab(1, firstPr)
+  const otherTab = prTab(2, nonPr)
+  const firefox = await openFirefox([pairedTab, otherTab, differentContainer])
   const terminal = await firefox.pair(1)
   firefox.selectTab(2)
   const resumeLookup = firefox.pauseLookup(1)
@@ -1980,9 +1973,8 @@ test("when the helper finishes pairing before a stale cancel, the new pair is no
 
 test("when debug logging is enabled, reopening the popup shows only subsequent events", async () => {
   // Arrange
-  const firefox = await openFirefox([
-    prTab(1, firstPr),
-  ])
+  const overview = prTab(1, firstPr)
+  const firefox = await openFirefox([overview])
   const initialState = await firefox.getPopupState(1)
   await firefox.act(1, "pair")
 
@@ -3144,6 +3136,21 @@ test("when a 0.14 shared link is verified, only matching marked tabs receive dir
   assert.deepEqual(firefox.requests, [])
 })
 
+test("when a terminal's only restored view is a standalone commit, Firefox shows that commit without taking focus", async () => {
+  // Arrange
+  const commit = prTab(2, `https://github.com/owner/project/commit/${commitSha}`)
+  const { firefox, connection, terminal } = await restoreLegacyReview([commit], { commitTabId: commit.id })
+
+  // Act
+  connection.chooseTerminal(terminal)
+  await setImmediate()
+
+  // Assert
+  assert.deepEqual(firefox.activations, [[commit.id, activateWithoutNavigating]])
+  assert.deepEqual(firefox.windowUpdates, [])
+  assert.equal(firefox.focusedWindowId, -1)
+})
+
 test("when a restored tab opens another view of its PR, the new tab inherits no link", async () => {
   // Arrange
   const overview = prTab(2, firstPr)
@@ -3318,11 +3325,15 @@ test("when a paused shared link overlaps an active direct link, the direct link 
   // Act
   connection.receive.emit("restored", terminal, { reverse: true, reviewGroup: true })
   await setImmediate()
+  const overlappingLinks = firefox.getPopupState(overview.id).links
   firefox.navigate(overview.id, secondPr)
   firefox.selectTab(overview.id)
   await setImmediate()
 
   // Assert
+  assert.deepEqual(Array.from(overlappingLinks, ({ id, isPaused }) => ({ id, isPaused })), [
+    { id: terminal, isPaused: false },
+  ])
   assert.deepEqual(linkIds(firefox, overview.id), [terminal])
   assert.equal(firefox.getPopupState(overview.id).links[0].isPaused, false)
   assert.deepEqual(connection.sent.at(-1), { type: "select", id: terminal })
