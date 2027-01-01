@@ -1,18 +1,15 @@
 {
-  "naturalPairingHeading": {
-    "message": "Natural pairing"
+  "suggestionsHeading": {
+    "message": "Suggestions"
   },
-  "naturalPairingHint": {
-    "message": "Open commits in new tabs from a manually paired PR to follow its single terminal. For Ptyxis, submit a GitHub pull request handoff in OMP, then check this popup for a pairing suggestion. For public pull requests without a suggestion, visit the matching Ptyxis tab twice to pair."
+  "suggestionsOffHint": {
+    "message": "Turn on to see matching local terminals."
   },
-  "naturalPairingPrivacy": {
-    "message": "Suggestions compare the pull request number and repository locally. The public-PR fallback sends those identifiers to GitHub without credentials. Turning natural pairing off keeps existing pairs. Revoke permission in Firefox’s add-on settings."
+  "suggestionsEmptyHint": {
+    "message": "No matching terminals. You can still pair a tab manually."
   },
-  "manualPairingPrivacy": {
-    "message": "If there’s no suggestion, use Pair a tab. Manual pairing needs no page access and sends no URL or page content to the helper. Pairing isn’t available in private windows."
-  },
-  "settingUnavailable": {
-    "message": "Unavailable"
+  "suggestionsUpdateHint": {
+    "message": "Update the Linux helper for suggestions."
   },
   "settingOn": {
     "message": "On"
@@ -20,10 +17,7 @@
   "settingOff": {
     "message": "Off"
   },
-  "naturalPairingPermissionDenied": {
-    "message": "Natural pairing is off. Firefox permission is required for GitHub lookups."
-  },
-  "naturalPairingSaveError": {
-    "message": "Couldn’t save the natural pairing setting. Try again."
+  "suggestionsSaveError": {
+    "message": "Couldn’t save the Suggestions setting. Try again."
   }
 }

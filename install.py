@@ -17,11 +17,9 @@ EXTENSION_ID = "tab-tether@klondikemarlen.github.io"
 # Keep this allowlist in sync with debian/build-xpi.py.
 EXTENSION_FILES = (
     "manifest.json",
-    "fetch-pull-request-head.js",
     "managed-tether-update.js",
     "native-terminal-restore.js",
     "pull-request-views.js",
-    "read-issue-links.js",
     "request-native-terminal-selection.js",
     "review-suggestions.js",
     "terminal-links.js",

@@ -29,21 +29,6 @@
     return `${view.repository}#${pullRequest[1]}`
   }
 
-  function isPullRequestCommit(url) {
-    const view = githubViewPath(url)
-    return Boolean(view && /^pull\/[1-9]\d*\/commits\/[\da-f]{40}\/?$/.test(view.path))
-  }
-
-  function issueFromUrl(url) {
-    const view = githubViewPath(url)
-    if (!view) return null
-
-    const issue = /^issues\/([1-9]\d*)\/?$/.exec(view.path)
-    if (!issue) return null
-
-    return `${view.repository}#${issue[1]}`
-  }
-
   function standaloneCommitFromUrl(url) {
     const view = githubViewPath(url)
     if (!view) return null
@@ -58,48 +43,14 @@
   }
 
   function firefoxContext(tab) {
-    // Natural PR views respect Firefox's cookie-store boundaries.
+    // Keep the cookie-store boundary when importing links from older versions.
     return `${Boolean(tab.incognito)}:${tab.cookieStoreId ?? ""}`
-  }
-
-  class PullRequestGroups {
-    #groups = new Map()
-
-    forView(pullRequest, context) {
-      const key = `${context}/${pullRequest}`
-      let group = this.#groups.get(key)
-      if (!group) {
-        group = {
-          key,
-          pullRequest,
-          context,
-          views: new Set(),
-          links: new Map(),
-          returningTabId: null,
-          linkRevision: 0,
-          blocksDiscovery: false,
-        }
-        this.#groups.set(key, group)
-      }
-      return group
-    }
-
-    delete(group) {
-      this.#groups.delete(group.key)
-    }
-
-    values() {
-      return this.#groups.values()
-    }
   }
 
   globalThis.pullRequestViews = {
     github,
     pullRequestFromUrl,
-    isPullRequestCommit,
-    issueFromUrl,
     standaloneCommitFromUrl,
     firefoxContext,
-    PullRequestGroups,
   }
 }

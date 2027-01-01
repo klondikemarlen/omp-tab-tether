@@ -8,7 +8,7 @@ class ReviewSuggestions {
   #isSupported = false
   #observationId = null
   #query = null
-  #offer = null
+  #results = null
   #acceptance = null
   #nextQueryAt = 0
 
@@ -36,9 +36,9 @@ class ReviewSuggestions {
 
   stop() {
     this.#observationId = null
-    this.#query?.finish(null)
+    this.#query?.finish([])
     this.cancelAcceptance()
-    this.#offer = null
+    this.#results = null
     this.#nextQueryAt = 0
   }
 
@@ -47,67 +47,63 @@ class ReviewSuggestions {
     this.stop()
   }
 
-  dropGroup(id) {
-    if (this.#isSupported) {
-      this.#send("drop-review-group", id)
-    }
-  }
-
   refresh(target) {
-    if (performance.now() >= this.#nextQueryAt) {
-      this.lookup(target)
+    if (!this.#isEligible(target) || this.#acceptance) {
+      return
     }
-  }
+    if (this.#isCurrent(this.#query, target)) return
+    if (this.#isCurrent(this.#results, target) && performance.now() < this.#nextQueryAt) {
+      return
+    }
 
-  offerFor(tabId) {
-    const offer = this.#offer
-    if (!offer || offer.target.tabId !== tabId || !this.#isEligible(offer.target)) return null
-
-    return offer.id
-  }
-
-  lookup(target) {
-    if (!this.#isEligible(target) || this.#acceptance) return null
-    if (this.#query?.target === target) return this.#query.promise
-
-    this.#query?.finish(null)
+    this.#query?.finish([])
     this.#nextQueryAt = performance.now() + reviewQueryIntervalMs
     const id = crypto.randomUUID()
-    let resolve
-    const promise = new Promise((settle) => {
-      resolve = settle
-    })
-    const finish = (offerId) => {
+    const revision = target.revision
+    const finish = (offers) => {
       if (this.#query !== query) return
 
       clearTimeout(timer)
       this.#query = null
-      this.#offer = null
-      if (typeof offerId === "string" && this.#isEligible(target)) {
-        this.#offer = { target, id: offerId }
-      }
-      resolve(this.#offer)
+      this.#results = { target, revision, offers }
     }
-    const timer = setTimeout(() => finish(null), reviewReplyTimeoutMs)
-    const query = { id, target, promise, finish }
+    const timer = setTimeout(() => finish([]), reviewReplyTimeoutMs)
+    const query = { id, target, revision, finish }
     this.#query = query
     if (!this.#integration.postToHost({ type: "suggest-review", id, pullRequest: target.pullRequest })) {
-      finish(null)
+      finish([])
     }
-    return promise
+  }
+
+  #isCurrent(request, target) {
+    return request?.target === target && request.revision === target.revision
+  }
+
+  offersFor(target) {
+    if (!this.#isEligible(target) || !this.#isCurrent(this.#results, target)) {
+      return []
+    }
+
+    return this.#results.offers.filter(({ existing }) => !existing || this.#integration.canReuse(target, existing))
   }
 
   async accept(tabId, actionToken, offerId) {
-    const offer = this.#offer
-    if (!offer || offer.id !== offerId || offer.target.tabId !== tabId || this.#acceptance) return false
-    if (this.#query) {
-      await this.#query.promise
+    if (this.#acceptance || !this.#results) {
+      return false
     }
-    const manual = await this.#integration.getPopupActionTarget(tabId, actionToken)
-    if (!manual || this.offerFor(tabId) !== offerId || this.#acceptance) return false
 
-    this.#integration.stopDiscovery()
-    this.#offer = null
+    const { target } = this.#results
+    if (target.tabId !== tabId) return false
+    const active = await this.#integration.getPopupActionTarget(tabId, actionToken)
+    if (active !== target || this.#acceptance) {
+      return false
+    }
+
+    const offer = this.offersFor(target).find(({ id }) => id === offerId)
+    if (!offer) return false
+
+    this.#query?.finish([])
+    this.#results = null
     const id = crypto.randomUUID()
     return new Promise((resolve) => {
       const finish = (accepted) => {
@@ -121,7 +117,7 @@ class ReviewSuggestions {
         resolve(accepted)
       }
       const timer = setTimeout(() => finish(false), reviewReplyTimeoutMs)
-      const request = { id, target: offer.target, manual, actionToken, terminalId: null, finish }
+      const request = { id, target, actionToken, offer, prepared: false, finish }
       this.#acceptance = request
       if (!this.#integration.postToHost({ type: "accept-review", id, offer: offerId })) {
         finish(false)
@@ -135,14 +131,20 @@ class ReviewSuggestions {
 
   handleMessage(message) {
     const { type, id } = message
-    if (type === "review-offer" && this.#query?.id === id) {
-      this.#query.finish(message.offer)
+    if (type === "review-offers" && this.#query?.id === id) {
+      let offers
+      if (Array.isArray(message.offers)) {
+        offers = message.offers.filter((offer) => typeof offer?.id === "string" && typeof offer.label === "string")
+      } else {
+        offers = []
+      }
+      this.#query.finish(offers)
       return true
     }
 
     const acceptance = this.#acceptance
     if (!acceptance) return false
-    if (type === "forgotten" && (acceptance.id === id || acceptance.terminalId === id)) {
+    if (type === "forgotten" && (acceptance.id === id || acceptance.offer.existing === id)) {
       this.cancelAcceptance()
       return false
     }
@@ -159,40 +161,46 @@ class ReviewSuggestions {
   }
 
   async #acceptMessage(message, request) {
-    const { target, manual, actionToken, id } = request
+    const { target, actionToken, id, offer } = request
     const active = await this.#integration.getPopupActionTarget(target.tabId, actionToken)
     if (this.#acceptance !== request) return
 
-    let existing = null
-    if (message.existing) {
-      existing = this.#integration.findReusableTerminal(message.existing)
-    }
-    if (active !== manual || !this.#isEligible(target) || (message.existing && !existing)) {
+    if (
+      active !== target || !this.#isEligible(target) ||
+      message.existing !== offer.existing ||
+      (offer.existing && !this.#integration.canReuse(target, offer.existing))
+    ) {
       request.finish(false)
       return
     }
 
-    const terminalId = message.existing ?? id
     if (message.type === "review-prepared") {
-      if (request.terminalId !== null) return
+      if (request.prepared) return
 
-      request.terminalId = terminalId
+      request.prepared = true
       if (!this.#send("commit-review", id)) {
         request.finish(false)
       }
       return
     }
-    if (request.terminalId !== terminalId || !this.#send("finish-review", id)) {
+    if (!request.prepared || !this.#send("finish-review", id)) {
       request.finish(false)
       return
     }
 
-    this.#integration.adopt(target, terminalId, existing)
+    const terminalId = offer.existing ?? id
+    this.#integration.adopt(target, {
+      id: terminalId,
+      label: offer.terminalLabel,
+    })
     request.finish(true)
   }
 
   #isEligible(target) {
-    if (!this.#isSupported || !this.#observationId || !target || !this.#integration.canDiscoverTarget(target)) return false
+    if (!this.#isSupported || !this.#observationId || !target?.pullRequest) {
+      return false
+    }
+    if (!this.#integration.canSuggest(target)) return false
 
     const [repository, number] = target.pullRequest.split("#")
     return repository.length <= 140 && Number.isSafeInteger(Number(number))

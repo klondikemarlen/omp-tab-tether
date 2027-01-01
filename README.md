@@ -1,25 +1,27 @@
 # OMP Tab Tether
 
-Keep Firefox and your terminal on the same pull request without moving keyboard focus. Selecting a linked terminal can show its PR in Firefox. When the link supports both directions, selecting the PR can also show its terminal.
+Pair a Firefox tab with a Ptyxis tab or Tern pane. Selecting one can show the other without moving keyboard focus.
 
 ## Get started with Ptyxis
 
 You need desktop Firefox 142 or later and Ptyxis on the same Linux desktop. GNOME on Wayland is the tested setup. Manual pairing doesn’t require Oh My Pi.
 
 1. **Install the Linux helper.** On Ubuntu 26.04 (Intel/AMD 64-bit), follow the [APT setup instructions](docs/obs-apt.md#configure-apt) for the [`omp-tab-tether` package on Open Build Service](https://build.opensuse.org/package/show/home:klondikemarlen:omp-tab-tether/omp-tab-tether).
-2. **Add Tab Tether to Firefox.** Open [OMP Tab Tether on Firefox Add-ons](https://addons.mozilla.org/firefox/addon/omp-tab-tether/). If the listing is unavailable, [load the temporary preview included with the helper](docs/linux-preview.md#pair-tabs-in-firefox). Snap and Flatpak Firefox need [an extra setup step](docs/linux-preview.md#install-the-companion-helper).
+2. **Add Tab Tether to Firefox.** Open [OMP Tab Tether on Firefox Add-ons](https://addons.mozilla.org/firefox/addon/omp-tab-tether/). Snap and Flatpak Firefox need [an extra setup step](https://github.com/klondikemarlen/omp-tab-tether/blob/03332afd1a8add2acca382b082875f7cf3e80963/docs/linux-preview.md#install-the-companion-helper).
 3. **Pair your first terminal.** On a regular Firefox tab, choose **OMP Tab Tether → Pair a tab…**, then select the Ptyxis tab within 30 seconds. Reopen the popup to see your paired terminals.
 
-See the [Linux guide](docs/linux-preview.md) to install from source, link more terminals, or remove a link. In Ptyxis, you can also [set up natural pairing](docs/linux-preview.md#let-matching-tabs-pair-automatically) with Oh My Pi.
+Check your version in Firefox’s Add-ons Manager. In [0.14.0](https://github.com/klondikemarlen/omp-tab-tether/blob/03332afd1a8add2acca382b082875f7cf3e80963/docs/linux-preview.md#pair-tabs-in-firefox), **Unpair** can also remove a shared pairing from other views of the PR. Check the warning beside the terminal.
+
+For a source installation or the temporary add-on included with the helper, see the [Linux preview guide](docs/linux-preview.md).
 
 ## Why Firefox asks for permissions
 
-Tab Tether uses these permissions to show the pull request or terminal you choose. It sends no data to the developer. Your tab-to-terminal links and local checkout information stay on your computer. Manual pairing makes no GitHub API requests.
+Tab Tether sends no data to the developer. Manual pairing makes no GitHub API requests.
 
-- **`github.com` (required):** Tab Tether recognizes pull request URLs to select the right open tab. See [what stays in Firefox and what the helper receives](docs/linux-preview.md#what-crosses-the-boundary).
-- **`api.github.com` (optional):** If you enable natural pairing, Tab Tether sends GitHub the repository name and PR number without login credentials. The helper compares the public PR’s head repository, branch, and commit with your local checkout. Decline this permission to keep using manual pairing without API requests.
-- **Native messaging:** Firefox talks to the Linux helper to select an already open terminal. Neither component reads terminal output or keystrokes.
-- **Local storage:** Firefox remembers whether you enabled natural pairing. In 0.8.1, links last only until the add-on restarts. For later versions, see [which links survive an update](docs/linux-preview.md#pair-tabs-in-firefox).
+- **`github.com`:** Recognize pull request URLs. In 0.14.0, checking a related issue also reads its PR links locally.
+- **`api.github.com` (optional in 0.14.0):** With Natural pairing on, if no local suggestion applies, Firefox may send GitHub the repository name and PR number without credentials, even for a private PR. Only public PRs can return a usable match.
+- **Native messaging:** Talk to the Linux helper to identify and select terminals.
+- **Sessions and storage:** Remember your pairing preference and keep verified pairings during an add-on update. See the [0.14.0 update instructions](https://github.com/klondikemarlen/omp-tab-tether/blob/03332afd1a8add2acca382b082875f7cf3e80963/docs/linux-preview.md#pair-tabs-in-firefox).
 
 ## Project links
 

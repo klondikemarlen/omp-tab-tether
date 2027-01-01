@@ -147,19 +147,63 @@ class DiscoveryTests(unittest.TestCase):
         process.terminate()
         process.wait(timeout=2)
 
-    def test_only_one_live_session_may_claim_the_exact_review(self):
+    def test_lists_each_live_session_claiming_the_exact_review(self):
+        revision = "82bde679-eda9-4452-93e6-62eaa70805e8"
+        pull_request = "author/project#42"
+        claim = json.dumps({"pullRequest": pull_request, "revision": revision}).encode("utf-8")
+        self.start_endpoint_session(self.workspace, FIRST, claim, request="P")
+        different_claim = json.dumps({"pullRequest": "author/project#43", "revision": revision}).encode("utf-8")
+        _, response = self.start_endpoint_session(self.workspace, SECOND, different_claim, request="P")
+        snapshot = discovery.snapshot_registrations()
+
+        self.assertEqual(discovery.matching_review_claims(pull_request, (FIRST, SECOND)), {
+            FIRST: (snapshot[FIRST], revision),
+        })
+
+        response.write_bytes(claim)
+        self.assertEqual(discovery.matching_review_claims(pull_request, (FIRST, SECOND)), {
+            FIRST: (snapshot[FIRST], revision),
+            SECOND: (snapshot[SECOND], revision),
+        })
+
+    def test_only_the_requested_session_is_returned_when_both_match(self):
+        revision = "82bde679-eda9-4452-93e6-62eaa70805e8"
+        pull_request = "author/project#42"
+        claim = json.dumps({"pullRequest": pull_request, "revision": revision}).encode("utf-8")
+        self.start_endpoint_session(self.workspace, FIRST, claim, request="P")
+        self.start_endpoint_session(self.workspace, SECOND, claim, request="P")
+        snapshot = discovery.snapshot_registrations()
+
+        matches = discovery.matching_review_claims(pull_request, (SECOND,))
+
+        self.assertEqual(matches, {SECOND: (snapshot[SECOND], revision)})
+
+    def test_an_unresponsive_endpoint_does_not_hide_a_verified_suggestion(self):
+        revision = "82bde679-eda9-4452-93e6-62eaa70805e8"
+        pull_request = "author/project#42"
+        claim = json.dumps({"pullRequest": pull_request, "revision": revision}).encode("utf-8")
+        self.start_endpoint_session(self.workspace, FIRST, None, request="P")
+        self.start_endpoint_session(self.workspace, SECOND, claim, request="P")
+        snapshot = discovery.snapshot_registrations()
+
+        matches = discovery.matching_review_claims(pull_request, (FIRST, SECOND))
+
+        self.assertEqual(matches, {SECOND: (snapshot[SECOND], revision)})
+
+    def test_claim_cannot_outlive_its_registration_even_while_process_is_live(self):
         revision = "82bde679-eda9-4452-93e6-62eaa70805e8"
         pull_request = "author/project#42"
         claim = json.dumps({"pullRequest": pull_request, "revision": revision}).encode("utf-8")
         process, _ = self.start_endpoint_session(self.workspace, FIRST, claim, request="P")
-        different_claim = json.dumps({"pullRequest": "author/project#43", "revision": revision}).encode("utf-8")
-        _, response = self.start_endpoint_session(self.workspace, SECOND, different_claim, request="P")
+        snapshot = discovery.snapshot_registrations()
+        self.make_record(SECOND, pid=process.pid)
+        (self.registry / f"{FIRST}.json").unlink()
+        latest = discovery.snapshot_registrations()
 
-        match = discovery.unique_review_claim(pull_request)
-        self.assertEqual((match[0].pid, match[1]), (process.pid, revision))
+        with patch.object(discovery, "snapshot_registrations", side_effect=[snapshot, latest]):
+            matches = discovery.matching_review_claims(pull_request, (FIRST,))
 
-        response.write_bytes(claim)
-        self.assertIsNone(discovery.unique_review_claim(pull_request))
+        self.assertEqual(matches, {})
 
     def test_snapshot_includes_a_live_registration_before_its_first_focus(self):
         self.make_record(FIRST)
@@ -299,7 +343,7 @@ class DiscoveryTests(unittest.TestCase):
         matches = discovery.inspect_checkout_matches(snapshot, (head,))
 
         self.assertEqual(matches.registrations, {})
-        self.assertEqual(matches.no_match_reason(head), "incomplete-checkout-inspection")
+        self.assertTrue(matches.incomplete)
 
     def test_sessions_launched_from_main_match_their_distinct_active_worktrees(self):
         main = self.make_checkout()
@@ -354,7 +398,7 @@ class DiscoveryTests(unittest.TestCase):
         matches = discovery.inspect_checkout_matches(snapshot, (head,))
 
         self.assertEqual(matches.registrations, {})
-        self.assertEqual(matches.no_match_reason(head), "duplicate-matching-checkouts")
+        self.assertFalse(matches.incomplete)
 
     def test_worktree_change_during_the_batch_can_invalidate_an_apparently_unique_match(self):
         checkout = self.make_checkout()
@@ -380,7 +424,7 @@ class DiscoveryTests(unittest.TestCase):
             matches = discovery.inspect_checkout_matches(registrations, (head,))
 
         self.assertEqual(matches.registrations, {})
-        self.assertEqual(matches.no_match_reason(head), "incomplete-checkout-inspection")
+        self.assertTrue(matches.incomplete)
 
     def test_null_endpoint_does_not_fall_back_to_a_matching_launch_checkout(self):
         checkout = self.make_checkout()
@@ -391,7 +435,7 @@ class DiscoveryTests(unittest.TestCase):
         matches = discovery.inspect_checkout_matches(snapshot, (head,))
 
         self.assertEqual(matches.registrations, {})
-        self.assertEqual(matches.no_match_reason(head), "no-matching-checkout")
+        self.assertFalse(matches.incomplete)
 
     def test_invalid_endpoint_replies_do_not_fall_back_to_a_matching_launch_checkout(self):
         checkout = self.make_checkout()

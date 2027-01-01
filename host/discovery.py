@@ -1,4 +1,4 @@
-"""Read private OMP focus registrations and match live worktrees to GitHub PR heads."""
+"""Verify local OMP focus evidence, review claims, and legacy checkout bindings."""
 
 import json
 import os
@@ -9,6 +9,7 @@ import stat
 import struct
 import subprocess
 import time
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -23,6 +24,8 @@ PROC_ROOT = Path("/proc")
 MAX_DIRECTORY_ENTRIES = 512
 MAX_REGISTRATION_BYTES = 512
 MAX_MATCH_SECONDS = 1
+MAX_REVIEW_CLAIM_SECONDS = 0.2
+MAX_REVIEW_CLAIM_BYTES = 256
 MAX_FOCUS_ARM_SECONDS = 0.2
 MAX_SINGLE_FOCUS_ARM_SECONDS = 0.025
 MAX_WORKTREE_PATH_BYTES = 4095
@@ -61,6 +64,14 @@ class Registration:
     focus_ns: int
     sequence: int
 
+    def same_session(self, other):
+        return (
+            other is not None
+            and self.instance == other.instance
+            and self.pid == other.pid
+            and self.start_ticks == other.start_ticks
+        )
+
 
 Head = tuple[str, str, str]
 
@@ -68,16 +79,7 @@ Head = tuple[str, str, str]
 @dataclass(frozen=True)
 class CheckoutMatches:
     registrations: dict[Head, Registration]
-    duplicate_heads: tuple[Head, ...] = ()
-    inspection_failure: str | None = None
-
-    def no_match_reason(self, head):
-        if self.inspection_failure is not None:
-            return self.inspection_failure
-        if head in self.duplicate_heads:
-            return "duplicate-matching-checkouts"
-
-        return "no-matching-checkout"
+    incomplete: bool = False
 
 
 class IncompleteWorktreeInspection(Exception):
@@ -110,65 +112,78 @@ def is_pull_request_id(value):
     )
 
 
-def unique_review_claim(pull_request):
-    """Return one live OMP claim, never the first of several matching sessions."""
+def matching_review_claims(pull_request, instances):
+    """Read exact PR claims only for sessions with observed terminal identities."""
     registrations = snapshot_registrations()
     if not registrations:
-        return None
+        return {}
 
+    pid_counts = Counter(registration.pid for registration in registrations.values())
+    matches = {}
     uid = os.getuid()
     deadline = time.monotonic() + MAX_MATCH_SECONDS
-    match = None
     try:
         with _private_runtime_directory(uid) as runtime_fd:
-            for registration in registrations.values():
-                if not _is_live(registration, uid):
-                    return None
-
-                with _connect_endpoint(runtime_fd, registration.pid, uid, deadline) as endpoint:
-                    endpoint.sendall(b"P")
-                    response = _read_worktree_response(endpoint, deadline)
-                if not response:
-                    # Older plugins close the socket for an unknown request.
+            for instance in instances:
+                now = time.monotonic()
+                if now >= deadline:
+                    break
+                registration = registrations.get(instance)
+                if registration is None or pid_counts[registration.pid] != 1:
                     continue
 
-                claim = json.loads(response.decode("utf-8"), object_pairs_hook=_unique_json_keys)
-                if claim is None:
-                    continue
-                if (
-                    type(claim) is not dict
-                    or claim.keys() != {"pullRequest", "revision"}
-                    or not is_pull_request_id(claim["pullRequest"])
-                    or not isinstance(claim["revision"], str)
-                    or CLAIM_REVISION.fullmatch(claim["revision"]) is None
-                ):
-                    return None
-                if claim["pullRequest"] == pull_request:
-                    if match is not None:
-                        return None
-                    match = registration, claim["revision"]
+                claim_deadline = min(deadline, now + MAX_REVIEW_CLAIM_SECONDS)
+                revision = _matching_review_revision(runtime_fd, registration, uid, claim_deadline, pull_request)
+                if revision is not None:
+                    matches[instance] = registration, revision
+    except (OSError, IncompleteWorktreeInspection):
+        return {}
 
-            if match is None:
+    if not matches:
+        return {}
+
+    latest = snapshot_registrations()
+    pid_counts = Counter(registration.pid for registration in latest.values())
+    return {
+        instance: (registration, revision)
+        for instance, (registration, revision) in matches.items()
+        if pid_counts[registration.pid] == 1 and registration.same_session(latest.get(instance))
+    }
+
+
+def _matching_review_revision(runtime_fd, registration, uid, deadline, pull_request):
+    try:
+        with _connect_endpoint(runtime_fd, registration.pid, uid, deadline) as endpoint:
+            if not _is_live(registration, uid):
                 return None
-            latest = snapshot_registrations()
-            if latest.keys() != registrations.keys():
-                return None
-            if any(
-                (registration.pid, registration.start_ticks) != (latest[instance].pid, latest[instance].start_ticks)
-                for instance, registration in registrations.items()
-            ):
-                return None
-            return match
+            endpoint.settimeout(_remaining_match_time(deadline))
+            endpoint.sendall(b"P")
+            response = _read_endpoint_response(endpoint, deadline, MAX_REVIEW_CLAIM_BYTES)
+        if not response:
+            # Older OMP plugins close the socket for an unknown request.
+            return None
+        claim = json.loads(response.decode("utf-8"), object_pairs_hook=_unique_json_keys)
     except (OSError, ValueError, RecursionError, IncompleteWorktreeInspection):
         return None
 
+    if (
+        type(claim) is dict
+        and claim.keys() == {"pullRequest", "revision"}
+        and claim["pullRequest"] == pull_request
+        and isinstance(claim["revision"], str)
+        and CLAIM_REVISION.fullmatch(claim["revision"]) is not None
+    ):
+        return claim["revision"]
 
-def arm_focus_reporting() -> bool:
-    """Reassert focus reporting off the UI loop; return whether live registrations were found."""
+    return None
+
+
+def arm_focus_reporting():
+    """Reassert focus reporting off the UI loop."""
     deadline = time.monotonic() + MAX_FOCUS_ARM_SECONDS
     registrations = snapshot_registrations()
     if not registrations:
-        return False
+        return
 
     uid = os.getuid()
     try:
@@ -186,8 +201,6 @@ def arm_focus_reporting() -> bool:
                 _arm_session(runtime_fd, registration, uid, endpoint_deadline)
     except (OSError, IncompleteWorktreeInspection):
         pass
-
-    return True
 
 
 def _arm_session(runtime_fd, registration, uid, deadline):
@@ -231,7 +244,7 @@ def inspect_checkout_matches(
         requested_revisions.setdefault(branch_ref, set()).add(sha_bytes)
 
     if not registrations:
-        return CheckoutMatches({}, inspection_failure="no-focus-registration")
+        return CheckoutMatches({})
     if not requested_heads:
         return CheckoutMatches({})
 
@@ -244,20 +257,16 @@ def inspect_checkout_matches(
             )
 
         if (matches and snapshot_registrations() != registrations) or time.monotonic() >= deadline:
-            return CheckoutMatches({}, inspection_failure="incomplete-checkout-inspection")
+            return CheckoutMatches({}, incomplete=True)
     except (OSError, IncompleteWorktreeInspection):
-        return CheckoutMatches({}, inspection_failure="incomplete-checkout-inspection")
+        return CheckoutMatches({}, incomplete=True)
 
-    registrations_by_head = {}
-    duplicate_heads = []
-    for normalized_head, registration in matches.items():
-        for head in requested_heads[normalized_head]:
-            if registration is None:
-                duplicate_heads.append(head)
-            else:
-                registrations_by_head[head] = registration
-
-    return CheckoutMatches(registrations_by_head, tuple(duplicate_heads))
+    return CheckoutMatches({
+        head: registration
+        for normalized_head, registration in matches.items()
+        if registration is not None
+        for head in requested_heads[normalized_head]
+    })
 
 
 def _match_checkouts(registrations, requested_heads, requested_revisions, runtime_fd, uid, deadline):
@@ -432,7 +441,7 @@ def _read_active_worktree(runtime_fd, pid, uid, deadline):
     with _connect_endpoint(runtime_fd, pid, uid, deadline) as endpoint:
         endpoint.settimeout(_remaining_match_time(deadline))
         endpoint.sendall(b"W")
-        response = _read_worktree_response(endpoint, deadline)
+        response = _read_endpoint_response(endpoint, deadline, MAX_WORKTREE_RESPONSE_BYTES)
 
     try:
         worktree = json.loads(response.decode("utf-8"))
@@ -451,11 +460,11 @@ def _read_active_worktree(runtime_fd, pid, uid, deadline):
     return worktree
 
 
-def _read_worktree_response(endpoint, deadline):
+def _read_endpoint_response(endpoint, deadline, max_bytes):
     response = bytearray()
-    while len(response) <= MAX_WORKTREE_RESPONSE_BYTES:
+    while len(response) <= max_bytes:
         endpoint.settimeout(_remaining_match_time(deadline))
-        chunk = endpoint.recv(min(4096, MAX_WORKTREE_RESPONSE_BYTES + 1 - len(response)))
+        chunk = endpoint.recv(min(4096, max_bytes + 1 - len(response)))
         if not chunk:
             return response
 
