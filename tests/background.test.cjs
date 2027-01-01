@@ -2071,16 +2071,27 @@ test("when two terminals match the current PR, the popup lists both without pair
   const files = prTab(2, `${firstPr}/files`)
   const firefox = await openFirefox([overview, files])
   await firefox.setSuggestionsEnabled(true)
+  const [connection] = firefox.connections
+  firefox.selectTab(files.id)
+  firefox.openPopup(files.id)
+  await setImmediate()
+  const query = connection.sent.at(-1)
+  const beforeOffers = connection.sent.length
 
   // Act
-  const popup = await openSuggestedPullRequest(firefox, files.id, [firstOffer, secondOffer])
+  connection.receive.emit("review-offers", query.id, { offers: [firstOffer, secondOffer] })
+  await setImmediate()
+  const popup = firefox.getPopupState(files.id)
+  await setImmediate()
 
   // Assert
+  assert.equal(query.type, "suggest-review")
   assert.equal(popup.suggestionsEnabled, true)
   assert.deepEqual(listedSuggestions(popup), [
     { id: firstOffer.id, label: "Ptyxis · aabbcc · last focused" },
     { id: secondOffer.id, label: "Ptyxis · 112233 · previous" },
   ])
+  assert.deepEqual(connection.sent.slice(beforeOffers), [])
   assert.deepEqual(linkIds(firefox, overview.id), [])
   assert.deepEqual(linkIds(firefox, files.id), [])
 })
@@ -2162,18 +2173,27 @@ test("when the second suggestion is accepted, only that terminal and the current
   const firefox = await openFirefox([overview, files])
   await firefox.setSuggestionsEnabled(true)
   const popup = await openSuggestedPullRequest(firefox, files.id, [firstOffer, secondOffer])
+  const [connection] = firefox.connections
+  const beforePair = connection.sent.length
 
   // Act
   const { id, accepted } = await completeSuggestion(firefox, files.id, popup, secondOffer)
+  await setImmediate()
 
   // Assert
   assert.equal(accepted, true)
   assert.deepEqual(linkIds(firefox, files.id), [id])
   assert.equal(firefox.getPopupState(files.id).links[0].label, "Ptyxis · 112233")
   assert.deepEqual(linkIds(firefox, overview.id), [])
+  assert.deepEqual(connection.sent.slice(beforePair), [
+    { type: "accept-review", id, offer: secondOffer.id },
+    { type: "commit-review", id },
+    { type: "finish-review", id },
+  ])
   assert.equal(firefox.focusedWindowId, files.windowId)
   assert.equal(files.active, true)
   assert.deepEqual(firefox.activations, [])
+  assert.deepEqual(firefox.windowUpdates, [])
   assert.deepEqual(firefox.requests, [])
 })
 
@@ -2400,6 +2420,7 @@ test("when the tab changes PR before its update event, Firefox cancels a late co
   connection.receive.emit("review-prepared", id)
   await setImmediate()
   const commitRequest = connection.sent.at(-1)
+  const beforeReply = connection.sent.length
 
   // Act
   firefox.tabs.get(1).url = secondPr
@@ -2409,10 +2430,7 @@ test("when the tab changes PR before its update event, Firefox cancels a late co
   assert.deepEqual(commitRequest, { type: "commit-review", id })
   assert.equal(await accepted, false)
   assert.deepEqual(linkIds(firefox, 1), [])
-  assert.deepEqual(connection.sent.at(-1), {
-    type: "cancel-review",
-    id,
-  })
+  assert.deepEqual(connection.sent.slice(beforeReply), [{ type: "cancel-review", id }])
 })
 
 test("when another tab becomes active during commit, Firefox cancels the original tab's suggestion", async () => {
@@ -5268,6 +5286,7 @@ async function openFirefox(tabList, {
   const titles = new Map()
   const badges = new Map()
   const activations = []
+  const windowUpdates = []
   const connections = []
   const pausedLookups = new Map()
   const inaccessiblePrivateWindows = new Set()
@@ -5439,6 +5458,14 @@ async function openFirefox(tabList, {
     },
     windows: {
       onFocusChanged,
+      async update(windowId, properties) {
+        const changes = structuredClone(properties)
+        windowUpdates.push([windowId, changes])
+        if (properties.focused) {
+          focusWindow(windowId)
+        }
+        return { id: windowId, focused: windowId === focusedWindowId }
+      },
       async get(windowId) {
         return {
           focused: windowId === focusedWindowId,
@@ -5612,6 +5639,7 @@ async function openFirefox(tabList, {
     titles,
     badges,
     activations,
+    windowUpdates,
     get focusedWindowId() {
       return focusedWindowId
     },
