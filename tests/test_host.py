@@ -1802,9 +1802,10 @@ class LocalEvidenceTests(unittest.TestCase):
         self.assertFalse(binding.review_group)
         self.assertEqual(self.host.pairings.binding(FIRST), manual)
 
-    def test_opt_out_revokes_inflight_offers_and_preserves_existing_selection(self):
+    def test_opt_out_revokes_inflight_offers(self):
         self.enable_suggestions()
-        self.host.pairings.restore(Pairing(SECOND, FRAME, TERMINAL, ReverseTarget(OWNER, PTYXIS_A)))
+        reverse = ReverseTarget(OWNER, PTYXIS_A)
+        self.host.pairings.restore(Pairing(SECOND, FRAME, TERMINAL, reverse))
         self.see_focus()
         self.review_claims[(OMP_INSTANCE, PULL_REQUEST)] = REVISION
         _, _, (offer,) = self.lookup_suggestions()
@@ -1815,10 +1816,20 @@ class LocalEvidenceTests(unittest.TestCase):
         self.host.handle_command("unwatch", OBSERVATION)
         apply_offers()
         self.host.handle_command("accept-review", FIRST, offer["id"])
-        self.host.handle_command("select", SECOND)
         self.finish_worker()
 
         self.assertEqual(self.events, [("review-refused", FIRST)])
+
+    def test_opt_out_preserves_selection_of_an_existing_terminal(self):
+        self.enable_suggestions()
+        reverse = ReverseTarget(OWNER, PTYXIS_A)
+        self.host.pairings.restore(Pairing(SECOND, FRAME, TERMINAL, reverse))
+        self.see_focus()
+
+        self.host.handle_command("unwatch", OBSERVATION)
+        self.host.handle_command("select", SECOND)
+        self.finish_worker()
+
         self.ptyxis.select.assert_called_once_with(ReverseTarget(OWNER, PTYXIS_A))
 
     def test_startup_advertises_supported_commands_without_observing_or_selecting(self):
