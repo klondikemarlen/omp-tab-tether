@@ -122,8 +122,13 @@ class ReviewSuggestions {
   handleMessage(message) {
     const { type, id } = message
     if (type === "review-offers" && this.#query?.id === id) {
-      const offers = Array.isArray(message.offers) ? message.offers : []
-      this.#query.finish(offers.filter((offer) => typeof offer?.id === "string" && typeof offer.label === "string"))
+      let offers
+      if (Array.isArray(message.offers)) {
+        offers = message.offers.filter((offer) => typeof offer?.id === "string" && typeof offer.label === "string")
+      } else {
+        offers = []
+      }
+      this.#query.finish(offers)
       return true
     }
 

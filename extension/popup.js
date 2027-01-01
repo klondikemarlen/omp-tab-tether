@@ -115,7 +115,11 @@ function renderPairingControls() {
   }
 
   setText(pairingStatus, notice)
-  setText(pickerStatus, isPicking ? popupState.status : "")
+  let pickerMessage = ""
+  if (isPicking) {
+    pickerMessage = popupState.status
+  }
+  setText(pickerStatus, pickerMessage)
   pairButton.hidden = !canStartPairing()
   picker.hidden = !isPicking
   resumeTabButton.hidden = !canResumeTab
@@ -206,12 +210,17 @@ function createSuggestionRow(offerId) {
 function renderSuggestions() {
   const isEnabled = popupState?.suggestionsEnabled === true
   const needsHelperUpdate = isEnabled && popupState.suggestionsAvailable === false
-  const offers = isEnabled && !needsHelperUpdate ? popupState.suggestions : []
   const isUnavailable = !popupState || popupState.kind === "ineligible"
-  let hintMessage = "suggestionsOffHint"
-  if (needsHelperUpdate) {
+  let offers
+  let hintMessage
+  if (!isEnabled) {
+    offers = []
+    hintMessage = "suggestionsOffHint"
+  } else if (needsHelperUpdate) {
+    offers = []
     hintMessage = "suggestionsUpdateHint"
-  } else if (isEnabled) {
+  } else {
+    offers = popupState.suggestions
     hintMessage = "suggestionsEmptyHint"
   }
 

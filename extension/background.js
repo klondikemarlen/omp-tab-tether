@@ -250,7 +250,10 @@ function matchesSavedNaturalView(tab, record, savedGroup) {
 function installSavedGraph(candidates, savedGroups, provenTerminals) {
   tetherState.installSavedTabs(candidates, (tab, record) => {
     const savedGroup = savedGroups[record.groupIndex]
-    const legacyGroup = matchesSavedNaturalView(tab, record, savedGroup) ? savedGroup : null
+    let legacyGroup = null
+    if (matchesSavedNaturalView(tab, record, savedGroup)) {
+      legacyGroup = savedGroup
+    }
     observeTab(tab, { attached: true, fromPopup: true })
     const target = trackedTabs.get(tab.id)
     if (record.isDisabled) {
@@ -421,12 +424,14 @@ function getPopupState(tabId) {
 
   const canToggleTether = Boolean(links.length || isDisabled)
   const suggestions = reviewSuggestions.offersFor(target).map(({ id, label }) => ({ id, label }))
+  const actionToken = popupActionToken(target)
+  const debugLog = getDebugLog()
   return {
     kind,
     status,
     action,
     links,
-    actionToken: popupActionToken(target),
+    actionToken,
     suggestions,
     suggestionsEnabled,
     suggestionsAvailable,
@@ -434,7 +439,7 @@ function getPopupState(tabId) {
     canToggleTether,
     canEditTethers: managedTetherUpdate.canEditTethers,
     debugEnabled,
-    debugLog: getDebugLog(),
+    debugLog,
   }
 }
 
