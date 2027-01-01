@@ -27,7 +27,7 @@ const debugEvents = document.getElementById("debug-events")
 const debugLog = document.getElementById("debug-log")
 const copyLog = document.getElementById("copy-log")
 const debugFeedback = document.getElementById("debug-feedback")
-const terminalRows = new Map()
+const pairedRows = new Map()
 const suggestionRows = new Map()
 
 let backgroundPage
@@ -96,7 +96,7 @@ function scheduleRefresh() {
 function renderPopupState(nextState) {
   popupState = nextState
   renderPairingControls()
-  renderTerminalRows(popupState?.links ?? [], terminalRows, partners, createPairedRow, pairingHeading)
+  renderKeyedRows(popupState?.links ?? [], pairedRows, partners, createPairedRow, pairingHeading)
   renderSuggestions()
   renderDebugLog()
   updateControlAvailability()
@@ -140,22 +140,22 @@ function renderPairingControls() {
   }
 }
 
-function renderTerminalRows(terminals, rows, list, createRow, fallbackFocus) {
+function renderKeyedRows(entries, rows, list, createRow, fallbackFocus) {
   const liveIds = new Set()
 
-  // A refresh never reuses a button for a different terminal or moves an existing row.
-  for (const terminal of terminals) {
-    liveIds.add(terminal.id)
-    let row = rows.get(terminal.id)
+  // Keep each button bound to its original link or offer across refreshes.
+  for (const entry of entries) {
+    liveIds.add(entry.id)
+    let row = rows.get(entry.id)
     if (!row) {
-      row = createRow(terminal.id)
-      rows.set(terminal.id, row)
+      row = createRow(entry.id)
+      rows.set(entry.id, row)
       list.append(row.item)
     }
 
-    setText(row.label, terminal.label)
-    setAttribute(row.button, "aria-label", `${row.button.textContent} ${terminal.label}`)
-    row.updateActions?.(terminal)
+    setText(row.label, entry.label)
+    setAttribute(row.button, "aria-label", `${row.button.textContent} ${entry.label}`)
+    row.updateActions?.(entry)
   }
 
   for (const [id, row] of rows) {
@@ -171,7 +171,7 @@ function renderTerminalRows(terminals, rows, list, createRow, fallbackFocus) {
   list.hidden = rows.size === 0
 }
 
-function createTerminalRow(buttonText, buttonClass, onClick) {
+function createActionRow(buttonText, buttonClass, onClick) {
   const item = document.createElement("li")
   const label = document.createElement("span")
   label.className = "terminal-name"
@@ -188,7 +188,7 @@ function createTerminalRow(buttonText, buttonClass, onClick) {
 }
 
 function createPairedRow(terminalId) {
-  const row = createTerminalRow("Unpair", "unpair", button => handleRemoveTerminalLink(terminalId, button))
+  const row = createActionRow("Unpair", "unpair", button => handleRemoveTerminalLink(terminalId, button))
   const resumeButton = document.createElement("button")
   resumeButton.type = "button"
   resumeButton.className = "resume-pairing"
@@ -207,7 +207,7 @@ function createPairedRow(terminalId) {
 }
 
 function createSuggestionRow(offerId) {
-  return createTerminalRow("Pair", "pair-suggestion", button => handleSuggestion(offerId, button))
+  return createActionRow("Pair", "pair-suggestion", button => handleSuggestion(offerId, button))
 }
 
 function renderSuggestions() {
@@ -227,7 +227,7 @@ function renderSuggestions() {
     hintMessage = "suggestionsEmptyHint"
   }
 
-  renderTerminalRows(offers, suggestionRows, suggestions, createSuggestionRow, suggestionsHeading)
+  renderKeyedRows(offers, suggestionRows, suggestions, createSuggestionRow, suggestionsHeading)
   renderSwitch(suggestionsSwitch, suggestionsState, isEnabled)
   suggestionsHint.hidden = offers.length > 0
   if (!suggestionsHint.hidden) {
@@ -276,7 +276,7 @@ function updateControlAvailability() {
   setControlEnabled(debugSwitch, canUseControls)
   setControlEnabled(copyLog, canUseControls && Boolean(popupState.debugLog))
 
-  for (const { button, resumeButton } of terminalRows.values()) {
+  for (const { button, resumeButton } of pairedRows.values()) {
     setControlEnabled(button, canEditTethers)
     setControlEnabled(resumeButton, canEditTethers)
   }
