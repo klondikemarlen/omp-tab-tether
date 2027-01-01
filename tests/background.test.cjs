@@ -28,7 +28,8 @@ const activateWithoutNavigating = {
 test("when Suggestions are off by default, opening the popup on a PR does not connect to the helper", async () => {
   // Arrange
   // The old natural pairing opt-in must not turn on Suggestions during an upgrade.
-  const firefox = await openFirefox([prTab(1, firstPr)], {
+  const overview = prTab(1, firstPr)
+  const firefox = await openFirefox([overview], {
     storage: { naturalPairingEnabled: true },
   })
 
@@ -1264,27 +1265,17 @@ test("when Suggestions are on, repeat visits and links opened from a paired PR l
 
 test("when a terminal is shared across windows, restoration stays within the same container and privacy context", async () => {
   // Arrange
-  const containerOne = {
-    ...prTab(1, firstPr),
-    cookieStoreId: "firefox-container-1",
-  }
-  const containerOneFiles = {
-    ...prTab(2, `${firstPr}/files`, 20),
-    cookieStoreId: "firefox-container-1",
-  }
-  const containerOneOther = {
-    ...prTab(3, secondPr, 20),
-    cookieStoreId: "firefox-container-1",
-  }
-  const containerTwo = {
-    ...prTab(4, firstPr, 30),
-    cookieStoreId: "firefox-container-2",
-  }
-  const privateView = {
-    ...prTab(5, firstPr, 40),
-    cookieStoreId: "firefox-private",
-    incognito: true,
-  }
+  const containerOne = prTab(1, firstPr)
+  containerOne.cookieStoreId = "firefox-container-1"
+  const containerOneFiles = prTab(2, `${firstPr}/files`, 20)
+  containerOneFiles.cookieStoreId = "firefox-container-1"
+  const containerOneOther = prTab(3, secondPr, 20)
+  containerOneOther.cookieStoreId = "firefox-container-1"
+  const containerTwo = prTab(4, firstPr, 30)
+  containerTwo.cookieStoreId = "firefox-container-2"
+  const privateView = prTab(5, firstPr, 40)
+  privateView.cookieStoreId = "firefox-private"
+  privateView.incognito = true
   const firefox = await openFirefox([
     containerOne,
     containerOneFiles,
@@ -1320,10 +1311,9 @@ test("when a terminal is shared across windows, restoration stays within the sam
 
 test("when Firefox has keyboard focus, a legacy terminal selection leaves the active tab alone", async () => {
   // Arrange
-  const firefox = await openFirefox([
-    prTab(1, firstPr),
-    prTab(2, secondPr),
-  ])
+  const pairedTab = prTab(1, firstPr)
+  const otherTab = prTab(2, secondPr)
+  const firefox = await openFirefox([pairedTab, otherTab])
   const terminal = await firefox.pair(1)
   firefox.selectTab(2)
 
@@ -1338,10 +1328,9 @@ test("when Firefox has keyboard focus, a legacy terminal selection leaves the ac
 
 test("when Gecko still reports Firefox focused, only a fresh terminal proof permits a switch", async () => {
   // Arrange
-  const firefox = await openFirefox([
-    prTab(1, firstPr),
-    prTab(2, secondPr),
-  ])
+  const pairedTab = prTab(1, firstPr)
+  const otherTab = prTab(2, secondPr)
+  const firefox = await openFirefox([pairedTab, otherTab])
   const terminal = await firefox.pair(1)
   const [connection] = firefox.connections
   connection.receive.emit("group-select-ready", groupSelectionCapability)
@@ -1376,12 +1365,11 @@ test("when Gecko still reports Firefox focused, only a fresh terminal proof perm
 
 test("when Firefox has focus, a verified Tern selection leaves the current tab alone", async () => {
   // Arrange
-  const firefox = await openFirefox([
-    prTab(1, firstPr, 10),
-    prTab(2, secondPr, 10),
-    prTab(3, firstPr, 20),
-    prTab(4, nonPr, 20),
-  ])
+  const firstOverview = prTab(1, firstPr, 10)
+  const activeTab = prTab(2, secondPr, 10)
+  const pairedTab = prTab(3, firstPr, 20)
+  const idleTab = prTab(4, nonPr, 20)
+  const firefox = await openFirefox([firstOverview, activeTab, pairedTab, idleTab])
   const terminal = await firefox.pair(3)
   const [connection] = firefox.connections
   connection.receive.emit("group-select-ready", groupSelectionCapability)
@@ -1432,10 +1420,9 @@ test("when Firefox is in the background, a verified Tern selection shows the pai
 
 test("when a verified Tern selection changes tabs, Firefox stays in the background", async () => {
   // Arrange
-  const firefox = await openFirefox([
-    prTab(1, firstPr),
-    prTab(2, secondPr),
-  ])
+  const pairedTab = prTab(1, firstPr)
+  const otherTab = prTab(2, secondPr)
+  const firefox = await openFirefox([pairedTab, otherTab])
   const terminal = await firefox.pair(1)
   const [connection] = firefox.connections
   connection.receive.emit("group-select-ready", groupSelectionCapability)
@@ -1518,11 +1505,10 @@ test("when foreground proof expires, the active tab stays put", async () => {
 
 test("when a user selects another tab during a verified restore, that choice wins", async () => {
   // Arrange
-  const firefox = await openFirefox([
-    prTab(1, firstPr),
-    prTab(2, secondPr),
-    prTab(3, nonPr),
-  ])
+  const pairedTab = prTab(1, firstPr)
+  const otherTab = prTab(2, secondPr)
+  const chosenTab = prTab(3, nonPr)
+  const firefox = await openFirefox([pairedTab, otherTab, chosenTab])
   const terminal = await firefox.pair(1)
   const [connection] = firefox.connections
   connection.receive.emit("group-select-ready", groupSelectionCapability)
@@ -2293,7 +2279,9 @@ test("when a suggestion upgrades a one-way link, the original tab can select tha
 
 test("when another tab showing the same PR becomes active, the old suggestion cannot pair it", async () => {
   // Arrange
-  const firefox = await openFirefox([prTab(1, firstPr), prTab(2, firstPr)])
+  const originalTab = prTab(1, firstPr)
+  const otherTab = prTab(2, firstPr)
+  const firefox = await openFirefox([originalTab, otherTab])
   await firefox.setSuggestionsEnabled(true)
   const [connection] = firefox.connections
   const popup = await openSuggestedPullRequest(firefox, 1, [firstOffer])
@@ -2313,11 +2301,10 @@ test("when another tab showing the same PR becomes active, the old suggestion ca
 
 test("when a private window shows a PR, Suggestions sends no query", async () => {
   // Arrange
-  const privateTab = {
-    ...prTab(2, firstPr, 20),
-    incognito: true,
-  }
-  const firefox = await openFirefox([prTab(1, nonPr), privateTab])
+  const privateTab = prTab(2, firstPr, 20)
+  privateTab.incognito = true
+  const idleTab = prTab(1, nonPr)
+  const firefox = await openFirefox([idleTab, privateTab])
   await firefox.setSuggestionsEnabled(true)
   const [connection] = firefox.connections
   const commandsBeforePrivateTab = connection.sent.length
@@ -2336,7 +2323,8 @@ test("when a private window shows a PR, Suggestions sends no query", async () =>
 
 test("when the terminal claim is withdrawn, accepting its stale offer cannot create a link", async () => {
   // Arrange
-  const firefox = await openFirefox([prTab(1, firstPr)])
+  const overview = prTab(1, firstPr)
+  const firefox = await openFirefox([overview])
   await firefox.setSuggestionsEnabled(true)
   const [connection] = firefox.connections
   const popup = await openSuggestedPullRequest(firefox, 1, [firstOffer])
@@ -2356,7 +2344,8 @@ test("when the terminal claim is withdrawn, accepting its stale offer cannot cre
 
 test("when a prepared suggestion cannot be committed, Firefox does not add a link", async () => {
   // Arrange
-  const firefox = await openFirefox([prTab(1, firstPr)])
+  const overview = prTab(1, firstPr)
+  const firefox = await openFirefox([overview])
   await firefox.setSuggestionsEnabled(true)
   const [connection] = firefox.connections
   const popup = await openSuggestedPullRequest(firefox, 1, [firstOffer])
@@ -2378,7 +2367,8 @@ test("when a prepared suggestion cannot be committed, Firefox does not add a lin
 
 test("when the tab changes PR before preparation finishes, Firefox cancels without requesting a commit", async () => {
   // Arrange
-  const firefox = await openFirefox([prTab(1, firstPr)])
+  const overview = prTab(1, firstPr)
+  const firefox = await openFirefox([overview])
   await firefox.setSuggestionsEnabled(true)
   const [connection] = firefox.connections
   const popup = await openSuggestedPullRequest(firefox, 1, [firstOffer])
@@ -2403,7 +2393,8 @@ test("when the tab changes PR before preparation finishes, Firefox cancels witho
 
 test("when the tab changes PR before its update event, Firefox cancels a late committed suggestion", async () => {
   // Arrange
-  const firefox = await openFirefox([prTab(1, firstPr)])
+  const overview = prTab(1, firstPr)
+  const firefox = await openFirefox([overview])
   await firefox.setSuggestionsEnabled(true)
   const [connection] = firefox.connections
   const popup = await openSuggestedPullRequest(firefox, 1, [firstOffer])
@@ -2430,17 +2421,23 @@ test("when the tab changes PR before its update event, Firefox cancels a late co
 
 test("when Suggestions are turned off, pending offers disappear but direct links remain", async () => {
   // Arrange
-  const firefox = await openFirefox([prTab(1, firstPr)])
+  const overview = prTab(1, firstPr)
+  const firefox = await openFirefox([overview])
   const terminal = await firefox.pair(1)
   const [connection] = firefox.connections
   await firefox.setSuggestionsEnabled(true)
   const popup = await openSuggestedPullRequest(firefox, 1, [firstOffer])
+  const firstQuery = connection.sent.findLast(({ type }) => type === "suggest-review")
+  const commandsBeforeRefresh = connection.sent.length
+
+  // Act
   firefox.advanceTime(2_000)
   firefox.openPopup(1)
   await setImmediate()
-  const query = connection.sent.at(-1)
+  const [query] = connection.sent.slice(commandsBeforeRefresh)
+  assert.equal(query.type, "suggest-review")
+  assert.notEqual(query.id, firstQuery.id)
 
-  // Act
   await firefox.setSuggestionsEnabled(false)
   const commandsAfterOptOut = connection.sent.length
   connection.receive.emit("review-offers", query.id, { offers: [secondOffer] })
@@ -2449,7 +2446,6 @@ test("when Suggestions are turned off, pending offers disappear but direct links
   await setImmediate()
 
   // Assert
-  assert.equal(query.type, "suggest-review")
   assert.equal(accepted, false)
   assert.equal(state.suggestionsEnabled, false)
   assert.deepEqual(listedSuggestions(state), [])
@@ -2547,11 +2543,13 @@ test("when the background restarts, it starts with debug logging off and no reta
 test("when Firefox restarts, Suggestions keeps its setting without querying restored PRs", async () => {
   // Arrange
   const storage = {}
-  const firefox = await openFirefox([prTab(1, firstPr)], { storage })
+  const overview = prTab(1, firstPr)
+  const firefox = await openFirefox([overview], { storage })
   await firefox.setSuggestionsEnabled(true)
 
   // Act
-  const reopened = await openFirefox([prTab(1, firstPr)], { storage })
+  const restoredTab = prTab(1, firstPr)
+  const reopened = await openFirefox([restoredTab], { storage })
 
   // Assert
   assert.equal(reopened.getPopupState(1).suggestionsEnabled, true)
@@ -2562,12 +2560,14 @@ test("when Firefox restarts, Suggestions keeps its setting without querying rest
 test("when Suggestions are turned off before restart, a restored PR offers no terminals or connection", async () => {
   // Arrange
   const storage = {}
-  const firefox = await openFirefox([prTab(1, firstPr)], { storage })
+  const overview = prTab(1, firstPr)
+  const firefox = await openFirefox([overview], { storage })
   await firefox.setSuggestionsEnabled(true)
   await firefox.setSuggestionsEnabled(false)
 
   // Act
-  const reopenedAfterOptOut = await openFirefox([prTab(1, firstPr)], { storage })
+  const restoredTab = prTab(1, firstPr)
+  const reopenedAfterOptOut = await openFirefox([restoredTab], { storage })
   const popup = reopenedAfterOptOut.openPopup(1)
   await setImmediate()
 
@@ -2580,7 +2580,8 @@ test("when Suggestions are turned off before restart, a restored PR offers no te
 
 test("when the helper lacks Suggestions support, manual pairing still works", async () => {
   // Arrange
-  const firefox = await openFirefox([prTab(1, firstPr)], {
+  const overview = prTab(1, firstPr)
+  const firefox = await openFirefox([overview], {
     supportsSuggestions: false,
   })
   await firefox.setSuggestionsEnabled(true)
@@ -2617,7 +2618,8 @@ test("when the helper forgets a terminal, every reference to that terminal disap
 
 test("when an older helper cannot arm manual pairing, the popup offers retry after expiry", async () => {
   // Arrange
-  const firefox = await openFirefox([prTab(1, firstPr)], {
+  const overview = prTab(1, firstPr)
+  const firefox = await openFirefox([overview], {
     supportsSharedArming: false,
   })
 
@@ -2960,7 +2962,8 @@ test("when a 0.14 shared link awaits native proof, its marked tab remains unpair
   const saved = legacyGroupUpdateFixture({ groupTabIds: [overview.id] })
 
   // Act
-  const firefox = await openLegacyReview([prTab(1, nonPr), overview], saved)
+  const idleTab = prTab(1, nonPr)
+  const firefox = await openLegacyReview([idleTab, overview], saved)
   const [connection] = firefox.connections
 
   // Assert
@@ -3168,7 +3171,8 @@ test("when the helper proves only a direct terminal, the old shared group is not
     groupTabIds: [overview.id, files.id],
     directTabIds: [overview.id],
   })
-  const firefox = await openLegacyReview([prTab(1, nonPr), overview, files], { storage, tabValues })
+  const idleTab = prTab(1, nonPr)
+  const firefox = await openLegacyReview([idleTab, overview, files], { storage, tabValues })
   const [connection] = firefox.connections
 
   // Act

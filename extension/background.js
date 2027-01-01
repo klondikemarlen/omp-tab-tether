@@ -268,7 +268,9 @@ async function initializeToolbar() {
   })
 
   for (const tab of tabs) {
-    if (!trackedTabs.has(tab.id)) await refreshTab(tab.id)
+    if (!trackedTabs.has(tab.id)) {
+      await refreshTab(tab.id)
+    }
   }
 }
 
