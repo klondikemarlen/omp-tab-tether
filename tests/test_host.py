@@ -1682,13 +1682,12 @@ class LocalEvidenceTests(unittest.TestCase):
         self.assertEqual(prepared, {"type": "review-prepared", "id": SECOND})
         self.assertFalse(bound_before_commit)
         self.assertEqual(committed, {"type": "review-committed", "id": SECOND})
+        self.ptyxis.select.assert_not_called()
         self.assertEqual(self.events, [])
-
         self.assertEqual(self.host.pairings.bound, {
             TERMINAL: Pairing(SECOND, FRAME, TERMINAL, ReverseTarget(OWNER, PTYXIS_A)),
         })
         self.matching_review_claims_mock.assert_called_with(PULL_REQUEST, (OMP_INSTANCE,))
-        self.ptyxis.select.assert_not_called()
 
     def test_repeat_lookup_keeps_opaque_ids_when_verified_focus_order_changes(self):
         self.enable_suggestions()

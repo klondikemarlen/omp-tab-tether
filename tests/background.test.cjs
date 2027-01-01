@@ -2064,13 +2064,39 @@ async function openSuggestedPullRequest(firefox, tabId, offers) {
   return firefox.getPopupState(tabId)
 }
 
+test("when Suggestions open on a PR files tab, Firefox requests matches for that PR", async () => {
+  // Arrange
+  const files = prTab(1, `${firstPr}/files`)
+  const firefox = await openFirefox([files])
+  await firefox.setSuggestionsEnabled(true)
+  const [connection] = firefox.connections
+
+  // Act
+  firefox.selectTab(files.id)
+  firefox.openPopup(files.id)
+  await setImmediate()
+
+  // Assert
+  const [observe, observeReviews, query] = connection.sent
+  assert.equal(observe.type, "observe")
+  assert.deepEqual(observeReviews, {
+    type: "observe-reviews",
+    id: observe.id,
+  })
+  assert.equal(typeof query.id, "string")
+  assert.deepEqual(query, {
+    type: "suggest-review",
+    id: query.id,
+    pullRequest: "owner/project#12",
+  })
+})
+
 test("when two terminals match the current PR, the popup lists both without pairing either", async () => {
   // Arrange
   const overview = prTab(1, firstPr)
   const files = prTab(2, `${firstPr}/files`)
   const firefox = await openFirefox([overview, files])
   await firefox.setSuggestionsEnabled(true)
-  const [connection] = firefox.connections
 
   // Act
   const popup = await openSuggestedPullRequest(firefox, files.id, [firstOffer, secondOffer])
@@ -2081,17 +2107,6 @@ test("when two terminals match the current PR, the popup lists both without pair
     { id: firstOffer.id, label: "Ptyxis · aabbcc · last focused" },
     { id: secondOffer.id, label: "Ptyxis · 112233 · previous" },
   ])
-  const [observe, observeReviews, query] = connection.sent
-  assert.equal(observe.type, "observe")
-  assert.deepEqual(observeReviews, {
-    type: "observe-reviews",
-    id: observe.id,
-  })
-  assert.deepEqual(query, {
-    type: "suggest-review",
-    id: query.id,
-    pullRequest: "owner/project#12",
-  })
   assert.deepEqual(linkIds(firefox, overview.id), [])
   assert.deepEqual(linkIds(firefox, files.id), [])
 })
@@ -2419,6 +2434,35 @@ test("when the tab changes PR before its update event, Firefox cancels a late co
   })
 })
 
+test("when another tab becomes active during commit, Firefox cancels the original tab's suggestion", async () => {
+  // Arrange
+  const originalTab = prTab(1, firstPr)
+  const otherTab = prTab(2, firstPr)
+  const firefox = await openFirefox([originalTab, otherTab])
+  await firefox.setSuggestionsEnabled(true)
+  const [connection] = firefox.connections
+  const popup = await openSuggestedPullRequest(firefox, originalTab.id, [firstOffer])
+  const accepted = firefox.acceptSuggestion(originalTab.id, popup.actionToken, firstOffer.id)
+  await setImmediate()
+  const { id } = connection.sent.at(-1)
+  connection.receive.emit("review-prepared", id)
+  await setImmediate()
+  const commitRequest = connection.sent.at(-1)
+  const beforeSwitch = connection.sent.length
+
+  // Act
+  firefox.selectTab(otherTab.id)
+  connection.receive.emit("review-committed", id)
+  const didPair = await accepted
+
+  // Assert
+  assert.deepEqual(commitRequest, { type: "commit-review", id })
+  assert.equal(didPair, false)
+  assert.deepEqual(connection.sent.slice(beforeSwitch), [{ type: "cancel-review", id }])
+  assert.deepEqual(linkIds(firefox, originalTab.id), [])
+  assert.deepEqual(linkIds(firefox, otherTab.id), [])
+})
+
 test("when Suggestions are turned off, pending offers disappear but direct links remain", async () => {
   // Arrange
   const overview = prTab(1, firstPr)
@@ -2434,9 +2478,7 @@ test("when Suggestions are turned off, pending offers disappear but direct links
   firefox.advanceTime(2_000)
   firefox.openPopup(1)
   await setImmediate()
-  const [query] = connection.sent.slice(commandsBeforeRefresh)
-  assert.equal(query.type, "suggest-review")
-  assert.notEqual(query.id, firstQuery.id)
+  const query = connection.sent[commandsBeforeRefresh]
 
   await firefox.setSuggestionsEnabled(false)
   const commandsAfterOptOut = connection.sent.length
@@ -2446,6 +2488,8 @@ test("when Suggestions are turned off, pending offers disappear but direct links
   await setImmediate()
 
   // Assert
+  assert.equal(query.type, "suggest-review")
+  assert.notEqual(query.id, firstQuery.id)
   assert.equal(accepted, false)
   assert.equal(state.suggestionsEnabled, false)
   assert.deepEqual(listedSuggestions(state), [])
