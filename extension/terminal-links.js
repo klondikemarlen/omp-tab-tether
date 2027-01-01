@@ -84,11 +84,10 @@
 
     *linkSnapshots(target) {
       for (const { terminal, isPaused } of this.#tabEdges.get(target).values()) {
-        const manual = Object.freeze({ isPaused })
         yield Object.freeze({
           id: terminal.id,
           label: terminal.label,
-          manual,
+          isPaused,
         })
       }
     }
@@ -140,9 +139,9 @@
       return terminal
     }
 
-    setLinkEnabled(target, id, { enabled, kind = "manual" }) {
+    setLinkEnabled(target, id, enabled) {
       const link = this.#tabEdges.get(target).get(id)
-      if (kind !== "manual" || !link || link.isPaused === !enabled) {
+      if (!link || link.isPaused === !enabled) {
         return false
       }
 

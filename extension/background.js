@@ -533,12 +533,12 @@ async function removeTerminalLink(tabId, id, actionToken) {
   return tetherState.flush()
 }
 
-async function setTerminalLinkEnabled(tabId, id, actionToken, options) {
+async function setTerminalLinkEnabled(tabId, id, enabled, actionToken) {
   const target = await getPopupActionTarget(tabId, actionToken)
   if (!managedTetherUpdate.canEditTethers) return false
   if (!isPopupActionTarget(target, actionToken)) return false
 
-  if (!terminalLinks.setLinkEnabled(target, id, options)) return false
+  if (!terminalLinks.setLinkEnabled(target, id, enabled)) return false
 
   renderToolbar(target)
   saveTethers()

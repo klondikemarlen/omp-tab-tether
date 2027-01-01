@@ -196,13 +196,12 @@ function createPairedRow(terminalId) {
   resumeButton.addEventListener("click", () => handleResumeTerminal(terminalId, resumeButton))
   row.actions.prepend(resumeButton)
   row.resumeButton = resumeButton
-  row.updateActions = terminal => {
-    const isPaused = terminal.manual?.isPaused
+  row.updateActions = ({ isPaused, label }) => {
     if (!isPaused && document.activeElement === resumeButton) {
       pairingHeading.focus()
     }
     resumeButton.hidden = !isPaused
-    setAttribute(resumeButton, "aria-label", `Resume pairing with ${terminal.label}`)
+    setAttribute(resumeButton, "aria-label", `Resume pairing with ${label}`)
   }
   return row
 }
@@ -358,10 +357,7 @@ function handleRemoveTerminalLink(terminalId, button) {
 function handleResumeTerminal(terminalId, button) {
   return changePopupState(
     button,
-    ({ actionToken }) => backgroundPage.setTerminalLinkEnabled(tabId, terminalId, actionToken, {
-      enabled: true,
-      kind: "manual",
-    }),
+    ({ actionToken }) => backgroundPage.setTerminalLinkEnabled(tabId, terminalId, true, actionToken),
     pairingFeedback,
     "Couldn’t resume the pairing. Check the terminal list and try again if needed.",
   )
