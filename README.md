@@ -10,7 +10,10 @@ You need desktop Firefox 142 or later and Ptyxis on the same Linux desktop. GNOM
 2. **Add Tab Tether to Firefox.** Open [OMP Tab Tether on Firefox Add-ons](https://addons.mozilla.org/firefox/addon/omp-tab-tether/). If the listing is unavailable, [load the temporary preview included with the helper](docs/linux-preview.md#pair-tabs-in-firefox). Snap and Flatpak Firefox need [an extra setup step](docs/linux-preview.md#install-the-companion-helper).
 3. **Pair your first terminal.** On a regular Firefox tab, choose **OMP Tab Tether → Pair a tab…**, then select the Ptyxis tab within 30 seconds. Reopen the popup to see your paired terminals.
 
-See the [Linux guide](docs/linux-preview.md) to install from source, link more terminals, or remove a link. Check your version in Firefox’s Add-ons Manager. If you use 0.14.0, see the [0.14.0 guide](https://github.com/klondikemarlen/omp-tab-tether/blob/03332afd1a8add2acca382b082875f7cf3e80963/docs/linux-preview.md#let-matching-tabs-pair-automatically) for Natural pairing with Oh My Pi.
+Before you unpair, check the version in Firefox’s Add-ons Manager:
+
+- [0.14.0 Linux guide](https://github.com/klondikemarlen/omp-tab-tether/blob/03332afd1a8add2acca382b082875f7cf3e80963/docs/linux-preview.md#pair-tabs-in-firefox): **Unpair** can also remove a shared pairing from other views of the PR. Check the warning beside the terminal.
+- [0.15.0 Linux preview guide](docs/linux-preview.md#pair-tabs-in-firefox): **Unpair** removes just the selected link.
 
 ## Why Firefox asks for permissions
 
