@@ -139,7 +139,7 @@
       return terminal
     }
 
-    setLinkEnabled(target, id, enabled) {
+    setLinkEnabled(target, id, { enabled }) {
       const link = this.#tabEdges.get(target).get(id)
       if (!link || link.isPaused === !enabled) {
         return false

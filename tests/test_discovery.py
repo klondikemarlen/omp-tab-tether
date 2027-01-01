@@ -165,9 +165,18 @@ class DiscoveryTests(unittest.TestCase):
             FIRST: (snapshot[FIRST], revision),
             SECOND: (snapshot[SECOND], revision),
         })
-        self.assertEqual(discovery.matching_review_claims(pull_request, (SECOND,)), {
-            SECOND: (snapshot[SECOND], revision),
-        })
+
+    def test_only_the_requested_session_is_returned_when_both_match(self):
+        revision = "82bde679-eda9-4452-93e6-62eaa70805e8"
+        pull_request = "author/project#42"
+        claim = json.dumps({"pullRequest": pull_request, "revision": revision}).encode("utf-8")
+        self.start_endpoint_session(self.workspace, FIRST, claim, request="P")
+        self.start_endpoint_session(self.workspace, SECOND, claim, request="P")
+        snapshot = discovery.snapshot_registrations()
+
+        matches = discovery.matching_review_claims(pull_request, (SECOND,))
+
+        self.assertEqual(matches, {SECOND: (snapshot[SECOND], revision)})
 
     def test_an_unresponsive_endpoint_does_not_hide_a_verified_suggestion(self):
         revision = "82bde679-eda9-4452-93e6-62eaa70805e8"

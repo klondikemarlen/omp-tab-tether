@@ -357,7 +357,7 @@ function handleRemoveTerminalLink(terminalId, button) {
 function handleResumeTerminal(terminalId, button) {
   return changePopupState(
     button,
-    ({ actionToken }) => backgroundPage.setTerminalLinkEnabled(tabId, terminalId, true, actionToken),
+    ({ actionToken }) => backgroundPage.setTerminalLinkEnabled(tabId, terminalId, actionToken, { enabled: true }),
     pairingFeedback,
     "Couldn’t resume the pairing. Check the terminal list and try again if needed.",
   )
