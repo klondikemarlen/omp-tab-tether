@@ -2,16 +2,20 @@
 
 {
   class TerminalLinks {
+    #forgetTerminal
+    #cancelTerminalSelection
+    #recordDebugEvent
+    #onLinksRemoved
     #terminalNumber = 0
     #terminalsById = new Map()
     #tabEdges = new WeakMap()
     #targetsByTerminal = new WeakMap()
 
     constructor({ forgetTerminal, cancelTerminalSelection, recordDebugEvent, onLinksRemoved }) {
-      this.forgetTerminal = forgetTerminal
-      this.cancelTerminalSelection = cancelTerminalSelection
-      this.recordDebugEvent = recordDebugEvent
-      this.onLinksRemoved = onLinksRemoved
+      this.#forgetTerminal = forgetTerminal
+      this.#cancelTerminalSelection = cancelTerminalSelection
+      this.#recordDebugEvent = recordDebugEvent
+      this.#onLinksRemoved = onLinksRemoved
     }
 
     trackTab(target) {
@@ -47,39 +51,25 @@
       }))
     }
 
-    restoreTabLinks(target, record, provenTerminals, legacyGroup) {
+    restoreTabLinks(target, savedLinks, provenTerminals) {
       let newestOrder = 0
       const links = this.#tabEdges.get(target)
-      const restore = ({ id, label, ...state }) => {
+      for (const { id, label, ...state } of savedLinks) {
+        // A proven direct link takes precedence over a later import.
+        if (links.has(id)) continue
+
         const evidence = provenTerminals.get(id)
-        if (!evidence || (state.requiresReviewProof && !evidence.isLearned)) return
-        if (state.reviewKey && state.reviewKey !== target.reviewKey) return
+        if (!evidence || (state.requiresReviewProof && !evidence.isLearned)) {
+          continue
+        }
+        if (state.reviewKey && state.reviewKey !== target.reviewKey) {
+          continue
+        }
 
         const terminal = this.findTerminal(id) ?? this.#registerTerminal(id, evidence.reverse, label)
         links.set(id, { terminal, ...state })
         this.#targetsByTerminal.get(terminal).add(target)
         newestOrder = Math.max(newestOrder, state.firefoxSelectionOrder, state.terminalSelectionOrder)
-      }
-      for (const link of record.manualLinks) {
-        restore(link)
-      }
-
-      // Before 0.15 a shared link covered every matching view. Import only
-      // marked, still-matching tabs; an existing direct edge takes precedence.
-      if (legacyGroup) {
-        for (const { id, order } of legacyGroup.links) {
-          if (links.has(id)) continue
-
-          const isPaused = record.pausedNaturalLinks.includes(id)
-          restore({
-            id,
-            reviewKey: target.reviewKey,
-            requiresReviewProof: true,
-            isPaused,
-            firefoxSelectionOrder: record.naturalViewOrder,
-            terminalSelectionOrder: order,
-          })
-        }
       }
       return newestOrder
     }
@@ -146,17 +136,19 @@
       })
       this.#targetsByTerminal.get(terminal).add(target)
       target.revision += 1
-      this.recordDebugEvent("Tab paired with a terminal.")
+      this.#recordDebugEvent("Tab paired with a terminal.")
       return terminal
     }
 
     setLinkEnabled(target, id, { enabled, kind = "manual" }) {
       const link = this.#tabEdges.get(target).get(id)
-      if (kind !== "manual" || !link || link.isPaused === !enabled) return false
+      if (kind !== "manual" || !link || link.isPaused === !enabled) {
+        return false
+      }
 
       link.isPaused = !enabled
       target.revision += 1
-      this.cancelTerminalSelection(target)
+      this.#cancelTerminalSelection(target)
       return true
     }
 
@@ -221,13 +213,13 @@
       const targets = this.#targetsByTerminal.get(terminal)
       targets.delete(target)
       target.revision += 1
-      this.cancelTerminalSelection(target)
-      this.recordDebugEvent("Tab unpaired.")
-      this.onLinksRemoved(target)
+      this.#cancelTerminalSelection(target)
+      this.#recordDebugEvent("Tab unpaired.")
+      this.#onLinksRemoved(target)
       // Forgetting the last reference can synchronously reset the graph.
       if (!targets.size && this.findTerminal(id) === terminal) {
         this.#terminalsById.delete(id)
-        this.forgetTerminal(id)
+        this.#forgetTerminal(id)
       }
       return true
     }

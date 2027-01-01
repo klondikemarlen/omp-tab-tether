@@ -48,9 +48,13 @@ class ReviewSuggestions {
   }
 
   refresh(target) {
-    if (!this.#isEligible(target) || this.#acceptance) return
+    if (!this.#isEligible(target) || this.#acceptance) {
+      return
+    }
     if (this.#isCurrent(this.#query, target)) return
-    if (this.#isCurrent(this.#results, target) && performance.now() < this.#nextQueryAt) return
+    if (this.#isCurrent(this.#results, target) && performance.now() < this.#nextQueryAt) {
+      return
+    }
 
     this.#query?.finish([])
     this.#nextQueryAt = performance.now() + reviewQueryIntervalMs
@@ -76,18 +80,24 @@ class ReviewSuggestions {
   }
 
   offersFor(target) {
-    if (!this.#isEligible(target) || !this.#isCurrent(this.#results, target)) return []
+    if (!this.#isEligible(target) || !this.#isCurrent(this.#results, target)) {
+      return []
+    }
 
     return this.#results.offers.filter(({ existing }) => !existing || this.#integration.canReuse(target, existing))
   }
 
   async accept(tabId, actionToken, offerId) {
-    if (this.#acceptance || !this.#results) return false
+    if (this.#acceptance || !this.#results) {
+      return false
+    }
 
     const { target } = this.#results
     if (target.tabId !== tabId) return false
     const active = await this.#integration.getPopupActionTarget(tabId, actionToken)
-    if (active !== target || this.#acceptance) return false
+    if (active !== target || this.#acceptance) {
+      return false
+    }
 
     const offer = this.offersFor(target).find(({ id }) => id === offerId)
     if (!offer) return false
@@ -187,7 +197,9 @@ class ReviewSuggestions {
   }
 
   #isEligible(target) {
-    if (!this.#isSupported || !this.#observationId || !target?.pullRequest) return false
+    if (!this.#isSupported || !this.#observationId || !target?.pullRequest) {
+      return false
+    }
     if (!this.#integration.canSuggest(target)) return false
 
     const [repository, number] = target.pullRequest.split("#")

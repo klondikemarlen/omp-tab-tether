@@ -79,7 +79,9 @@ function refreshPopup(tab) {
 
 async function readPopupState(tab) {
   try {
-    if (tab) return await backgroundPage.refreshPopupTab(tab)
+    if (tab) {
+      return await backgroundPage.refreshPopupTab(tab)
+    }
 
     return await backgroundPage.refreshPopupState(tabId)
   } catch {
@@ -153,13 +155,7 @@ function renderTerminalRows(terminals, rows, list, createRow, fallbackFocus) {
 
     setText(row.label, terminal.label)
     setAttribute(row.button, "aria-label", `${row.button.textContent} ${terminal.label}`)
-    if (row.resumeButton) {
-      if (!terminal.manual?.isPaused && document.activeElement === row.resumeButton) {
-        fallbackFocus.focus()
-      }
-      row.resumeButton.hidden = !terminal.manual?.isPaused
-      setAttribute(row.resumeButton, "aria-label", `Resume pairing with ${terminal.label}`)
-    }
+    row.updateActions?.(terminal)
   }
 
   for (const [id, row] of rows) {
@@ -200,6 +196,14 @@ function createPairedRow(terminalId) {
   resumeButton.addEventListener("click", () => handleResumeTerminal(terminalId, resumeButton))
   row.actions.prepend(resumeButton)
   row.resumeButton = resumeButton
+  row.updateActions = terminal => {
+    const isPaused = terminal.manual?.isPaused
+    if (!isPaused && document.activeElement === resumeButton) {
+      pairingHeading.focus()
+    }
+    resumeButton.hidden = !isPaused
+    setAttribute(resumeButton, "aria-label", `Resume pairing with ${terminal.label}`)
+  }
   return row
 }
 
@@ -300,7 +304,9 @@ function setControlEnabled(button, isEnabled) {
 }
 
 async function changePopupState(button, operation, feedback, failureMessage) {
-  if (!popupState || !button.isConnected || button.getAttribute("aria-disabled") === "true") return
+  if (!popupState || !button.isConnected || button.getAttribute("aria-disabled") === "true") {
+    return
+  }
 
   isChangingState = true
   window.clearTimeout(refreshTimer)
@@ -383,7 +389,9 @@ function handleDebugToggle() {
   return changePopupState(
     debugSwitch,
     ({ debugEnabled }) => {
-      if (debugEnabled) return backgroundPage.disableDebugLogging()
+      if (debugEnabled) {
+        return backgroundPage.disableDebugLogging()
+      }
 
       return backgroundPage.enableDebugLogging()
     },

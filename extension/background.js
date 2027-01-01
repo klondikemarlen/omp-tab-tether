@@ -222,7 +222,9 @@ function readTetherGraph() {
   const tabs = []
   for (const target of trackedTabs.values()) {
     const isDisabled = disabledTabs.has(target.tabId)
-    if (!isDisabled && !terminalLinks.hasLinks(target)) continue
+    if (!isDisabled && !terminalLinks.hasLinks(target)) {
+      continue
+    }
 
     const manualLinks = terminalLinks.saveTabLinks(target)
     tabs.push({ target, isDisabled, manualLinks })
@@ -247,19 +249,36 @@ function matchesSavedNaturalView(tab, record, savedGroup) {
     commit.repository === savedGroup.pullRequest.split("#")[0]
 }
 
+function* savedTabLinks(tab, target, record, savedGroups) {
+  yield* record.manualLinks
+
+  // Before 0.15 a shared link covered every matching view. Only marked
+  // tabs still showing that review can import it as a direct link.
+  const savedGroup = savedGroups[record.groupIndex]
+  if (!matchesSavedNaturalView(tab, record, savedGroup)) return
+
+  for (const { id, order } of savedGroup.links) {
+    const isPaused = record.pausedNaturalLinks.includes(id)
+    yield {
+      id,
+      reviewKey: target.reviewKey,
+      requiresReviewProof: true,
+      isPaused,
+      firefoxSelectionOrder: record.naturalViewOrder,
+      terminalSelectionOrder: order,
+    }
+  }
+}
+
 function installSavedGraph(candidates, savedGroups, provenTerminals) {
   tetherState.installSavedTabs(candidates, (tab, record) => {
-    const savedGroup = savedGroups[record.groupIndex]
-    let legacyGroup = null
-    if (matchesSavedNaturalView(tab, record, savedGroup)) {
-      legacyGroup = savedGroup
-    }
     observeTab(tab, { attached: true, fromPopup: true })
     const target = trackedTabs.get(tab.id)
     if (record.isDisabled) {
       disabledTabs.add(tab.id)
     }
-    const order = terminalLinks.restoreTabLinks(target, record, provenTerminals, legacyGroup)
+    const links = savedTabLinks(tab, target, record, savedGroups)
+    const order = terminalLinks.restoreTabLinks(target, links, provenTerminals)
     selectionOrder = Math.max(selectionOrder, order)
     return target
   })
@@ -294,7 +313,9 @@ async function refreshTab(tabId) {
 }
 
 function reviewKey(tab, pullRequest) {
-  if (pullRequest) return `${firefoxContext(tab)}/${pullRequest}`
+  if (pullRequest) {
+    return `${firefoxContext(tab)}/${pullRequest}`
+  }
 
   // Only imported links can be scoped to a standalone commit.
   const commit = standaloneCommitFromUrl(tab.url)
@@ -307,10 +328,14 @@ function observeTab(tab, { attached = false, fromPopup = false } = {}) {
   if (tab.incognito) return
 
   let target = trackedTabs.get(tab.id)
-  if (target?.isDetached && !attached) return
+  if (target?.isDetached && !attached) {
+    return
+  }
 
   const pullRequest = pullRequestFromUrl(tab.url)
-  if (!target && !pullRequest && !fromPopup) return
+  if (!target && !pullRequest && !fromPopup) {
+    return
+  }
 
   const key = reviewKey(tab, pullRequest)
   if (!target) {
@@ -459,7 +484,9 @@ async function getPopupActionTarget(tabId, actionToken) {
     return null
   }
 
-  if (!target.reviewKey && pullRequestFromUrl(activeTab.url)) return null
+  if (!target.reviewKey && pullRequestFromUrl(activeTab.url)) {
+    return null
+  }
 
   lastFirefoxWindowId = activeTab.windowId
   return target
@@ -524,7 +551,9 @@ async function setTetherEnabled(tabId, enabled, actionToken) {
   if (!isPopupActionTarget(target, actionToken)) return false
 
   const isEnabled = !disabledTabs.has(tabId)
-  if (isEnabled === enabled || (!enabled && !terminalLinks.hasLinks(target))) return false
+  if (isEnabled === enabled || (!enabled && !terminalLinks.hasLinks(target))) {
+    return false
+  }
 
   target.revision += 1
   if (enabled) {
@@ -1013,7 +1042,9 @@ function followFirefoxSelection(tab) {
   if (!managedTetherUpdate.canRouteLiveGesture) return
 
   const target = trackedTabs.get(tab.id)
-  if (!isLiveTarget(target) || !terminalLinks.hasLinks(target) || !tabMatchesTarget(tab, target)) return
+  if (!isLiveTarget(target) || !terminalLinks.hasLinks(target) || !tabMatchesTarget(tab, target)) {
+    return
+  }
 
   terminalLinks.recordFirefoxSelection(target, ++selectionOrder)
   selectTerminalForView(target)
@@ -1096,7 +1127,9 @@ async function handleTabActivation({ tabId, windowId }) {
   selectionVersion += 1
   cancelTerminalSelection()
   const isTracked = terminalLinks.hasLinks(target)
-  if (!isTracked && !debugEnabled) return
+  if (!isTracked && !debugEnabled) {
+    return
+  }
 
   try {
     const window = await browser.windows.get(windowId)
@@ -1107,7 +1140,9 @@ async function handleTabActivation({ tabId, windowId }) {
     if (activationVersion !== version || !tab.active || tab.windowId !== windowId) return
 
     recordFirefoxFocus(tab)
-    if (!isTracked || trackedTabs.get(tabId) !== target) return
+    if (!isTracked || trackedTabs.get(tabId) !== target) {
+      return
+    }
 
     followFirefoxSelection(tab)
   } catch {
