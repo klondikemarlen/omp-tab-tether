@@ -33,7 +33,9 @@ These instructions cover 0.15.0. Check the add-on version in `about:addons` and 
 
 Pairing belongs to this Firefox tab. Reloading the page keeps the link. Opening another tab, even for the same PR, a commit or a related issue, never creates a link.
 
-**Updating from an earlier version?** Keep Firefox and Ptyxis open and update through Firefox’s Add-ons Manager. Tab Tether keeps links it can verify without selecting either tab. Earlier shared PR links become individual links only on matching open tabs. Those links still end when the tab leaves the review. Previously paused links stay paused until you choose **Resume**. Suggestions start off even if you used Natural pairing.
+**Updating from an earlier version?** Keep Firefox and Ptyxis open and update through Firefox’s Add-ons Manager. Tab Tether keeps links it can verify without selecting either tab. Suggestions start off even if you used Natural pairing.
+
+Earlier shared PR links become individual links only on matching open tabs. Those links still end when the tab leaves the review. If you also paired that tab and terminal manually, the manual link takes precedence, including whether it was paused. A paused link that survives the update stays paused until you choose **Resume**.
 
 If **Unpair** is unavailable just after an update, wait for Tab Tether to finish checking saved links, then try again.
 
